@@ -7,7 +7,8 @@ const {
   normalizeEntries, dedupeKey, classify, isSingleLink,
   htmlToText, rtfToText, readCfHtmlHeader, buildCfHtml,
   previewOf, normalizeQuery, pageWindow, quotaState, cleanupOrder,
-  textOf, decodeTextBytes, encodeTextBytes
+  textOf, decodeTextBytes, encodeTextBytes,
+  isImageFilePath, gifFileOf, imageFilesOf, MAX_THUMB_FILE_ITEMS
 } = require('../core/clipboard-model.cjs');
 
 const utf8 = text => Buffer.from(text, 'utf8');
@@ -202,4 +203,31 @@ test('text 终止符：尾部 NUL 去掉，内容里的字一个不改', () => {
   const made = encodeTextBytes('abc');
   assert.equal(made.length, 3 * 2 + 2);
   assert.equal(made.readUInt16LE(made.length - 2), 0);
+});
+
+test('图片文件识别：只有整条都是图片才给缩略图，混文件/没扩展名/超张数都不认', () => {
+  assert.equal(isImageFilePath('C:\\素材\\a.png'), true);
+  assert.equal(isImageFilePath('C:\\素材\\b.JPG'), true);
+  assert.equal(isImageFilePath('C:\\素材\\c.webp'), true);
+  assert.equal(isImageFilePath('C:\\素材\\d.txt'), false);
+  assert.equal(isImageFilePath('C:\\素材\\没有扩展名'), false);
+  assert.equal(isImageFilePath(''), false);
+  assert.deepEqual(imageFilesOf(['C:\\a.png', 'C:\\b.jpeg']), ['C:\\a.png', 'C:\\b.jpeg']);
+  assert.deepEqual(imageFilesOf(['C:\\a.png', 'C:\\b.txt']), []);
+  assert.deepEqual(imageFilesOf([]), []);
+  assert.deepEqual(imageFilesOf(['C:\\a.png', 'C:\\b.txt']), []);
+  // 张数超过上限就不做封面，避免一次复制几十张时狂读盘。
+  assert.deepEqual(imageFilesOf(Array.from({ length: MAX_THUMB_FILE_ITEMS + 1 }, (_, i) => `C:\\${i}.png`)), []);
+  assert.equal(imageFilesOf(Array.from({ length: MAX_THUMB_FILE_ITEMS }, (_, i) => `C:\\${i}.png`)).length, MAX_THUMB_FILE_ITEMS);
+});
+
+
+test('GIF 文件识别：只有整条是一份 .gif 才算，多文件或别的图片都不算', () => {
+  assert.equal(gifFileOf(['C:\\素材\\GIF-1111.gif']), 'C:\\素材\\GIF-1111.gif');
+  assert.equal(gifFileOf(['C:\\素材\\动图.GIF']), 'C:\\素材\\动图.GIF');
+  assert.equal(gifFileOf(['C:\\素材\\a.png']), undefined);
+  assert.equal(gifFileOf(['C:\\素材\\a.gif', 'C:\\素材\\b.gif']), undefined);
+  assert.equal(gifFileOf(['C:\\素材\\a.gif', 'C:\\素材\\说明.txt']), undefined);
+  assert.equal(gifFileOf([]), undefined);
+  assert.equal(gifFileOf(undefined), undefined);
 });

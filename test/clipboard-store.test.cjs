@@ -497,3 +497,188 @@ test('FIX-01 清理预检与执行结果一致', () => {
     assert.ok(core.get(keep.id), '置顶项始终保留');
   } finally { core.close(); }
 });
+
+test('文件条目：全是图片时保存封面缩略图，粘贴仍只还原文件列表', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const thumb = pngBytes(48, 32);
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\a.png', 'K:\\素材\\b.jpg'] }],
+      source: 'explorer', thumb });
+    const row = core.get(result.id);
+    assert.equal(row.kind, 'files', '仍然是文件条目，粘贴语义不变');
+    assert.deepEqual(row.files, ['K:\\素材\\a.png', 'K:\\素材\\b.jpg']);
+    assert.match(row.thumbHash, /^[0-9a-f]{64}$/);
+    assert.equal(core.readBlob(row.thumbHash).length, thumb.length);
+    // 缩略图是派生展示：复制时不能凭空多出 png 格式，否则粘到文件夹会变成一张图。
+    const content = core.contentOf(result.id);
+    assert.deepEqual(content.parts.map(part => part.format), ['files']);
+  } finally { core.close(); }
+});
+
+test('文件条目：没有缩略图照样入库；坏图上不了封面也不拖累入库', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const plain = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\a.png'] }] });
+    assert.equal(core.get(plain.id).thumbHash, null);
+    const broken = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\b.png'] }],
+      thumb: Buffer.from('not a png at all') });
+    assert.equal(core.get(broken.id).thumbHash, null, '坏字节不写成封面');
+  } finally { core.close(); }
+});
+
+test('文件条目：同一批文件再复制时补上原来缺的封面', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const entries = [{ key: 'files', paths: ['K:\\素材\\a.png'] }];
+    const first = core.addEntry({ entries });
+    assert.equal(core.get(first.id).thumbHash, null);
+    const thumb = pngBytes(24, 24);
+    const second = core.addEntry({ entries, thumb });
+    assert.equal(second.duplicate, true);
+    assert.match(core.get(first.id).thumbHash, /^[0-9a-f]{64}$/);
+  } finally { core.close(); }
+});
+
+test('文件条目的封面被历史引用：清理时不当孤儿删掉', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const thumb = pngBytes(20, 20);
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\a.png'] }], thumb });
+    const row = core.get(result.id);
+    const cleaned = core.cleanup({ retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024 });
+    assert.equal(cleaned.orphans, 0);
+    assert.equal(core.readBlob(row.thumbHash).length, thumb.length);
+    // 只剩这一条时删掉它，封面才跟着回收。
+    core.removeHistory(result.id);
+    const after = core.cleanup({ retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024 });
+    assert.equal(after.orphans, 1);
+  } finally { core.close(); }
+});
+
+test('旧库没有 thumb_hash 列：开库自动补列，老条目照常可读可写', () => {
+  const root = tempRoot();
+  let core = createStoreCore({ root });
+  const old = core.addEntry({ entries: [{ key: 'text', bytes: textBytes('老条目') }] });
+  core.close();
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(path.join(root, 'clipboard.sqlite'));
+  raw.exec('ALTER TABLE history DROP COLUMN thumb_hash');
+  raw.close();
+  core = createStoreCore({ root });
+  try {
+    assert.equal(core.get(old.id).thumbHash, null);
+    const thumb = pngBytes(16, 16);
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\c.png'] }], thumb });
+    assert.match(core.get(result.id).thumbHash, /^[0-9a-f]{64}$/);
+  } finally { core.close(); }
+});
+
+test('封面登记进 blob 表：配额与统计看得见这张图', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const thumb = pngBytes(20, 20);
+    const before = core.stats().blobs;
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\a.png'] }], thumb });
+    const after = core.stats().blobs;
+    assert.equal(after - before, thumb.length, '封面字节计入库占用');
+    assert.equal(core.get(result.id).thumbHash.length, 64);
+  } finally { core.close(); }
+});
+
+test('开库对账：只落了封面文件没登记 blob 的老库，补登记不丢字节', () => {
+  const root = tempRoot();
+  const thumb = pngBytes(18, 18);
+  let core = createStoreCore({ root });
+  const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\b.png'] }], thumb });
+  const hash = core.get(result.id).thumbHash;
+  core.close();
+  // 模拟旧版本：文件在，blob 表没有这条。
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(path.join(root, 'clipboard.sqlite'));
+  raw.prepare('DELETE FROM blob WHERE key = ?').run(hash);
+  raw.close();
+  core = createStoreCore({ root });
+  try {
+    const row = core.stats();
+    assert.ok(row.blobs >= thumb.length, '重新开库补回体积');
+    assert.equal(core.readBlob(hash).length, thumb.length);
+  } finally { core.close(); }
+});
+
+test('备用副本：JPEG 也收，登记进 blob，清理时不当孤儿', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    // 只验文件头：库不管 JPEG 内容，能不能显示由主进程解码时判。
+    const backup = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32, 9)]);
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\a.png'] }], backup });
+    const row = core.get(result.id);
+    assert.equal(row.kind, 'files');
+    assert.equal(row.thumbHash, null, '没给封面就没有');
+    assert.match(row.backupHash, /^[0-9a-f]{64}$/);
+    assert.equal(core.readBlob(row.backupHash).length, backup.length);
+    const cleaned = core.cleanup({ retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024 });
+    assert.equal(cleaned.orphans, 0, '在用的副本不当孤儿删');
+    core.removeHistory(result.id);
+    assert.equal(core.cleanup({ retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024 }).orphans, 1);
+  } finally { core.close(); }
+});
+
+test('备用副本：坏字节不写进库，也不影响条目本身', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const result = core.addEntry({ entries: [{ key: 'files', paths: ['K:\\素材\\b.png'] }],
+      backup: Buffer.from('jpeg 头都没有') });
+    assert.equal(core.get(result.id).backupHash, null);
+  } finally { core.close(); }
+});
+
+test('改文字内容：预览和复制都换成新文本，旧内容没人用了就回收', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const added = core.addEntry({ entries: [
+      { key: 'text', bytes: textBytes('原始文字') },
+      { key: 'html', bytes: Buffer.from('<p>原始文字</p>', 'utf8') },
+    ] });
+    const before = core.get(added.id);
+    assert.equal(before.text, '原始文字');
+    const oldKey = core.contentOf(added.id).key;
+
+    const row = core.setText(added.id, '改过的文字');
+    assert.equal(row.text, '改过的文字');
+    assert.equal(row.preview, '改过的文字');
+    assert.equal(row.kind, 'text');
+    // 改完只剩一份纯文本，原来的 HTML 格式不再跟着走。
+    const content = core.contentOf(added.id);
+    assert.notEqual(content.key, oldKey, '内容变了就是另一份内容');
+    assert.deepEqual(content.parts.map(part => part.format), ['text']);
+    assert.equal(content.parts[0].bytes.toString('utf16le').replace(/\u0000+$/g, ''), '改过的文字');
+    assert.equal(core.list({}).total, 1, '改内容不是新建一条');
+  } finally { core.close(); }
+});
+
+test('改文字内容：长文本走私有原件，读回来一字不差', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const added = core.addEntry({ entries: [{ key: 'text', bytes: textBytes('短') }] });
+    const long = '长文本'.repeat(40000);
+    core.setText(added.id, long);
+    const parts = core.contentOf(added.id).parts;
+    assert.equal(parts.length, 1);
+    assert.ok(parts[0].blobKey, '长文本要落到私有原件，不塞数据库');
+    const read = core.readBlob(parts[0].blobKey).toString('utf16le').replace(/\u0000+$/g, '');
+    assert.equal(read, long);
+  } finally { core.close(); }
+});
+
+test('改文字内容：空内容和图片条目都明确拒绝', () => {
+  const core = createStoreCore({ root: tempRoot() });
+  try {
+    const text = core.addEntry({ entries: [{ key: 'text', bytes: textBytes('留着') }] });
+    assert.throws(() => core.setText(text.id, '   '), /不能改成空的/);
+    assert.throws(() => core.setText(text.id, 123), /文字无效/);
+    assert.throws(() => core.setText(999999, '随便'), /记录不存在/);
+    const files = core.addEntry({ entries: [{ key: 'files', paths: ['K:\素材\a.png'] }] });
+    assert.throws(() => core.setText(files.id, '文件不能改文'), /只有文字类记录能改内容/);
+    assert.equal(core.get(text.id).text, '留着');
+  } finally { core.close(); }
+});

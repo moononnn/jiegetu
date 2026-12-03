@@ -1,5 +1,6 @@
 import { computeCaptureCrop, checkAudioAcquired, chooseContainer, mp4CanvasSize, validateOutput } from '../core/video-session.mjs';
 import { createFreezeObserver } from './video-freeze-observer.mjs';
+import { createCursorEffects } from './cursor-effects.mjs';
 
 export async function runVideoRecording(deps = {}) {
   const bridge = deps.bridge || globalThis.video;
@@ -11,7 +12,7 @@ export async function runVideoRecording(deps = {}) {
   const { plan, limits } = config;
   const sizeLimit = limits.maxBytes;
   const tracks = new Set();
-  let audio, oscNodes = [], video, drawTimer, stopTimer, wallTimer, recorder, timeout, disposed = false, observer = null;
+  let audio, oscNodes = [], video, drawTimer, stopTimer, wallTimer, recorder, timeout, disposed = false, observer = null, fx = null;
   const report = (state, message) => Promise.resolve().then(() => bridge.state?.({ state, ...(message ? { message } : {}) })).catch(() => {});
   const own = stream => {
     for (const t of stream.getTracks()) {
@@ -24,6 +25,7 @@ export async function runVideoRecording(deps = {}) {
     if (disposed) return;
     disposed = true;
     clearTimeout(stopTimer); clearTimeout(wallTimer); clearTimeout(timeout); clearInterval(drawTimer);
+    if (fx) fx.stop();
     if (observer) { observer.stop(); observer = null; }
     for (const t of tracks) { try { t.stop(); } catch {} }
     tracks.clear();
@@ -79,11 +81,18 @@ export async function runVideoRecording(deps = {}) {
     canvas.height = container.container === 'mp4' ? padded.height : crop.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('无法建立录制画布');
+    // 光标叠加：光带 + 点击烟花，参数跟 GIF 录制那套一致；不支持追踪时它自己是空壳。
+    const toCanvas = (x, y) => [
+      (x - (config.displayPhysical?.x || 0)) * (crop.scale || 1) - crop.x,
+      (y - (config.displayPhysical?.y || 0)) * (crop.scale || 1) - crop.y,
+    ];
+    fx = createCursorEffects({ pull: () => bridge.cursor?.(), map: toCanvas });
     const draw = () => {
       if (canvas.width !== crop.width || canvas.height !== crop.height) {
         ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
       ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
+      fx.paint(ctx);
       observer?.paint();
     };
     const outputVideo = own(canvas.captureStream(15)).getVideoTracks()[0];

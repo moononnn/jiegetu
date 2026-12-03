@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { installClipboardWindow } = require('../main/clipboard-window.cjs');
 
-function makeHarness({ store, service, settings } = {}) {
+function makeHarness({ store, service, settings, nativeImage } = {}) {
   const handlers = new Map();
   const ipcMain = { handle: (name, fn) => handlers.set(name, fn) };
   const instances = [];
@@ -43,7 +43,7 @@ function makeHarness({ store, service, settings } = {}) {
     preloadFile: 'main/clipboard-preload.cjs',
     iconFile: 'assets/app-icon.ico',
     theme: { bind: () => {} },
-    nativeImage: undefined,
+    nativeImage,
     store,
     service,
     settings,
@@ -93,6 +93,25 @@ test('错误 sender / 子 frame / 错 token 拒绝请求', async () => {
   await assert.rejects(() => handlers.get('clip:list')(child, { token }), /已失效/);
   // token 不对。
   await assert.rejects(() => handlers.get('clip:list')(senderEvent(window), { token: 'wrong' }), /已失效/);
+});
+
+test('便签墙图片导入只收授权主框架的图片字节，入库后才导出', async () => {
+  const calls = [];
+  const store = { ...fakeStore(),
+    createPanelImage: async (bytes, order) => (calls.push([bytes, order]), { row: { id: 4, panelOrder: order } }),
+    exportPanel: async () => (calls.push('export'), { file: 'test-panel.json', skipped: [] }) };
+  const { handlers, api } = makeHarness({ store, service: fakeService(), settings: fakeSettings({ enabled: true }) });
+  await api.show();
+  const win = api.getWindow(), token = api.token();
+  const run = handlers.get('clip:panel-image');
+  await assert.rejects(run(senderEvent(win, { mainFrame: false }), { token, order: 4, bytes: Uint8Array.of(1) }), /失效/);
+  await assert.rejects(run(senderEvent(win), { token, order: 0, bytes: Uint8Array.of(1) }), /格位无效/);
+  await assert.rejects(run(senderEvent(win), { token, order: 4, bytes: 'C:\\private.png' }), /图片无效/);
+  assert.deepEqual(calls, []);
+  const bytes = Uint8Array.of(1);
+  const result = await run(senderEvent(win), { token, order: 4, bytes });
+  assert.deepEqual(calls, [[bytes, 4], 'export']);
+  assert.equal(result.row.panelOrder, 4);
 });
 
 test('合法请求透传筛选与页码；copy 走真实发布路径', async () => {
@@ -270,4 +289,143 @@ test('在途复制成功不能藏掉重新呼出的剪贴板面板',async()=>{
  await h.api.show();const win=h.api.getWindow();const pending=h.handlers.get('clip:copy')(senderEvent(win),{token:h.api.token(),id:1});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(typeof finish,'function');h.api.hide();await h.api.show();finish();await pending;
  assert.equal(win.visible,true);h.api.dispose();
+});
+
+test('文件图片条目：复制成图片只发布 png，不把文件列表一起发出去', async () => {
+  const fsNode = require('node:fs');
+  const os = require('node:os');
+  const pathNode = require('node:path');
+  const dir = fsNode.mkdtempSync(pathNode.join(os.tmpdir(), `cg-copy-image-${process.pid}-`));
+  const file = pathNode.join(dir, '素材.png');
+  // fullImageOf 只认 PNG 头：头部对上就原样返回，不解码整图。
+  fsNode.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(32, 7)]));
+  const published = [];
+  const store = { ...fakeStore(),
+    get: async id => ({ id, kind: 'files', files: [file], thumbHash: 'a'.repeat(64), tags: [], note: '', favorite: false }),
+    readBlob: async () => Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(32, 7)]) };
+  try {
+    const { handlers, api } = makeHarness({ store,
+      service: { ...fakeService(), publish: async parts => published.push(parts) },
+      settings: fakeSettings({ enabled: true }), nativeImage: {} });
+    const window = await api.show().then(() => api.getWindow());
+    const token = api.token();
+    const result = await handlers.get('clip:copy')(senderEvent(window), { token, id: 5 });
+    assert.equal(result.copied, true);
+    assert.equal(published.length, 1);
+    assert.deepEqual(published[0].map(part => part.format), ['png']);
+    assert.ok(published[0][0].bytes.length > 8);
+  } finally {
+    fsNode.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('多个文件或混了别的：复制仍还原成文件列表，不硬变成图', async () => {
+  const published = [];
+  const store = { ...fakeStore(),
+    get: async id => ({ id, kind: 'files', files: ['C:\\素材\\a.png', 'C:\\素材\\b.png'], thumbHash: null, tags: [], note: '', favorite: false }),
+    contentOf: async () => ({ parts: [{ format: 'files', paths: ['C:\\素材\\a.png', 'C:\\素材\\b.png'] }] }) };
+  const { handlers, api } = makeHarness({ store,
+    service: { ...fakeService(), publish: async parts => published.push(parts) },
+    settings: fakeSettings({ enabled: true }), nativeImage: {} });
+  const window = await api.show().then(() => api.getWindow());
+  const token = api.token();
+  await handlers.get('clip:copy')(senderEvent(window), { token, id: 7 });
+  assert.deepEqual(published[0].map(part => part.format), ['files']);
+  assert.deepEqual(published[0][0].paths, ['C:\\素材\\a.png', 'C:\\素材\\b.png']);
+});
+
+test('文件图片条目：原文件不在了，复制成图片要明说读不出来', async () => {
+  const store = { ...fakeStore(),
+    get: async id => ({ id, kind: 'files', files: ['C:\\gone\\素材.png'], thumbHash: 'b'.repeat(64), tags: [], note: '', favorite: false }) };
+  const { handlers, api } = makeHarness({ store, service: fakeService(), settings: fakeSettings({ enabled: true }), nativeImage: {} });
+  const window = await api.show().then(() => api.getWindow());
+  const token = api.token();
+  await assert.rejects(() => handlers.get('clip:copy')(senderEvent(window), { token, id: 6 }), /读不出来/);
+});
+
+
+// GIF 条目：复制/粘贴发的是原文件路径 + 原始 GIF 字节，不把首帧转成 PNG。
+function gifBytes(width = 16, height = 9) {
+  const head = Buffer.from([71, 73, 70, 56, 57, 97, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255]);
+  head.writeUInt16LE(width, 6);
+  head.writeUInt16LE(height, 8);
+  return Buffer.concat([head, Buffer.from([33, 249, 4, 4, 10, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59])]);
+}
+
+test('GIF 条目：复制走原文件 + 原 GIF 字节，两种格式一起发布', async () => {
+  const fsNode = require('node:fs');
+  const os = require('node:os');
+  const pathNode = require('node:path');
+  const dir = fsNode.mkdtempSync(pathNode.join(os.tmpdir(), 'jiegetu-gif-copy-'));
+  const file = pathNode.join(dir, 'GIF-1111.gif');
+  const bytes = gifBytes(120, 40);
+  fsNode.writeFileSync(file, bytes);
+  try {
+    const published = [];
+    const store = { ...fakeStore(), get: async id => ({ id, kind: 'files', files: [file], tags: [], note: '', favorite: false }) };
+    const { handlers, api } = makeHarness({ store,
+      service: { ...fakeService(), publish: async parts => published.push(parts) },
+      settings: fakeSettings({ enabled: true }), nativeImage: {} });
+    const window = await api.show().then(() => api.getWindow());
+    const token = api.token();
+    const result = await handlers.get('clip:copy')(senderEvent(window), { token, id: 11 });
+    assert.equal(result.asGif, true);
+    assert.equal(published.length, 1);
+    assert.deepEqual(published[0].map(part => part.format), ['files', 'gif']);
+    assert.deepEqual(published[0][0].paths, [file]);
+    assert.equal(Buffer.from(published[0][1].bytes).equals(bytes), true);
+  } finally {
+    fsNode.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GIF 条目：原文件不在了，提示的是原文件没了，不说格式读不出', async () => {
+  const store = { ...fakeStore(),
+    get: async id => ({ id, kind: 'files', files: ['C:\\gone\\GIF-2222.gif'], tags: [], note: '', favorite: false }) };
+  const { handlers, api } = makeHarness({ store, service: fakeService(), settings: fakeSettings({ enabled: true }), nativeImage: {} });
+  const window = await api.show().then(() => api.getWindow());
+  const token = api.token();
+  await assert.rejects(() => handlers.get('clip:copy')(senderEvent(window), { token, id: 12 }), /原 GIF 文件已经不在了/);
+});
+
+test('clip:animation 交回原 GIF 字节与头部尺寸；非 GIF 条目返回 null', async () => {
+  const fsNode = require('node:fs');
+  const os = require('node:os');
+  const pathNode = require('node:path');
+  const dir = fsNode.mkdtempSync(pathNode.join(os.tmpdir(), 'jiegetu-gif-anim-'));
+  const file = pathNode.join(dir, 'GIF-3333.gif');
+  const bytes = gifBytes(1537, 226);
+  fsNode.writeFileSync(file, bytes);
+  try {
+    const store = { ...fakeStore(),
+      get: async id => (id === 21
+        ? { id, kind: 'files', files: [file], tags: [], note: '', favorite: false }
+        : { id, kind: 'files', files: ['C:\\素材\\a.png'], tags: [], note: '', favorite: false }) };
+    const { handlers, api } = makeHarness({ store, service: fakeService(), settings: fakeSettings({ enabled: true }), nativeImage: {} });
+    const window = await api.show().then(() => api.getWindow());
+    const token = api.token();
+    const found = await handlers.get('clip:animation')(senderEvent(window), { token, id: 21 });
+    assert.equal(found.mime, 'image/gif');
+    assert.equal(found.width, 1537);
+    assert.equal(found.height, 226);
+    assert.equal(Buffer.from(found.bytes).equals(bytes), true);
+    const none = await handlers.get('clip:animation')(senderEvent(window), { token, id: 22 });
+    assert.equal(none, null);
+  } finally {
+    fsNode.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('列表把 GIF 文件条目标成 animation，普通图片文件不标', async () => {
+  const store = { ...fakeStore(),
+    list: async () => ({ rows: [
+      { id: 1, kind: 'files', files: ['C:\\素材\\GIF-4444.gif'], tags: [], note: '', favorite: false },
+      { id: 2, kind: 'files', files: ['C:\\素材\\b.png'], tags: [], note: '', favorite: false }
+    ], total: 2, page: 1, pages: 1, pageSize: 50 }) };
+  const { handlers, api } = makeHarness({ store, service: fakeService(), settings: fakeSettings({ enabled: true }), nativeImage: {} });
+  const window = await api.show().then(() => api.getWindow());
+  const token = api.token();
+  const list = await handlers.get('clip:list')(senderEvent(window), { token });
+  assert.equal(list.rows[0].animation, true);
+  assert.equal(list.rows[1].animation, undefined);
 });

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createWinCapture } = require('../main/win-capture.cjs');
 
 // Synthetic pipes only: never start a desktop capture in these tests.
-test('GIF purpose explicitly selects cursor-inclusive native mode without affecting snapshot/scroll', () => {
+test('GIF purpose explicitly selects the recording helper without affecting snapshot/scroll', () => {
   for (const [purpose, suffix] of [['record', ['--record']], ['snapshot', ['--snapshot']], ['scroll', []]]) {
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
@@ -34,6 +34,14 @@ test('GIF capture rejects oversized frames and lazy start before spawning', () =
 });
 
 const executable = path.join(__dirname, '../native/wgc-record.exe');
+test('录制也不向 WGC 要指针：契约留在源码里，帧里的指针由本进程自己画', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../native/wgc-capture.cs'), 'utf8');
+  assert.match(source, /session\.IsCursorCaptureEnabled=false/);
+  assert.doesNotMatch(source, /IsCursorCaptureEnabled=recording/);
+  assert.match(source, /painter\.Track\(\)/);
+  assert.match(source, /painter\.Compose\(rgba,width,height,x,y\)/);
+  assert.match(source, /painter\.Dispose\(\)/);
+});
 test('built native recorder accepts --record but rejects excess geometry before allocating/capturing', {
   skip: process.platform !== 'win32' || !fs.existsSync(executable)
 }, () => {

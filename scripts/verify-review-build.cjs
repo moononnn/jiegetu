@@ -15,10 +15,15 @@ const METADATA_KEYS = ['name', 'productName', 'version', 'private', 'description
 const RELEASE_REQUIRED_KEYS = ['license'];
 // 旧本地审查包与公开双交付不是同一套文件白名单，用 profile 明确区分，不靠猜。
 const PROFILES = ['review', 'release'];
-// 公开双交付带这六个 helper；不扫描 native/*.exe，免得旧实验产物（如 dxgi）混进来。
-const RELEASE_HELPERS = ['wgc-capture.exe', 'wgc-record.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe'];
+// 公开双交付带这七个 helper；不扫描 native/*.exe，免得旧实验产物（如 dxgi）混进来。
+// cursor-tracker.exe 是视频录制的指针追踪（光带、点击烟花、滚轮箭头都靠它的坐标），缺了特效整条不工作。
+const RELEASE_HELPERS = ['wgc-capture.exe', 'wgc-record.exe', 'cursor-tracker.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe'];
 // 公开双交付额外要求随包的三份声明文件。
 const RELEASE_DECLARATIONS = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'assets/LICENSE.txt'];
+// 便签墙（快捷面板）是随程序起的独立小窗：可执行文件、出厂空白配置与纸底皮肤。
+// 她自己的常用语和图片在用户目录，永远不进包。
+const COMPANION_FILES = ['companion/huapan/huapan.exe', 'companion/huapan/config.json'];
+const COMPANION_PAPER_DIR = 'companion/huapan/paper';
 // electron-builder 26.18.0 内置依赖拷贝会精确排除依赖包自己的 README.md
 // （app-builder-lib/out/util/NodeModuleCopyHelper.js 里的默认排除表），所以 release 载荷只少这一个文件。
 // 不泛化过滤 md：LICENSE.md、dist/、src/ 仍按逐文件清单和哈希核验。
@@ -107,6 +112,21 @@ function expectedFiles(root, options = {}) {
   } else {
     extra.push(...files(path.join(root, 'native')).filter(file => file.endsWith('.exe')).map(file => 'native/' + file));
   }
+  // 便签墙：release 必须齐；review 旧树旧基础上「有就纳入」，不把历史夹具一下打死。
+  const paper = fs.existsSync(path.join(root, COMPANION_PAPER_DIR))
+    ? files(path.join(root, COMPANION_PAPER_DIR)).filter(file => file.endsWith('.png')).map(file => COMPANION_PAPER_DIR + '/' + file)
+    : [];
+  if (profile === 'release') {
+    for (const file of COMPANION_FILES) {
+      assert.ok(fs.existsSync(path.join(root, file)), 'release 源码缺少便签墙组件：' + file);
+      extra.push(file);
+    }
+    assert.ok(paper.length > 0, 'release 源码缺少便签墙纸底素材：' + COMPANION_PAPER_DIR + '/*.png');
+    extra.push(...paper);
+  } else {
+    for (const file of COMPANION_FILES) if (fs.existsSync(path.join(root, file))) extra.push(file);
+    extra.push(...paper);
+  }
   // 源依赖仍按 gifencAllowlist 的完整清单核验；只有 release 载荷按 builder 实际行为少那一个 README。
   const dependencies = gifencAllowlist(root);
   const listed = profile === 'release'
@@ -160,8 +180,12 @@ function verifyPayload({ root = repoRoot, target, profile = 'review' } = {}) {
   const application = pe(path.join(baseTarget, '截个图.exe'));
   assert.equal(application.machine, '8664', 'application must be x64');
   const native = actual.filter(file => file.startsWith('native/')).map(file => pe(path.join(payload, file)));
+  // 便签墙小窗也是 PE：Go 静态编译的 x64，跟主程序一起核机器类型。
+  const companion = actual.filter(file => file.startsWith('companion/') && file.endsWith('.exe'))
+    .map(file => pe(path.join(payload, file)));
+  for (const entry of companion) assert.equal(entry.machine, '8664', 'companion binary must be x64: ' + entry.file);
   const portable = mode === 'review' ? path.join(root, 'dist-review/截个图-审查试用版.exe') : null;
-  return { ok: true, profile: mode, payloadFiles: actual.length, sourceMatch: true, application, native,
+  return { ok: true, profile: mode, payloadFiles: actual.length, sourceMatch: true, application, native, companion,
     ...(portable && fs.existsSync(portable) ? { portable: pe(portable) } : {}), manifest };
 }
 if (require.main === module) {
@@ -180,6 +204,7 @@ if (require.main === module) {
 }
 module.exports = {
   verifyPayload, expectedFiles, expectedMetadata, gifencAllowlist, mediabunnyAllowlist, profileOf,
-  PROFILES, RELEASE_HELPERS, RELEASE_DECLARATIONS, RELEASE_OMITTED_DEPENDENCY_DOC, METADATA_KEYS,
+  PROFILES, RELEASE_HELPERS, RELEASE_DECLARATIONS, COMPANION_FILES, COMPANION_PAPER_DIR,
+  RELEASE_OMITTED_DEPENDENCY_DOC, METADATA_KEYS,
   MEDIABUNNY_VERSION, MEDIABUNNY_LICENSE, MEDIABUNNY_ASSETS
 };

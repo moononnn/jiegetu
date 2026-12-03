@@ -139,8 +139,12 @@ app.whenReady().then(async()=>{
         same(playing.playText,'暂停','播放中按钮文案');
         same(pressed.playText,'播放','滑块 pointerdown 必须立刻暂停');
         // 按下那一刻记录的必须是实时钟，不是上一帧的显示值：与 2000ms 循环/10ms 网格的实际预期对齐。
+        // 容差按事件真实发生时窗判：不能早于按下前的实时钟，也不能晚过按下后 150ms；
+        // 全量并发时 rAF 会被推迟，固定 ±60 的单点断言曾经因为机器忙而误报（单跑三次都过）。
         const expected=expectHead(beforePress-playFrom);
-        near(pressed.head,expected,60,'pointerdown 时的实时播放头');
+        const lateBound=expectHead(pressedAt-playFrom+150);
+        if(!(pressed.head>=expected-5))throw new Error('pointerdown 时的播放头比实时钟还早：'+pressed.head+' < '+expected);
+        if(!(pressed.head<=lateBound))throw new Error('pointerdown 时的播放头晚于按下时窗：'+pressed.head+' > '+lateBound);
         // 陈旧显示值必须明显落后（先把旧值抄回去也会被这条拦住）。
         if(!(pressed.head>=playing.head+100))throw new Error('pointerdown 没有追到当前时间：陈旧显示 '+playing.head+'，按下时 '+pressed.head);
         same(settled.playText,'播放','拖动后不自行恢复播放');

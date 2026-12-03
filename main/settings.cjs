@@ -10,6 +10,10 @@ const CLIPBOARD_CHOICES = Object.freeze({
 });
 const CLIPBOARD_DEFAULTS = Object.freeze({
   enabled: false, paused: false, hotkey: 'Ctrl+Alt+V',
+  // 便签墙是截个图自带的一层，按住这个键再拖鼠标就把它拉出来。
+  wallHotkey: 'Ctrl',
+  // 前台铺满整块屏幕（多半是在玩游戏）时，让呼出键先歇着；默认开，设置里能关。
+  pauseFullscreen: true,
   retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024, excludedApps: []
 });
 const DEFAULTS = { hotkey: 'F1', autoLaunch: false, saveFolder: '', lastSaveFolder: '', theme: 'system',
@@ -54,6 +58,21 @@ function normalizeClipboardHotkey(value) {
   if (!/^(?:(?:Ctrl|Alt|Shift|Super)\+)+/.test(hotkey)) return undefined;
   return hotkey;
 }
+
+// 便签墙的呼出键是「按住不放再拖鼠标」，所以光一个修饰键也算合法，
+// 这点跟全局快捷键不同。带主键的组合照样接受（和截图热键同一套写法）。
+function normalizeWallHotkey(value) {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim().replace(/\s+/g, '');
+  if (!text || text.length > 40) return undefined;
+  const parts = text.split('+').map(part => part === 'CommandOrControl' || part === 'Control' ? 'Ctrl' : part);
+  if (parts.every(part => MODIFIER_ORDER.includes(part))) {
+    const set = new Set(parts);
+    if (set.size !== parts.length) return undefined;
+    return MODIFIER_ORDER.filter(name => set.has(name)).join('+');
+  }
+  return normalizeHotkey(text);
+}
 const normalizeApps = value => {
   if (!Array.isArray(value)) return undefined;
   const out = [];
@@ -76,7 +95,12 @@ function normalizeClipboard(raw) {
   if (!raw || typeof raw !== 'object') return next;
   if (raw.enabled === true) next.enabled = true;
   if (raw.paused === true) next.paused = true;
+  // 旧配置里没这个字段就默认开：她装了就期望它跟着起来。
   if (typeof raw.hotkey === 'string') next.hotkey = normalizeClipboardHotkey(raw.hotkey) || CLIPBOARD_DEFAULTS.hotkey;
+  const wall = normalizeWallHotkey(raw.wallHotkey);
+  if (wall) next.wallHotkey = wall;
+  // 旧配置没这个字段就默认开：游戏里误触才是要防的那个。
+  if (raw.pauseFullscreen === false) next.pauseFullscreen = false;
   if (CLIPBOARD_CHOICES.retentionDays.includes(raw.retentionDays)) next.retentionDays = raw.retentionDays;
   if (CLIPBOARD_CHOICES.maxHistoryItems.includes(raw.maxHistoryItems)) next.maxHistoryItems = raw.maxHistoryItems;
   if (CLIPBOARD_CHOICES.maxStorageBytes.includes(raw.maxStorageBytes)) next.maxStorageBytes = raw.maxStorageBytes;
@@ -96,6 +120,15 @@ function mergeClipboard(current, patch) {
   if ('paused' in patch) {
     if (typeof patch.paused !== 'boolean') throw new Error('暂停状态只接受真假值');
     next.paused = patch.paused;
+  }
+  if ('wallHotkey' in patch) {
+    const wall = normalizeWallHotkey(patch.wallHotkey);
+    if (!wall) throw new Error('便签墙呼出键认不得：写 Ctrl／Alt／Shift／Super 的组合，或功能键加修饰键');
+    next.wallHotkey = wall;
+  }
+  if ('pauseFullscreen' in patch) {
+    if (typeof patch.pauseFullscreen !== 'boolean') throw new Error('全屏时不呼出只接受真假值');
+    next.pauseFullscreen = patch.pauseFullscreen;
   }
   if ('hotkey' in patch) {
     const hotkey = normalizeClipboardHotkey(patch.hotkey);
@@ -203,4 +236,4 @@ function createSettings({ file }) {
   };
 }
 
-module.exports = { createSettings, normalizeHotkey, normalizeClipboardHotkey, DEFAULTS, THEME_SOURCES, CLIPBOARD_DEFAULTS, CLIPBOARD_CHOICES, normalizeClipboard, mergeClipboard };
+module.exports = { createSettings, normalizeHotkey, normalizeClipboardHotkey, normalizeWallHotkey, DEFAULTS, THEME_SOURCES, CLIPBOARD_DEFAULTS, CLIPBOARD_CHOICES, normalizeClipboard, mergeClipboard };

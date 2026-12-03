@@ -9,6 +9,7 @@ const hotkeyCapture = document.querySelector('#hotkey-capture');
 const hotkeySave = document.querySelector('#hotkey-save');
 const hotkeyCancel = document.querySelector('#hotkey-cancel');
 const autoLaunch = document.querySelector('#auto-launch');
+const pauseFullscreen = document.querySelector('#pause-fullscreen');
 // 剪贴板行：记录开关、打开历史、独立的改键编辑器。
 const clipboardEnabled = document.querySelector('#clipboard-enabled');
 const clipboardPhase = document.querySelector('#clipboard-phase');
@@ -28,6 +29,18 @@ const openLast = document.querySelector('#open-last');
 // 界面主题：三个真实 button，互斥 aria-pressed；请求在飞时按钮临时禁用，状态回包不抢正在提交的选择。
 const themeButtons = [...document.querySelectorAll('[data-theme-source]')];
 let themePending = false;
+// 便签墙呼出键：跟截图热键同一套录入方式，但这个键是「按住再拖鼠标」，
+// 所以光一个修饰键也算合法；只在页面里录，不需要让主进程暂停别的键。
+const wallDisplay = document.querySelector('#wall-hotkey-display');
+const wallButton = document.querySelector('#wall-hotkey-button');
+const wallHelp = document.querySelector('#wall-hotkey-help');
+const wallEditor = document.querySelector('#wall-hotkey-editor');
+const wallCapture = document.querySelector('#wall-hotkey-capture');
+const wallSave = document.querySelector('#wall-hotkey-save');
+const wallCancel = document.querySelector('#wall-hotkey-cancel');
+let wallEdit = null;
+let wallSaving = false;
+const WALL_HELP = '按住这个键再拖鼠标，便签墙就从落点铺开。只按 Ctrl 这类修饰键也行，也可以带主键。Esc 取消。';
 
 let lastState;
 // 改键状态：hotkeyEdit 只在录入中非空；begin 在飞/回包前已取消/保存中各自一个标记。
@@ -77,8 +90,111 @@ async function chooseTheme(button) {
 
 for (const button of themeButtons) button.addEventListener('click', () => chooseTheme(button));
 
+function paintWallHotkey(value) {
+  if (wallDisplay) wallDisplay.textContent = String(value || 'Ctrl').split('+').join(' + ');
+}
+
+function setWallHelp(text, warning = false) {
+  if (!wallHelp) return;
+  wallHelp.textContent = text;
+  wallHelp.classList.toggle('warning', warning === true);
+}
+
+function syncWallControls() {
+  const editing = Boolean(wallEdit);
+  if (wallSave) wallSave.disabled = !(editing && wallEdit.candidate) || wallSaving;
+  if (wallCancel) wallCancel.disabled = wallSaving;
+  if (wallCapture) wallCapture.disabled = wallSaving;
+  if (wallButton) wallButton.disabled = wallSaving || editing;
+  if (wallButton) wallButton.setAttribute('aria-expanded', String(editing));
+}
+
+function openWallEditor() {
+  wallEdit = { candidate: null };
+  if (wallEditor) wallEditor.hidden = false;
+  if (wallCapture) {
+    wallCapture.textContent = '按下新的组合键…';
+    wallCapture.classList.add('recording');
+  }
+  setWallHelp('按下新的组合键；只按 Ctrl 这类修饰键也可以。Enter 保存，Esc 取消。');
+  syncWallControls();
+  try { wallCapture?.focus({ preventScroll: true }); } catch { /* 聚焦失败仍可点按钮。 */ }
+}
+
+function closeWallEditor({ focusButton = true } = {}) {
+  wallEdit = null;
+  if (wallEditor) wallEditor.hidden = true;
+  if (wallCapture) wallCapture.classList.remove('recording');
+  syncWallControls();
+  if (focusButton) { try { wallButton?.focus({ preventScroll: true }); } catch { /* 忽略。 */ } }
+}
+
+async function saveWallHotkey() {
+  if (!wallEdit?.candidate || wallSaving) return;
+  const candidate = wallEdit.candidate;
+  wallSaving = true;
+  syncWallControls();
+  try {
+    const next = await window.shot.setWallHotkey(candidate);
+    closeWallEditor({ focusButton: false });
+    showState(next);
+    setWallHelp(`已经生效：按住 ${candidate.split('+').join(' + ')} 再拖鼠标。`);
+  } catch (error) {
+    setWallHelp(`没能保存：${error.message}；可以再试或取消（Esc）。`, true);
+  } finally {
+    wallSaving = false;
+    syncWallControls();
+    if (!wallEdit) { try { wallButton?.focus({ preventScroll: true }); } catch { /* 忽略。 */ } }
+  }
+}
+
+wallButton?.addEventListener('click', () => { if (!wallEdit && !wallSaving) openWallEditor(); });
+wallCancel?.addEventListener('click', () => { if (!wallSaving) { closeWallEditor(); setWallHelp(WALL_HELP); } });
+wallSave?.addEventListener('click', () => saveWallHotkey());
+wallCapture?.addEventListener('click', event => event.preventDefault());
+wallCapture?.addEventListener('keydown', event => {
+  if (!wallEdit || wallSaving || event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeWallEditor(); setWallHelp(WALL_HELP); return; }
+  if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); saveWallHotkey(); return; }
+  const mods = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Super'].filter(Boolean);
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) {
+    event.preventDefault();
+    wallEdit.candidate = null;
+    wallCapture.textContent = mods.length ? `${mods.join(' + ')} + …` : '按下新的组合键…';
+    syncWallControls();
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const parsed = acceleratorFrom(event);
+  if (!parsed.accelerator) {
+    wallEdit.candidate = null;
+    wallCapture.textContent = '按下新的组合键…';
+    syncWallControls();
+    setWallHelp(parsed.message, true);
+    return;
+  }
+  wallEdit.candidate = parsed.accelerator;
+  wallCapture.textContent = parsed.accelerator.split('+').join(' + ');
+  syncWallControls();
+  setWallHelp(`候选 ${parsed.accelerator.split('+').join(' + ')} · Enter 保存，Esc 取消。`);
+});
+// 只按修饰键的情况：松手那一刻把当时按着的修饰键定成候选。
+wallCapture?.addEventListener('keyup', event => {
+  if (!wallEdit || wallSaving || wallEdit.candidate) return;
+  if (!['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return;
+  const mods = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Super'].filter(Boolean);
+  const justReleased = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Meta: 'Super' }[event.key];
+  const ordered = ['Ctrl', 'Alt', 'Shift', 'Super'].filter(name => new Set([...mods, justReleased]).has(name));
+  wallEdit.candidate = ordered.join('+');
+  wallCapture.textContent = ordered.join(' + ');
+  syncWallControls();
+  setWallHelp(`候选 ${ordered.join(' + ')} · Enter 保存，Esc 取消。`);
+});
+
 function showState(state) {
   lastState = state;
+  paintWallHotkey(state.clipboard?.wallHotkey);
   hotkeyBadge.textContent = state.hotkeyEditing ? '正在修改快捷键…'
     : state.hotkeyRegistered ? `${state.hotkeyLabel} 已注册` : `${state.hotkeyLabel} 没注册上`;
   hotkeyBadge.classList.toggle('warning', !state.hotkeyEditing && !state.hotkeyRegistered);
@@ -90,6 +206,7 @@ function showState(state) {
   shotStatus.textContent = state.message;
   shotStatus.classList.toggle('warning', Boolean(state.error));
   autoLaunch.setAttribute('aria-checked', state.autoLaunch ? 'true' : 'false');
+  if (pauseFullscreen) pauseFullscreen.setAttribute('aria-checked', state.clipboard?.pauseFullscreen !== false ? 'true' : 'false');
   // 只在没有主题请求在飞时回填：否则别的状态回包会把用户刚点的选择抢回去。
   if (!themePending && state.theme) paintTheme(state.theme.source);
   saveFolder.textContent = state.saveFolder || '（还没设置）';
@@ -485,6 +602,17 @@ autoLaunch.onclick = async () => {
   catch (error) { reportError(error); }
   finally { autoLaunch.disabled = false; }
 };
+
+if (pauseFullscreen) {
+  pauseFullscreen.onclick = async () => {
+    pauseFullscreen.disabled = true;
+    try {
+      const want = !(lastState?.clipboard?.pauseFullscreen !== false);
+      showState(await window.shot.setPauseFullscreen(want));
+    } catch (error) { reportError(error); }
+    finally { pauseFullscreen.disabled = false; }
+  };
+}
 
 document.querySelector('#choose-folder').onclick = async () => {
   try { showState(await window.shot.chooseSaveFolder()); } catch (error) { reportError(error); }

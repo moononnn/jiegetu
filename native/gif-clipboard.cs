@@ -36,8 +36,12 @@ internal static class GifClipboard {
         StringCollection files = new StringCollection(); files.Add(file);
         // WinForms maps FileDrop to the predefined CF_HDROP (15), not a custom format named CF_HDROP.
         data.SetFileDropList(files);
-        data.SetData("GIF", false, new MemoryStream(bytes, false));
-        data.SetData("image/gif", false, new MemoryStream(bytes, false));
+        // 大文件不塞流：GIF 动辄几十 MB，塞两份会把系统剪贴板撑到 70MB+，
+        // 对面程序粘贴时要读剪贴板，很容易超时、卡死或直接判失败。小图仍保留流格式。
+        if (bytes.Length <= 8 * 1024 * 1024) {
+            data.SetData("GIF", false, new MemoryStream(bytes, false));
+            data.SetData("image/gif", false, new MemoryStream(bytes, false));
+        }
         data.SetData("Preferred DropEffect", false, new MemoryStream(new byte[] { 1, 0, 0, 0 }, false));
         return data;
     }

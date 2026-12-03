@@ -1,7 +1,7 @@
 {
   "name": "jiegechang",
   "productName": "截个图",
-  "version": "0.93.2",
+  "version": "0.94.0",
   "private": true,
   "description": "Windows 桌面截图、滚动长截图与 GIF 录制编辑工具",
   "license": "SEE LICENSE IN LICENSE",
@@ -17,6 +17,7 @@
   "scripts": {
     "setup": "install-electron",
     "build:capture": "node scripts/build-gdi-capture.cjs",
+    "build:tracker": "node scripts/build-cursor-tracker.cjs",
     "start": "electron .",
     "test": "node --test --test-concurrency=2 \"test/*.test.cjs\" \"test/*.test.mjs\"",
     "check": "node scripts/check-syntax.cjs"

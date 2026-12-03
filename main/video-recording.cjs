@@ -14,6 +14,7 @@
 //   渲染层不自动开录；config 只是快捷通道，拿不到时它可以走 bridge 的 video:config。
 
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { planAudio, placeIndicator, validateOutput, VIDEO_LIMITS } = require(path.join(__dirname, '..', 'core', 'video-session.mjs'));
@@ -240,8 +241,115 @@ function installVideoRecording(options = {}) {
     try { win.destroy(); } catch { /* 关掉即可。 */ }
   }
 
+  // 指针追踪：录制期间每 15ms 读一行「x y 左 右 中 可见 滚轮纵 滚轮横 键序号 按住键」，
+  // 推给渲染层叠效果。滚轮那两个是单调累计值（一格 120），渲染层两次取差就是这期间滚了多少；
+  // 键序号每次按住集合变化才加一，后面跟当前按住的 VK 码（逗号分隔，空集合是 -）。
+  // 旧版 helper 没有后两列，缺列就当成没有按键信息，位置、点击、滚轮照旧。
+  let tracker = null, trackerLatest = null, cursorProbe = null;
+
+  // 追踪行末尾两列：键序号 + 当前按住的 VK 码（- 表示没按住）。旧版 helper 没这两列，返回 null。
+  function parseKeys(fields) {
+    if (fields.length < 10) return null;
+    const seq = Number(fields[8]);
+    if (!Number.isFinite(seq)) return null;
+    const raw = fields[9];
+    const held = raw && raw !== '-' ? raw.split(',').map(Number).filter(Number.isFinite) : [];
+    return { seq, held };
+  }
+  function startTracker() {
+    if (tracker) return;
+    try {
+      tracker = spawn(path.join(__dirname, '..', 'native', 'cursor-tracker.exe'), ['15'],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      // 不让这个长驻子进程把宿主的事件循环（或测试进程）拖住。
+      tracker.unref?.();
+      tracker.stdout.unref?.();
+      note('video-tracker', { started: true, pid: tracker.pid || 0 });
+      tracker.stdout.setEncoding('utf8');
+      let buffer = '';
+      tracker.stdout.on('data', chunk => {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        const line = lines[lines.length - 1];
+        if (!line) return;
+        const fields = line.trim().split(' ');
+        if (fields.length < 6) return;
+        const parts = fields.slice(0, 8).map(Number);
+        if (!parts.slice(0, 6).every(Number.isFinite)) return;
+        const keys = parseKeys(fields);
+        trackerLatest = { x: parts[0], y: parts[1], left: parts[2] === 1, right: parts[3] === 1,
+          middle: parts[4] === 1, visible: parts[5] === 1,
+          wheelV: Number.isFinite(parts[6]) ? parts[6] : 0, wheelH: Number.isFinite(parts[7]) ? parts[7] : 0,
+          ...(keys ? { keys } : {}) };
+      });
+      tracker.on('error', () => { note('video-tracker-error', {}); tracker = null; });
+      tracker.on('close', () => { tracker = null; trackerLatest = null; });
+    } catch { note('video-tracker', { started: false }); tracker = null; }
+  }
+  function stopTracker() {
+    if (!tracker) { trackerLatest = null; return; }
+    try { tracker.kill(); } catch { /* 已退出即可。 */ }
+    tracker = null; trackerLatest = null;
+  }
+
+  // 屏幕叠加层：录制那几十秒把光带和烟花画在选区上，屏幕上看得到、采集看不到。
+  // 建好不显示：备录阶段屏幕上不该有任何特效，真正开录时才 show（见 showOverlay）。
+  function createOverlay(session) {
+    const dip = session.dip || {}, physical = session.physical || {};
+    if (!(dip.width > 1 && dip.height > 1)) return null;
+    const win = new BrowserWindow({
+      x: Math.round(dip.x), y: Math.round(dip.y),
+      width: Math.round(dip.width), height: Math.round(dip.height),
+      frame: false, transparent: true, resizable: false, movable: false,
+      skipTaskbar: true, focusable: false, hasShadow: false, show: false, alwaysOnTop: true,
+      webPreferences: {
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
+        preload: path.join(__dirname, 'video-preload.cjs'),
+      },
+    });
+    try {
+      win.setIgnoreMouseEvents(true, { forward: true });
+      win.setAlwaysOnTop(true, 'screen-saver');
+      // 屏幕上看得到、采集拿不到：录制画面里的光带由渲染层自己画一份。
+      win.setContentProtection(true);
+    } catch { /* 个别系统不支持就只当普通透明窗。 */ }
+    lockWindow(win);
+    win.webContents.on('render-process-gone', () => { /* 叠加层自己死了不挡录制。 */ });
+    // 光标给的是屏幕物理坐标，画布按选区物理像素开，直接减原点就是画布坐标。
+    const query = { x: String(physical.x || 0), y: String(physical.y || 0),
+      w: String(physical.width || 1), h: String(physical.height || 1) };
+    win.loadFile(path.join(__dirname, '..', 'renderer', 'video-overlay.html'), { query })
+      .catch(() => { /* 加载失败就不显示叠加层。 */ });
+    return win;
+  }
+
+  function showOverlay(session) {
+    // 窗口若还没建出来（或建失败），这里补一次，不让录制期间漏掉特效。
+    if (!session?.overlay) {
+      try { session.overlay = createOverlay(session); } catch { /* 建不出来就不显示。 */ }
+    }
+    const win = session?.overlay;
+    if (!win || win.isDestroyed()) return;
+    try { win.showInactive(); } catch { /* 显示失败不影响录制。 */ }
+    try {
+      const box = win.getBounds(), dip = session.dip || {};
+      note('video-overlay-show', { x: Math.round(box?.x), y: Math.round(box?.y),
+        w: Math.round(box?.width), h: Math.round(box?.height),
+        dw: Math.round(dip.width || 0), dh: Math.round(dip.height || 0),
+        pw: session.physical?.width || 0, ph: session.physical?.height || 0 });
+    } catch { /* 量不到就不记。 */ }
+  }
+
+  function hideOverlay(session) {
+    const win = session?.overlay;
+    if (!win || win.isDestroyed()) return;
+    try { win.hide(); } catch { /* 隐藏失败就等 cleanup 销毁。 */ }
+  }
+
   // 收尾：拆窗口、拆授权、结束会话、清掉待保存产物。任何结束路径都走这里。
   function cleanup(reason = 'video-ended') {
+    stopTracker();
     const current = rec;
     if (!current) return false;
     // 先摘归属再收窗口：窗口的 closed 回调看到自己不在清单里，就不会把收尾当成异常。
@@ -258,6 +366,8 @@ function installVideoRecording(options = {}) {
     current.recorder = undefined;
     current.indicator = undefined;
     current.masks = [];
+    destroyWindow(current.overlay);
+    current.overlay = undefined;
     for (const mask of masks) destroyWindow(mask);
     destroyWindow(recorder);
     destroyWindow(indicator);
@@ -522,10 +632,45 @@ function installVideoRecording(options = {}) {
       throw error;
     } finally { clearTimeout(loadTimer); }
     attachPowerWatch(session);
+    startTracker();
     session.videoState = 'ready';
+    // 叠加层放到本轮窗口都就绪之后再建，不跟录制窗抢那一下；建好也不显示。
+    setImmediate(() => {
+      if (rec !== session || session.closed) return;
+      try { session.overlay = createOverlay(session); } catch { session.overlay = null; }
+    });
     note('video-begin', {});
     status('已准备好 · 点击开始录制');
     return { started: true };
+  });
+
+  ipcMain.handle('video:cursor', event => {    const current = rec;
+    if (!current || current.closed) return null;
+    if (!fromWindow(current.recorder, event) && !fromWindow(current.overlay, event)) return null;
+    // 只记第一次：有量/没量、有窗/没窗，一眼看出断在哪一环。
+    if (cursorProbe !== 'ok' && trackerLatest) { cursorProbe = 'ok'; note('video-cursor', { state: 'ok' }); }
+    return trackerLatest;
+  });
+
+  // 叠加层自检：只收数字，只记一次，用来判断窗口尺寸与画布是否对得上。
+  ipcMain.handle('video:overlay', (event, payload = {}) => {
+    const current = rec;
+    if (!current || current.closed) return false;
+    if (!fromWindow(current.overlay, event)) return false;
+    if (current.overlayProbed) return false;
+    const nums = {};
+    for (const key of ['canvas', 'origin', 'css', 'view']) {
+      const pair = payload?.[key];
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      if (!pair.every(v => Number.isSafeInteger(v) && v >= 0 && v < 100000)) continue;
+      nums[key] = pair;
+    }
+    const dpr = payload?.dpr;
+    if (Number.isFinite(dpr) && dpr > 0 && dpr < 10) nums.dpr = Math.round(dpr * 100) / 100;
+    if (!Object.keys(nums).length) return false;
+    current.overlayProbed = true;
+    note('video-overlay', nums);
+    return true;
   });
 
   ipcMain.handle('video:config', event => {
@@ -570,6 +715,7 @@ function installVideoRecording(options = {}) {
     if (payload?.state === 'recording' && current.videoState === 'starting') {
       current.videoState = 'recording';
       if (current.timer) { clearTimeout(current.timer); current.timer = null; }
+      showOverlay(current);
       sendToIndicator('video:indicator', { state: 'recording' });
       status('正在录制视频');
       return true;
@@ -604,7 +750,11 @@ function installVideoRecording(options = {}) {
     }
     if (action === 'pause' && current.videoState === 'recording') return sendToRecorder('video:pause', {});
     if (action === 'resume' && current.videoState === 'paused') return sendToRecorder('video:resume', {});
-    if (action === 'stop' && ['recording', 'paused'].includes(current.videoState)) return sendToRecorder('video:stop', {});
+    if (action === 'stop' && ['recording', 'paused'].includes(current.videoState)) {
+      // 一停就不用再画了：保存期间屏幕上不该继续有特效。
+      hideOverlay(current);
+      return sendToRecorder('video:stop', {});
+    }
     if (action === 'retry-save') {
       if (!savedBytes || current.saving) return false;
       return saveCurrent(current);

@@ -24,7 +24,17 @@
   const sendManyButton = el('sendMany');
   const pickInfo = el('pickInfo');
   const panel = el('panel');
+  const panelBoard = el('panelBoard');
+  const panelGrid = el('panelGrid');
+  const panelHint = el('panelHint');
+  const panelImageInput = el('panelImageInput');
+  let panelImageOrder = 0;
+  let panelImageBusy = false;
+  let imageDropCell;
   const settingsModal = el('settingsModal');
+  const textModal = el('textModal');
+  const textInput = el('textInput');
+  const textHint = el('textHint');
   const staleRefresh = el('staleRefresh');
   const lightbox = el('lightbox');
   const stage = el('lightboxStage');
@@ -49,6 +59,12 @@
     // 多选只用于“一起批注”：选图不改变当前单击选中。
     picked: new Set(),
     groups: [],
+    // 便签墙：panelRows 按摆放顺序排好，panelMax 是格子上限。
+    panelRows: [],
+    panelMax: 9,
+    // 正在拖的那一格（pointer 自己算，不用原生 draggable）；拖完的短暂时间里不算点击。
+    slotDrag: null,
+    slotClickGuardAt: 0,
     requestSeq: 0,
     objectUrls: new Map(),
     busy: false,
@@ -59,10 +75,15 @@
     lightboxId: null,
     // 预览请求代次：关窗/关预览/另开一张都会 +1，晚到的 image/imageFull 回包对不上就丢弃。
     previewSeq: 0,
-    fullRequested: false
+    fullRequested: false,
+    // 正在改文字的那条记录；关弹窗就置空，回包对不上时不算数。
+    editingId: null,
+    // 正在便签墙的空格子上写新的（跟“改已有的那条”共用同一个输入框）。
+    writingNew: false
   };
   let searchTimer;
   const KIND_MARK = { text: '字', link: '链', image: '图', files: '件' };
+  const fileName = value => String(value || '').split(/[\\/]/).pop() || String(value || '');
   const iconTemplates = el('iconTemplates');
   function iconNode(name) {
     const source = iconTemplates.content.querySelector(`[data-icon="${name}"]`);
@@ -95,6 +116,49 @@
     toastTimer = setTimeout(() => { toast.hidden = true; }, ms);
   }
 
+  // —— 自绘提示 ——
+  // 原生 title 是系统那个方块气泡，跟手帐风差太远；统一走 data-tip + 一个浮层。
+  // 浮层用 fixed 定位，不受列表滚动容器裁剪；太靠窗口边就翻到下方。
+  const clipTip = el('clipTip');
+  let tipTimer;
+  let tipTarget = null;
+  function showTip(target) {
+    const text = target.dataset.tip;
+    if (!text) return;
+    clipTip.textContent = text;
+    clipTip.hidden = false;
+    const box = target.getBoundingClientRect();
+    const tipBox = clipTip.getBoundingClientRect();
+    let left = box.left + box.width / 2 - tipBox.width / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tipBox.width - 8, left));
+    let top = box.top - tipBox.height - 8;
+    if (top < 8) top = Math.min(window.innerHeight - tipBox.height - 8, box.bottom + 8);
+    clipTip.style.left = `${Math.round(left)}px`;
+    clipTip.style.top = `${Math.round(top)}px`;
+  }
+  function hideTip() {
+    clearTimeout(tipTimer);
+    tipTarget = null;
+    clipTip.hidden = true;
+  }
+  // 停留 150ms 才弹，鼠标扫过一排按钮时不会一闪一闪。
+  document.addEventListener('mouseover', event => {
+    const target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
+    if (!target || target === tipTarget) return;
+    tipTarget = target;
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => { if (tipTarget === target) showTip(target); }, 150);
+  });
+  document.addEventListener('mouseout', event => {
+    if (!tipTarget) return;
+    const to = event.relatedTarget instanceof Element ? event.relatedTarget.closest('[data-tip]') : null;
+    if (to === tipTarget) return;
+    hideTip();
+  });
+  // 滚动或开始拖拽时提示要跟着走，不能挂在半空。
+  window.addEventListener('scroll', hideTip, true);
+  document.addEventListener('dragstart', hideTip, true);
+
   function formatTime(ms) {
     if (!Number.isFinite(ms)) return '';
     const date = new Date(ms);
@@ -124,28 +188,39 @@
 
     const selected = state.rows.find(row => row.id === state.selectedId);
     const isGroups = state.tab === 'groups';
-    selectionBar.hidden = !selected || isGroups;
+    // 面板和批注组都不是“一页历史”：不翻页、不勾选、不筛选。
+    const noRowsView = isGroups || state.tab === 'panel';
+    selectionBar.hidden = !selected || noRowsView;
     if (selected) {
       selectionInfo.textContent = `第 ${state.rows.findIndex(row => row.id === selected.id) + 1} 条`;
       pinButton.textContent = selected.pinned ? '取消置顶' : '置顶';
       pinButton.hidden = false;
       noteButton.hidden = false;
     }
-    prev.disabled = state.page <= 1 || state.busy || isGroups;
-    next.disabled = state.page >= state.pages || state.busy || isGroups;
-    pageInfo.textContent = isGroups ? `共 ${state.groups.length} 个批注组` : `${state.page} / ${state.pages} 页 · ${state.total} 条`;
+    prev.disabled = state.page <= 1 || state.busy || noRowsView;
+    next.disabled = state.page >= state.pages || state.busy || noRowsView;
+    // 面板视图没有“页”这回事，箭头留着只会让人以为还有下一页。
+    prev.hidden = state.tab === 'panel';
+    next.hidden = state.tab === 'panel';
+    pageInfo.textContent = isGroups ? `共 ${state.groups.length} 个批注组`
+      : state.tab === 'panel' ? `便签墙 ${state.panelRows.length} / ${state.panelMax} 格`
+      : `${state.page} / ${state.pages} 页 · ${state.total} 条`;
 
+    // 只有历史/收藏吃列表数据，其它页面上那个“有新复制”按了也没用。
+    if (noRowsView) staleRefresh.hidden = true;
     const pickedImages = state.rows.filter(row => state.picked.has(row.id) && row.kind === 'image').length;
-    annotateButton.disabled = state.busy || isGroups || pickedImages < 2;
+    annotateButton.disabled = state.busy || noRowsView || pickedImages < 2;
     annotateButton.textContent = pickedImages ? `一起批注（${pickedImages}）` : '一起批注';
-    copyManyButton.hidden = isGroups || state.picked.size === 0;
+    // 面板页没法批注，灰按钮摆在那里只会占地方。
+    annotateButton.hidden = state.tab === 'panel';
+    copyManyButton.hidden = noRowsView || state.picked.size === 0;
     copyManyButton.disabled = state.busy;
     copyManyButton.textContent = state.picked.size ? `复制所选（${state.picked.size}）` : '复制所选';
-    sendManyButton.hidden = isGroups || state.picked.size === 0;
+    sendManyButton.hidden = noRowsView || state.picked.size === 0;
     sendManyButton.disabled = state.busy;
     sendManyButton.textContent = state.picked.size ? `发送所选（${state.picked.size}）` : '发送所选';
     pickInfo.textContent = state.picked.size ? `已勾 ${state.picked.size} 条` : '';
-    kinds.hidden = isGroups;
+    kinds.hidden = noRowsView;
   }
 
   function clearSelection() {
@@ -161,8 +236,10 @@
     if (url) { try { URL.revokeObjectURL(url); } catch { /* 已释放。 */ } state.objectUrls.delete(id); }
   }
 
-  async function refresh() {
+  async function refresh({ keepScroll = false } = {}) {
     const seq = ++state.requestSeq;
+    // 自动刷新时记下滚动位置：新内容不该把正在看的这一屏撞回顶部。
+    const scrollTop = keepScroll ? list.scrollTop : 0;
     state.busy = true;
     syncChrome();
     try {
@@ -174,6 +251,15 @@
         renderGroups();
         return;
       }
+      if (state.tab === 'panel') {
+        const board = await host.panelList();
+        if (seq !== state.requestSeq) return;
+        state.panelMax = board?.max || 9;
+        state.panelRows = Array.isArray(board?.rows) ? board.rows : [];
+        state.rows = [];
+        renderPanel();
+        return;
+      }
       const result = await host.list({
         query: state.query, kind: state.kind, favorite: state.tab === 'favorite', page: state.page
       });
@@ -183,6 +269,7 @@
       state.pages = result.pages || 1;
       state.page = result.page || 1;
       render();
+      if (keepScroll) list.scrollTop = scrollTop;
       if (state.tab === 'history' || state.tab === 'favorite') staleRefresh.hidden = true;
     } catch (error) {
       if (seq !== state.requestSeq) return;
@@ -196,17 +283,22 @@
     }
   }
 
+  // 会动的 GIF 条目：主进程标了 animation，页面就按动图处理，不把它当静态截图。
+  const isAnimation = row => Boolean(row && row.animation === true);
+
   function buildThumb(row) {
     const thumb = document.createElement('div');
     thumb.className = 'clip-thumb';
     thumb.dataset.id = String(row.id);
+    const animated = isAnimation(row);
     const mark = document.createElement('span');
-    mark.className = 'clip-mark';
-    mark.textContent = row.kind === 'image' ? '图' : (KIND_MARK[row.kind] || '字');
+    mark.className = animated ? 'clip-mark clip-mark-gif' : 'clip-mark';
+    mark.textContent = animated ? 'GIF' : row.kind === 'image' ? '图' : (KIND_MARK[row.kind] || '字');
     thumb.append(mark);
-    if (row.kind === 'image') {
+    // 文件条目只有“整条都是图片文件”才会带上封面缩略图。
+    if (row.kind === 'image' || row.thumbHash || animated) {
       thumb.classList.add('zoomable');
-      thumb.title = '点开看大图';
+      thumb.dataset.tip = animated ? '点开看动图' : '点开看大图';
       thumb.addEventListener('click', event => { event.stopPropagation(); openLightbox(row.id); });
     }
     return thumb;
@@ -260,6 +352,9 @@
     if (state.fullRequested) return;
     const id = state.lightboxId;
     if (!id || typeof host.imageFull !== 'function') return;
+    // 动图手上已经是原始 GIF，没有“更高清的那一份”可换。
+    const row = state.rows.find(item => item.id === id);
+    if (isAnimation(row)) return;
     state.fullRequested = true;
     const seq = state.previewSeq;
     let bytes;
@@ -281,30 +376,50 @@
   }
   async function openLightbox(id) {
     const row = state.rows.find(item => item.id === id);
-    if (!row || row.kind !== 'image') return;
+    if (!row || (row.kind !== 'image' && !row.thumbHash && !isAnimation(row))) return;
     const seq = ++state.previewSeq;
-    let bytes;
-    try { bytes = await host.image(id); }
-    catch (error) {
-      // 这次请求已经作废（关了预览/换了图/收了窗口）就别用旧错误去盖当前状态。
-      if (seq === state.previewSeq) setResult(`大图没读出来：${error?.message || error}`, 'warn');
+    const animated = isAnimation(row);
+    let bytes, mime = 'image/png', frames = null;
+    // 动图拿原文件字节直接播，不转成 PNG（转了动画就没了）。
+    if (animated && typeof host.animation === 'function') {
+      try { frames = await host.animation(id); } catch { frames = null; }
+      // 读图期间关掉预览、关窗或另开了一张：这次回包作废。
+      if (seq !== state.previewSeq) return;
+      if (frames && frames.bytes && frames.bytes.length) { bytes = frames.bytes; mime = frames.mime || 'image/gif'; }
+    }
+    if (!bytes) {
+      try { bytes = await host.image(id); }
+      catch (error) {
+        // 这次请求已经作废（关了预览/换了图/收了窗口）就别用旧错误去盖当前状态。
+        if (seq === state.previewSeq) setResult(`大图没读出来：${error?.message || error}`, 'warn');
+        return;
+      }
+      // 读图期间关掉预览、关窗或另开了一张：这次回包作废。
+      if (seq !== state.previewSeq) return;
+    }
+    if (!bytes || !bytes.length) {
+      setResult(animated ? '这个 GIF 的原文件不在了，这条只剩名字了。' : '这张图读不出来，可能原件已经不在了。', 'warn');
       return;
     }
-    // 读图期间关掉预览、关窗或另开了一张：这次回包作废。
-    if (seq !== state.previewSeq) return;
-    if (!bytes || !bytes.length) { setResult('这张图读不出来，可能原件已经不在了。', 'warn'); return; }
     closeLightbox();
     state.lightboxId = id;
-    state.fullRequested = false;
-    state.lightboxUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    // 动图手上的已经是原始 GIF，不需要再换“原图”那一层。
+    state.fullRequested = animated;
+    state.lightboxUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
     lightboxImage.src = state.lightboxUrl;
     // 图还没布局时 offsetWidth 是 0，居中与边界要等它真出尺寸再算一次。
     // 只重算不重置：放大后换原图也会触发 onload，那一下把使用者刚放大的视图回正很吓人。
     lightboxImage.onload = () => { if (state.lightboxId === id) applyView(); };
-    el('lightboxMeta').textContent = `${row.width || '?'} × ${row.height || '?'} · ${formatTime(row.lastUsedAt || row.createdAt)}`;
+    const shownWidth = (frames && frames.width) || row.width;
+    const shownHeight = (frames && frames.height) || row.height;
+    const stamp = formatTime(row.lastUsedAt || row.createdAt);
+    el('lightboxMeta').textContent = shownWidth && shownHeight
+      ? `${animated ? 'GIF 动图 · ' : ''}${shownWidth} × ${shownHeight} · ${stamp}`
+      : `${animated ? 'GIF 动图 · ' : ''}${stamp}`;
     lightbox.hidden = false;
     resetView();
-    el('lightboxEdit').hidden = !host.openEditor;
+    // 动图不进图片编辑页：编辑页只吃静态图，进去就只剩首帧。
+    el('lightboxEdit').hidden = !host.openEditor || animated;
     previewTrigger = document.activeElement;
     lightboxBack.focus({ preventScroll: true });
   }
@@ -330,26 +445,30 @@
       button.type = 'button';
       button.className = `clip-act${extra}`;
       button.dataset.act = act;
-      button.title = title;
+      button.dataset.tip = title;
       button.setAttribute('aria-label', title);
       const node = icon ? iconNode(icon) : null;
       if (node) button.append(node);
       return button;
     };
     actions.append(
-      make('paste', '粘贴到刚才的窗口', 'paste'),
       make('copy', '复制到剪贴板', 'copy'),
+      // 只有文字类才能改内容：图片、文件改了也没地方存。
+      ...(row.kind === 'text' || row.kind === 'link' ? [make('edit-text', '修改内容', 'edit')] : []),
       make('favorite', '收藏', null, ' star'),
+      make('panel', row.panelOrder > 0 ? '从便签墙拿下来' : '贴进便签墙', 'panel'),
       make('remove', '删除这条', 'remove', ' clip-act-danger')
     );
     const star = actions.querySelector('[data-act="favorite"]');
     star.textContent = '★';
     star.setAttribute('aria-pressed', row.favorite ? 'true' : 'false');
+    actions.querySelector('[data-act="panel"]').setAttribute('aria-pressed', row.panelOrder > 0 ? 'true' : 'false');
     return actions;
   }
 
   function render() {
     list.textContent = '';
+    panelBoard.hidden = true;
     list.hidden = state.rows.length === 0;
     for (const id of [...state.objectUrls.keys()]) revokeFor(id);
     if (!state.rows.length) {
@@ -382,22 +501,27 @@
       pick.type = 'checkbox';
       pick.className = 'clip-pick';
       pick.checked = state.picked.has(row.id);
-      pick.title = row.kind === 'image' ? '勾上用于一起批注' : '这条不是图片，不会进批注组';
+      pick.dataset.tip = row.kind === 'image' ? '勾上用于一起批注' : '这条不是图片，不会进批注组';
       pick.addEventListener('click', event => { event.stopPropagation(); togglePick(row.id, pick.checked); });
 
       const thumb = buildThumb(row);
-      if (row.kind === 'image') observer.observe(thumb);
+      if (row.kind === 'image' || row.thumbHash || isAnimation(row)) observer.observe(thumb);
 
       const main = document.createElement('div');
       main.className = 'clip-main';
       const preview = document.createElement('p');
       preview.className = 'clip-preview';
+      const animated = isAnimation(row);
       const text = row.kind === 'files'
-        ? (row.files?.length ? `${row.files.length} 个文件 · ${row.files[0]}` : '文件列表')
+        ? (animated
+          ? `GIF 动图 · ${row.files?.length ? fileName(row.files[0]) : '原文件'}`
+          : (row.files?.length ? `${row.files.length} 个文件 · ${fileName(row.files[0])}` : '文件列表'))
         : (row.preview || row.text);
       if (text) preview.textContent = text;
+      // 列表里只放文件名，完整路径留在悬停提示里，想知道在哪个文件夹再生开看。
       else if (row.kind === 'image') preview.textContent = '图片';
       else { preview.textContent = '（没有文字）'; preview.classList.add('empty'); }
+      if (row.kind === 'files' && row.files?.length) preview.dataset.tip = row.files.join('\n');
 
       const meta = document.createElement('div');
       meta.className = 'clip-meta';
@@ -426,9 +550,12 @@
       main.append(preview, meta);
 
       item.append(pick, thumb, main, buildActions(row));
-      item.addEventListener('click', () => select(row.id));
-      item.addEventListener('dblclick', event => {
-        if (event.target instanceof Element && event.target.closest('.clip-act')) return;
+      // 点一下就用：选中的同时直接粘到刚才那个窗口，粘贴成功面板自己收起。
+      // 按钮、勾选框、缩略图各有自己的动作，不往这里冒。
+      item.addEventListener('click', event => {
+        if (event.target instanceof Element && event.target.closest('.clip-act, .clip-pick')) return;
+        // 勾着多选（准备一起批注）时单击只选不粘，免得刚勾完就被粘走。
+        if (state.picked.size > 0) { select(row.id); return; }
         select(row.id);
         pasteSelected();
       });
@@ -448,20 +575,61 @@
     const row = state.rows.find(entry => entry.id === id);
     if (!row) return;
     switch (action.dataset.act) {
-      case 'paste': select(id); pasteById(id); break;
       case 'copy': select(id); copyById(id); break;
+      case 'edit-text': select(id); openTextEditor(id); break;
       case 'favorite': toggleFavorite(id, !row.favorite); break;
+      case 'panel': togglePanel(id, !(row.panelOrder > 0)); break;
       case 'remove': removeById(id); break;
       default: break;
     }
   });
 
+  // 封面可能是 PNG（保透明）或 JPEG（照片省空间），按文件头认一下。
+  function blobType(bytes) {
+    if (bytes.length > 1 && bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+    return 'image/png';
+  }
+
+  // GIF 的真实尺寸要等原文件字节到手才准，回来后补到这一行的时间后面。
+  function fillAnimationSize(id, width, height) {
+    if (!width || !height) return;
+    const item = list.querySelector(`.clip-row[data-id="${id}"]`);
+    const meta = item ? item.querySelector('.clip-meta') : null;
+    if (!meta) return;
+    let node = meta.querySelector('.clip-anim-size');
+    if (!node) { node = document.createElement('span'); node.className = 'clip-anim-size'; meta.append(node); }
+    node.textContent = `${width} × ${height}`;
+  }
+
   async function loadThumb(id, node) {
     if (state.objectUrls.has(id)) return;
+    const row = state.rows.find(entry => entry.id === id);
+    // GIF 优先拿原文件播动画（缩略图也是动的）；拿不到再退回静态封面，不硬撑着显示坏图。
+    if (isAnimation(row) && typeof host.animation === 'function') {
+      try {
+        const animated = await host.animation(id);
+        if (animated && animated.bytes && animated.bytes.length) {
+          const url = URL.createObjectURL(new Blob([animated.bytes], { type: animated.mime || 'image/gif' }));
+          state.objectUrls.set(id, url);
+          node.textContent = '';
+          const image = document.createElement('img');
+          image.src = url;
+          image.alt = '';
+          node.append(image);
+          // 图上盖一个角标：动态缩略图也一眼能认出是 GIF，不是一张截图。
+          const badge = document.createElement('span');
+          badge.className = 'clip-mark clip-mark-gif';
+          badge.textContent = 'GIF';
+          node.append(badge);
+          fillAnimationSize(id, animated.width, animated.height);
+          return;
+        }
+      } catch { /* 落到静态封面。 */ }
+    }
     try {
       const bytes = await host.thumb(id);
       if (!bytes || !bytes.length) return;
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      const url = URL.createObjectURL(new Blob([bytes], { type: blobType(bytes) }));
       state.objectUrls.set(id, url);
       node.textContent = '';
       const image = document.createElement('img');
@@ -478,6 +646,7 @@
 
   function renderGroups() {
     list.textContent = '';
+    panelBoard.hidden = true;
     list.hidden = state.groups.length === 0;
     for (const id of [...state.objectUrls.keys()]) revokeFor(id);
     if (!state.groups.length) {
@@ -514,6 +683,431 @@
     syncChrome();
   }
 
+  // —— 便签墙 ——
+  // 九格从上到下、从左到右就是话盘上的摆放顺序。这里不放副本：格子指向的还是历史里那一条。
+  function renderPanel() {
+    // 重建前先收尾：万一拖着的时候被别的路径叫来重建，格子不能留着临时样式。
+    resetSlotDrag();
+    list.textContent = '';
+    list.hidden = true;
+    empty.hidden = true;
+    panelBoard.hidden = false;
+    panelGrid.textContent = '';
+    // 不在这里清缩略图：拖动后重建面板时直接复用已有的 blob URL，不然九张图会闪一下。
+    // （切回历史页时 render() 会统一回收。）
+    panelHint.textContent = state.panelRows.length
+      ? '话盘按 Ctrl 拖出来的就是这九格。可以拖动换位，或把图片文件拖进空格。'
+      : '便签墙还空着。可以写一句、选图片，也可以直接把图片文件拖进空格。';
+    // 按格位摆：panelOrder 是 1..9 的具体位置，空位就留空槽，不往前挤。
+    const byOrder = new Map(state.panelRows.map(row => [row.panelOrder, row]));
+    for (let order = 1; order <= state.panelMax; order++) panelGrid.append(buildSlot(order - 1, byOrder.get(order) || null));
+    syncChrome();
+  }
+
+  // 格脚的小动作：铅笔和 × 同一尺寸，hover 颜色分开（改是薄荷，拿下来是警示）。
+  function slotAction(kind, tip, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = kind === 'edit' ? 'clip-slot-act clip-slot-edit' : 'clip-slot-act clip-slot-off';
+    button.dataset.tip = tip;
+    button.setAttribute('aria-label', tip);
+    if (kind === 'edit') button.append(iconNode('edit'));
+    else button.textContent = '×';
+    button.addEventListener('click', event => { event.stopPropagation(); onClick(); });
+    return button;
+  }
+
+  function buildSlot(index, row) {
+    const cell = document.createElement('article');
+    cell.className = 'clip-slot';
+    cell.setAttribute('role', 'listitem');
+    const num = document.createElement('span');
+    num.className = 'clip-slot-num';
+    num.textContent = String(index + 1);
+    if (!row) {
+      cell.classList.add('is-blank');
+      cell.dataset.emptyOrder = String(index + 1);
+      const actions = document.createElement('div');
+      actions.className = 'clip-slot-blank-row';
+      const write = document.createElement('button');
+      write.type = 'button';
+      write.textContent = '写一句';
+      write.addEventListener('click', openWriter);
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.textContent = '选图片';
+      pick.addEventListener('click', () => {
+        if (panelImageBusy) return;
+        panelImageOrder = index + 1;
+        panelImageInput.value = '';
+        panelImageInput.click();
+      });
+      actions.append(num, write, pick);
+      cell.append(actions);
+      return cell;
+    }
+    // 图片有两种来源：剪贴板里的图（kind=image）和从资源管理器复制的图片文件（kind=files），
+    // 后者也有封面缩略图，便签墙上同样按图处理。
+    const imageSlot = row.kind === 'image' || Boolean(row.thumbHash);
+    cell.dataset.id = String(row.id);
+    // 不用原生 draggable：拖动改由 pointer 自己算，才有跟手和让位动画。
+    cell.dataset.tip = imageSlot ? '拖动换位置' : '拖动换位置，点一下改字';
+
+    const stage = document.createElement('div');
+    stage.className = 'clip-slot-stage';
+    if (imageSlot) loadSlotThumb(row.id, stage);
+    else {
+      const text = document.createElement('p');
+      text.className = 'clip-slot-text';
+      text.textContent = (row.text || row.preview || '').replace(/\s+/g, ' ').slice(0, 80);
+      stage.append(text);
+    }
+    const foot = document.createElement('div');
+    foot.className = 'clip-slot-foot';
+    const kind = document.createElement('span');
+    kind.className = 'clip-slot-kind';
+    kind.textContent = imageSlot ? '图片' : '文字';
+    foot.append(num, kind);
+    // 铅笔跟 × 并排：能改字这件事得看得见，不用猜。点格子本身也还是能改。
+    if (!imageSlot) foot.append(slotAction('edit', '改这一格的字', () => openTextEditor(row.id)));
+    foot.append(slotAction('off', '从便签墙拿下来', () => togglePanel(row.id, false)));
+    cell.append(stage, foot);
+
+    // 文字格点一下就能改内容（图片没文字可改，点它不管）。
+    // 刚拖动过就不算点击，否则拖完会弹编辑框。
+    if (!imageSlot) {
+      cell.addEventListener('click', event => {
+        if (event.target instanceof Element && event.target.closest('.clip-slot-act')) return;
+        if (Date.now() - state.slotClickGuardAt < 320) return;
+        openTextEditor(row.id);
+      });
+    }
+
+    // 拖动自己算：原生 draggable 只给一张半透明快照，格子硬跳，没有跟手感。
+    cell.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      if (event.target instanceof Element && event.target.closest('.clip-slot-act')) return;
+      beginSlotDrag(event, row, cell);
+    });
+    return cell;
+  }
+
+  async function importPanelImage(files, order) {
+    if (panelImageBusy || !order || !files.length) return;
+    if (files.length !== 1) { setResult('每格放一张图片，请一次选或拖一张。', 'warn'); return; }
+    const file = files[0];
+    const maxBytes = 32 * 1024 * 1024;
+    if (!/\.(png|jpe?g|webp|bmp)$/i.test(file.name)) {
+      setResult('请选择 PNG、JPG、WebP 或 BMP 图片。', 'warn'); return;
+    }
+    if (!file.size || file.size > maxBytes) { setResult('图片为空或超过 32 MB。', 'warn'); return; }
+    panelImageBusy = true;
+    setResult('正在贴图片…');
+    try {
+      let bitmap;
+      try { bitmap = await createImageBitmap(file); } catch { throw new Error('读不出这张图片，请换个文件试试'); }
+      let png;
+      const canvas = document.createElement('canvas');
+      try {
+        if (bitmap.width * bitmap.height > 16_000_000) throw new Error('图片尺寸太大，缩小一点再贴');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      } finally { bitmap.close(); canvas.width = canvas.height = 0; }
+      if (!png || png.size > maxBytes) throw new Error('转成便签图片后超过 32 MB，缩小一点再贴');
+      const result = await host.panelImage(order, new Uint8Array(await png.arrayBuffer()));
+      await refresh();
+      if (!result?.exported?.file || result.exported.skipped?.includes(result.row.id)) {
+        setResult('已贴进便签墙，但话盘暂未同步。', 'warn');
+      }
+      else setResult(`图片已贴进第 ${order} 格。`, 'ok');
+    } catch (error) { setResult(error?.message || '没能贴上这张图片。', 'warn'); }
+    finally { panelImageBusy = false; }
+  }
+
+  panelImageInput.addEventListener('change', () => {
+    const files = Array.from(panelImageInput.files);
+    panelImageInput.value = '';
+    if (state.tab === 'panel') void importPanelImage(files, panelImageOrder);
+  });
+
+  function markImageDrop(cell) {
+    if (imageDropCell === cell) return;
+    imageDropCell?.classList.remove('image-drop-target');
+    imageDropCell = cell;
+    imageDropCell?.classList.add('image-drop-target');
+  }
+  const isFileDrag = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+  document.addEventListener('dragover', event => {
+    if (state.tab !== 'panel' || !isFileDrag(event)) return;
+    event.preventDefault(); // Never let a file drop navigate away from the wall.
+    const cell = !panelImageBusy && event.target.closest?.('[data-empty-order]');
+    event.dataTransfer.dropEffect = cell ? 'copy' : 'none';
+    markImageDrop(cell || undefined);
+  });
+  document.addEventListener('dragleave', event => { if (!event.relatedTarget) markImageDrop(undefined); });
+  document.addEventListener('drop', event => {
+    if (state.tab !== 'panel' || !isFileDrag(event)) return;
+    event.preventDefault();
+    markImageDrop(undefined);
+    const cell = event.target.closest?.('[data-empty-order]');
+    if (cell) void importPanelImage(Array.from(event.dataTransfer.files), Number(cell.dataset.emptyOrder));
+    else setResult('请把图片拖进空格；有内容的格子不会被覆盖。', 'warn');
+  });
+
+  async function loadSlotThumb(id, stage) {
+    // 已经拿过这张就直接用，重建时不会重拉。
+    const cached = state.objectUrls.get(id);
+    if (cached) { paintSlotImage(stage, cached); return; }
+    try {
+      const bytes = await host.thumb(id);
+      if (!bytes || !bytes.length) { stage.textContent = '图片'; return; }
+      revokeFor(id);
+      const url = URL.createObjectURL(new Blob([bytes], { type: blobType(bytes) }));
+      state.objectUrls.set(id, url);
+      paintSlotImage(stage, url);
+    } catch { stage.textContent = '图片'; }
+  }
+
+  function paintSlotImage(stage, url) {
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.draggable = false;
+    stage.textContent = '';
+    stage.append(image);
+  }
+
+  // —— 拖动换位置：跟手 + 自由排布 ——
+  // 不用原生 draggable：它只给一张半透明快照，格子硬跳，没有手感。
+  // 语义是“拖到哪格就占哪格”：可以拖到空格上，原位置就空着，不自动挤紧。
+  function beginSlotDrag(event, row, cell) {
+    // 上一次如果因为丢事件没收拾干净（格子粘在屏上、拖不动），这次先自愈再开始。
+    if (state.slotDrag) resetSlotDrag();
+    if (state.busy) return;
+    // 捕获指针：拖到窗口外再松手也能收到 pointerup，不会抱着一格不动。
+    try { cell.setPointerCapture(event.pointerId); } catch { /* 捕不到也能拖，只是出窗容易断。 */ }
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const rect = cell.getBoundingClientRect();
+    let started = false;
+    const onMove = moveEvent => {
+      // 手指/鼠标已经松开却没收到 pointerup（拖到窗口外常见）：当这里结束，不拖着不放。
+      if (started && moveEvent.buttons === 0) { onEnd(); return; }
+      if (!started) {
+        // 动过 5px 才算拖：不然手指（或鼠标）一歪就变成拖拽，单击改字就点不到了。
+        if (Math.abs(moveEvent.clientX - startX) + Math.abs(moveEvent.clientY - startY) < 5) return;
+        started = true;
+        startSlotDrag(row, cell, rect, startX, startY);
+      }
+      moveSlotDrag(moveEvent.clientX, moveEvent.clientY);
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      try { cell.releasePointerCapture(event.pointerId); } catch { /* 已经释放了。 */ }
+      if (started) endSlotDrag();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }
+
+  function startSlotDrag(row, cell, rect, x, y) {
+    hideTip();
+    // 占位块就钉在起始格不动（像把纸拿走留下的空位），拖动中其他纸不跟着抽。
+    // 松手才结算一次：目标格的内容跟它互换，避免一路经过的格子被逐个推走。
+    const anchor = document.createElement('div');
+    anchor.className = 'clip-slot-placeholder';
+    anchor.style.width = `${rect.width}px`;
+    anchor.style.height = `${rect.height}px`;
+    cell.after(anchor);
+    cell.classList.add('dragging');
+    cell.style.width = `${rect.width}px`;
+    cell.style.height = `${rect.height}px`;
+    document.body.classList.add('slot-dragging');
+    state.slotDrag = {
+      id: row.id,
+      cell,
+      anchor,
+      placeholder: anchor,
+      grabX: x - rect.left,
+      grabY: y - rect.top,
+      width: rect.width,
+      height: rect.height,
+      origin: rect,
+      target: null
+    };
+    moveSlotDrag(x, y);
+  }
+
+  function moveSlotDrag(x, y) {
+    const drag = state.slotDrag;
+    if (!drag) return;
+    drag.cell.style.left = `${x - drag.grabX}px`;
+    drag.cell.style.top = `${y - drag.grabY}px`;
+    // 落点看指针压在哪个格子上（空格也算）：高亮它，松手才真换。
+    const target = slotAtPoint(x, y);
+    if (target === drag.target) return;
+    if (drag.target) drag.target.classList.remove('drop-target');
+    drag.target = target || null;
+    if (drag.target) drag.target.classList.add('drop-target');
+  }
+
+  // 指针下那一格（拖动自己不算：它 fixed 盖在指针上；占位块也不是格子）。
+  function slotAtPoint(x, y) {
+    const drag = state.slotDrag;
+    for (const node of panelGrid.children) {
+      if (!node.classList.contains('clip-slot')) continue;
+      if (drag && node === drag.cell) continue;
+      const box = node.getBoundingClientRect();
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return node;
+    }
+    return null;
+  }
+
+  // 把 target 和起始格互换，两边都从原位滑到新位（FLIP），而不是一下子瞬移。
+  function flipFrom(node, before) {
+    if (!before) return;
+    const after = node.getBoundingClientRect();
+    const dx = before.left - after.left;
+    const dy = before.top - after.top;
+    if (!dx && !dy) return;
+    node.style.transition = 'none';
+    node.style.transform = `translate(${dx}px, ${dy}px)`;
+    requestAnimationFrame(() => {
+      node.style.transition = 'transform 260ms cubic-bezier(.22, .61, .36, 1)';
+      node.style.transform = '';
+    });
+  }
+
+  // FLIP：先量旧位置，改完 DOM 后用反向位移补偿，再让浏览器补间过去。
+  function flipSlots(nodes, mutate) {
+    const before = new Map();
+    for (const node of nodes) before.set(node, node.getBoundingClientRect());
+    mutate();
+    for (const node of nodes) {
+      const start = before.get(node);
+      if (!start) continue;
+      const end = node.getBoundingClientRect();
+      const dx = start.left - end.left;
+      const dy = start.top - end.top;
+      if (!dx && !dy) continue;
+      node.style.transition = 'none';
+      node.style.transform = `translate(${dx}px, ${dy}px)`;
+      requestAnimationFrame(() => {
+        node.style.transition = 'transform 260ms cubic-bezier(.22, .61, .36, 1)';
+        node.style.transform = '';
+      });
+    }
+  }
+
+  async function endSlotDrag() {
+    const drag = state.slotDrag;
+    if (!drag) return;
+    state.slotDrag = null;
+    // 松手后这次点击不算“点格子”：否则拖完会弹编辑框。
+    state.slotClickGuardAt = Date.now();
+    const cell = drag.cell;
+    const anchor = drag.anchor;
+    const target = drag.target;
+    if (target) target.classList.remove('drop-target');
+    // 先把两个格子的旧位置量下来，再动 DOM；两边的动画都靠这两个值补。
+    const cellBefore = cell.getBoundingClientRect();
+    const targetBefore = target ? target.getBoundingClientRect() : null;
+    cell.classList.remove('dragging');
+    cell.style.cssText = '';
+    document.body.classList.remove('slot-dragging');
+
+    // 指针没落在任何格子上（拖到面板外）= 取消，格子滑回原位。
+    if (!target) {
+      anchor.replaceWith(cell);
+      flipFrom(cell, cellBefore);
+      return;
+    }
+
+    // 占格：拖的那条去目标格，目标格的内容补到空出来的位置。
+    // 目标格是空格子就不必给它做动画：里面什么都没有，滑过去只是多一下晃眼。
+    const targetIsBlank = target.classList.contains('is-blank');
+    target.replaceWith(cell);
+    anchor.replaceWith(target);
+    flipFrom(cell, cellBefore);
+    if (!targetIsBlank) flipFrom(target, targetBefore);
+
+    // 按格子位置读布局：DOM 里的顺序就是 1..9 格，空槽不参与提交。
+    const slots = [];
+    let index = 0;
+    for (const node of panelGrid.children) {
+      if (!node.classList.contains('clip-slot')) continue;
+      index += 1;
+      const id = Number(node.dataset.id);
+      if (id) slots.push({ id, order: index });
+    }
+    const before = state.panelRows.map(row => `${row.id}@${row.panelOrder}`).join(',');
+    const after = slots.map(slot => `${slot.id}@${slot.order}`).join(',');
+    if (before === after) return;
+    await commitLayout(slots);
+  }
+
+  async function commitLayout(slots) {
+    state.busy = true;
+    syncChrome();
+    try {
+      const result = await host.panelLayout(slots);
+      state.panelRows = Array.isArray(result?.rows) ? result.rows : [];
+      setResult('便签墙顺序已更新。', 'ok');
+      // 等两边的滑行动画跑完再重建（重建只为了把格子上的序号对齐到新位置）。
+      setTimeout(() => { if (!state.slotDrag) renderPanel(); }, 320);
+    } catch (error) {
+      setResult(`顺序没改成功：${error?.message || error}`, 'warn');
+      await refresh();
+    } finally {
+      state.busy = false;
+      syncChrome();
+    }
+  }
+
+  // 拖动异常中断（丢 pointerup、窗口失焦）时的自愈：格子回网格、临时样式全清。
+  function resetSlotDrag() {
+    const drag = state.slotDrag;
+    state.slotDrag = null;
+    document.body.classList.remove('slot-dragging');
+    if (drag) {
+      if (drag.placeholder.parentElement) drag.placeholder.replaceWith(drag.cell);
+      drag.cell.classList.remove('dragging');
+      drag.cell.style.cssText = '';
+    }
+    for (const node of panelGrid.querySelectorAll('.clip-slot-placeholder')) node.remove();
+    for (const node of panelGrid.querySelectorAll('.clip-slot.dragging')) {
+      node.classList.remove('dragging');
+      node.style.cssText = '';
+    }
+    for (const node of panelGrid.children) {
+      node.style.transition = '';
+      node.style.transform = '';
+    }
+  }
+
+  // 进/出面板。满了或这条放不上去（比如一堆文件）时，把存储层的原因原样告诉用户。
+  async function togglePanel(id, value) {
+    state.busy = true;
+    syncChrome();
+    try {
+      await host.panelSet(id, value);
+      await refresh();
+      setResult(value ? '已贴进便签墙。' : '已从便签墙拿下来。', 'ok');
+    } catch (error) {
+      const message = error?.message || '便签墙没改成功';
+      setResult(message, 'warn');
+      showToast(message, 'warn');
+    } finally {
+      state.busy = false;
+      syncChrome();
+    }
+  }
+
   async function openGroup(groupId) {
     try { await host.openGroup(groupId); setResult('已打开这个批注组。', 'ok'); }
     catch (error) { setResult(`没能打开批注组：${error?.message || error}`, 'warn'); }
@@ -544,7 +1138,10 @@
       if (state.selectedId !== id) return;
       state.detail = row;
       if (row?.missingFiles?.length) {
-        setResult(`这条文件里有 ${row.missingFiles.length} 个已经不在原位置了；复制只会给出旧路径。`, 'warn');
+        setResult(row.usingBackup
+          ? '原文件不在原位置了，这条用的是复制时存下的副本，照样能看能复制。'
+          : `这条文件里有 ${row.missingFiles.length} 个已经不在原位置了；复制只会给出旧路径。`,
+        row.usingBackup ? '' : 'warn');
       }
     }).catch(() => {});
   }
@@ -588,7 +1185,10 @@
   }
 
   function copySelected() { if (state.selectedId) copyById(state.selectedId); }
-  function pasteSelected() { if (state.selectedId) pasteById(state.selectedId); }
+  function pasteSelected() {
+    if (!state.selectedId || state.busy) return;
+    pasteById(state.selectedId);
+  }
 
   // 多条合并复制：文本拼成一段，多张图只能作为文件，粘进聊天窗就是多个文件。
   // send=true 时复制完直接粘到呼出历史窗前的那个窗口。
@@ -641,6 +1241,66 @@
     el('noteInput').focus();
   }
   function closePanel() { panel.hidden = true; }
+
+  // —— 改文字内容 ——
+  async function openTextEditor(id) {
+    // 便签墙上的格子取自 panelRows，历史页取自 rows，两处都找一下。
+    const row = state.rows.find(item => item.id === id) || state.panelRows.find(item => item.id === id);
+    if (!row) return;
+    state.writingNew = false;
+    state.editingId = id;
+    el('textTitle').textContent = '修改内容';
+    el('textSave').textContent = '保存修改';
+    textHint.textContent = '';
+    textInput.value = row.text || row.preview || '';
+    textModal.hidden = false;
+    textInput.focus();
+    // 列表行可能只有预览，完整内容再单独取一次；取不到就先用手里这份。
+    try {
+      const detail = await host.get(id);
+      if (state.editingId === id && detail && typeof detail.text === 'string') textInput.value = detail.text;
+    } catch { /* 取不到完整内容也不耽误改。 */ }
+  }
+  // 便签墙空格子上现写一句：同一个输入框，保存目标换成“新建一条并贴上墙”。
+  // 它会存进剪贴板历史（来源记便签墙），不是另开一套便签数据。
+  function openWriter() {
+    state.editingId = null;
+    state.writingNew = true;
+    el('textTitle').textContent = '写一句贴上去';
+    el('textSave').textContent = '贴上去';
+    textInput.value = '';
+    textHint.textContent = '一句最多 500 字；会存进剪贴板历史，来源记成便签墙。';
+    textModal.hidden = false;
+    textInput.focus();
+  }
+  function closeTextEditor() {
+    state.editingId = null;
+    state.writingNew = false;
+    textModal.hidden = true;
+    textHint.textContent = '';
+  }
+  async function saveText() {
+    const value = textInput.value;
+    if (!value.trim()) { textHint.textContent = state.writingNew ? '写一句再贴上去嘛。' : '内容不能改成空的。'; return; }
+    const button = el('textSave');
+    button.disabled = true;
+    try {
+      if (state.writingNew) {
+        await host.panelCreate(value);
+        closeTextEditor();
+        setResult('已经贴到便签墙上了。', 'ok');
+      } else {
+        const id = state.editingId;
+        if (!id) return;
+        await host.setText(id, value);
+        closeTextEditor();
+        setResult('内容已改好，下次粘贴就是新的了。', 'ok');
+      }
+      await refresh();
+    } catch (error) {
+      textHint.textContent = `没保存成功：${error?.message || error}`;
+    } finally { button.disabled = false; }
+  }
   async function savePanel() {
     if (!state.selectedId) return;
     const tags = el('tagInput').value.split(/[,，]/).map(item => item.trim()).filter(Boolean).slice(0, 20);
@@ -787,6 +1447,9 @@
     catch (error) { setResult(`置顶没改成功：${error?.message || error}`, 'warn'); }
   });
   noteButton.addEventListener('click', openPanel);
+  el('textSave').addEventListener('click', saveText);
+  el('textCancel').addEventListener('click', closeTextEditor);
+  el('textClose').addEventListener('click', closeTextEditor);
   annotateButton.addEventListener('click', annotatePicked);
   copyManyButton.addEventListener('click', () => copyPicked(false));
   sendManyButton.addEventListener('click', () => copyPicked(true));
@@ -803,6 +1466,8 @@
   el('settingsCancel').addEventListener('click', closeSettings);
   el('settingsSave').addEventListener('click', saveSettings);
   el('cleanupPreview').addEventListener('click', cleanupPreview);
+  // 窗口失焦（切到别的程序）时把拖拽收尾：不然回来会发现格子还粘在鼠标上。
+  window.addEventListener('blur', () => { if (state.slotDrag) resetSlotDrag(); });
   el('cleanupRun').addEventListener('click', cleanupRun);
   for (const id of ['retention', 'maxItems', 'maxBytes']) bindSeg(id);
   staleRefresh.addEventListener('click', () => { clearSelection(); refresh(); });
@@ -870,7 +1535,7 @@
     if (event.target === lightbox || event.target === stage) closeLightbox();
   });
   // 点遮罩收起模态，点卡片内部不关。
-  for (const modal of [settingsModal, panel]) {
+  for (const modal of [settingsModal, panel, textModal]) {
     modal.addEventListener('click', event => { if (event.target === modal) modal.hidden = true; });
   }
 
@@ -878,18 +1543,35 @@
     if (event.key === 'Escape') {
       if (closeLightbox()) { event.preventDefault(); return; }
       if (!panel.hidden) { closePanel(); event.preventDefault(); return; }
+      if (!textModal.hidden) { closeTextEditor(); event.preventDefault(); return; }
       if (!settingsModal.hidden) { closeSettings(); event.preventDefault(); return; }
       host.hide();
       event.preventDefault();
       return;
     }
     if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
-    if (!panel.hidden || !settingsModal.hidden || !lightbox.hidden) return;
+    if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden) return;
     if (event.key === 'ArrowDown') { moveSelection(1); event.preventDefault(); }
     else if (event.key === 'ArrowUp') { moveSelection(-1); event.preventDefault(); }
     else if (event.key === 'Enter') { pasteSelected(); event.preventDefault(); }
     else if (event.key === 'Delete' && state.selectedId) { removeById(state.selectedId); event.preventDefault(); }
   });
+
+  // 新记录进来不让她点一下：合并短时间内的多次复制，刷完把滚动位置放回去。
+  // 真抢手的时候（在打字、看图、开着弹窗、拖着格子）不刷，退回那个按钮。
+  let autoRefreshTimer;
+  function interactiveBusy() {
+    return Boolean(state.query) || !lightbox.hidden || !textModal.hidden || !settingsModal.hidden
+      || !panel.hidden || Boolean(state.slotDrag) || state.busy;
+  }
+  function scheduleAutoRefresh() {
+    clearTimeout(autoRefreshTimer);
+    autoRefreshTimer = setTimeout(() => {
+      if (interactiveBusy()) { staleRefresh.hidden = false; return; }
+      staleRefresh.hidden = true;
+      refresh({ keepScroll: true });
+    }, 400);
+  }
 
   host.onState(next => {
     const wasEnabled = state.clipboard && state.clipboard.enabled;
@@ -900,12 +1582,11 @@
     syncChrome();
     if (!wasEnabled && next.clipboard && next.clipboard.enabled) refresh();
     if (wasEnabled && next.clipboard && !next.clipboard.enabled) { clearSelection(); refresh(); }
-    // 新记录入库：干净的第一页就直接重拉，手上正选着东西或正在筛选就不抢她的位置，只提示一句。
+    // 新记录入库：便签墙和批注组不吃列表数据，不该出现刷新提示；其他地方能自动刷就自动刷。
     if (previousRevision !== null && state.revision !== previousRevision) {
-      const calm = state.tab === 'history' && !state.query && !state.kind && state.page === 1
-        && !state.selectedId && !state.busy;
-      if (calm) refresh();
-      else staleRefresh.hidden = false;
+      if (state.tab !== 'history' && state.tab !== 'favorite') return;
+      if (interactiveBusy()) { staleRefresh.hidden = false; return; }
+      scheduleAutoRefresh();
     }
   });
 

@@ -67,6 +67,19 @@
 </div>
 </div>
 <p id="clip-hotkey-help" class="caption hotkey-help" role="status" aria-live="polite">剪贴板快捷键必须带 Ctrl／Alt／Shift，如 Ctrl+Alt+V；Esc 取消。</p>
+<div class="hotkey-row">
+<kbd id="wall-hotkey-display" class="keycap">Ctrl</kbd>
+<button id="wall-hotkey-button" type="button" class="ghost" aria-label="修改便签墙呼出键" aria-describedby="wall-hotkey-help" aria-expanded="false" aria-controls="wall-hotkey-editor">更改</button>
+<span class="caption">便签墙呼出键（按住它再拖鼠标）</span>
+</div>
+<div id="wall-hotkey-editor" class="hotkey-editor" hidden>
+<button id="wall-hotkey-capture" type="button" class="keycap-capture" aria-label="按下新的组合键" aria-describedby="wall-hotkey-help">按下新的组合键</button>
+<div class="hotkey-editor-actions">
+<button id="wall-hotkey-save" type="button" class="primary" disabled>保存快捷键</button>
+<button id="wall-hotkey-cancel" type="button">取消</button>
+</div>
+</div>
+<p id="wall-hotkey-help" class="caption hotkey-help" role="status" aria-live="polite">按住这个键再拖鼠标，便签墙就从落点铺开。只按 Ctrl 这类修饰键也行，也可以带主键。Esc 取消。</p>
 </section>
 
 <section class="group" aria-labelledby="group-prefs-label">
@@ -74,6 +87,10 @@
 <div class="pref-row">
 <div class="pref-text"><strong>开机自启</strong><span>开机后在托盘待命</span></div>
 <button id="auto-launch" class="switch" type="button" role="switch" aria-checked="false" aria-label="开机自启"><span aria-hidden="true"></span></button>
+</div>
+<div class="pref-row">
+<div class="pref-text"><strong>全屏游戏时不呼出便签墙</strong><span>前台铺满整块屏幕时，呼出键先歇着，免得打游戏误触</span></div>
+<button id="pause-fullscreen" class="switch" type="button" role="switch" aria-checked="true" aria-label="全屏游戏时不呼出便签墙"><span aria-hidden="true"></span></button>
 </div>
 <div class="pref-row">
 <div class="pref-text"><strong>记录剪贴板历史</strong><span>在本机保存复制过的文字、图片和文件路径，不上传</span></div>

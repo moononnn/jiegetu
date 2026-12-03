@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('clipboardHost', {
   list: payload => invoke('clip:list', payload),
   get: id => invoke('clip:get', { id }),
   thumb: id => invoke('clip:thumb', { id }),
+  animation: id => invoke('clip:animation', { id }),
   image: id => invoke('clip:image', { id }),
   imageFull: id => invoke('clip:image-full', { id }),
   copy: id => invoke('clip:copy', { id }),
@@ -30,6 +31,7 @@ contextBridge.exposeInMainWorld('clipboardHost', {
   favorite: (id, value) => invoke('clip:favorite', { id, value }),
   pinned: (id, value) => invoke('clip:pinned', { id, value }),
   note: (id, text) => invoke('clip:note', { id, text }),
+  setText: (id, value) => invoke('clip:text', { id, value }),
   tags: (id, tags) => invoke('clip:tags', { id, tags }),
   remove: id => invoke('clip:remove', { id }),
   stats: () => invoke('clip:stats'),
@@ -41,6 +43,12 @@ contextBridge.exposeInMainWorld('clipboardHost', {
   openWorkspace: ids => invoke('clip:open-workspace', { ids }),
   openEditor: id => invoke('clip:open-editor', { id }),
   groups: () => invoke('clip:groups'),
+  // 快捷面板：九格清单和拖拽排序，读不到不影响历史页其他部分。
+  panelList: () => invoke('clip:panel-list'),
+  panelSet: (id, value) => invoke('clip:panel-set', { id, value }),
+  panelLayout: items => invoke('clip:panel-layout', { items }),
+  panelCreate: text => invoke('clip:panel-create', { text }),
+  panelImage: (order, bytes) => invoke('clip:panel-image', { order, bytes }),
   openGroup: groupId => invoke('clip:open-group', { groupId }),
   hide: () => invoke('clip:hide')
 });

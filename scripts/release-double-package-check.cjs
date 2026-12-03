@@ -34,7 +34,7 @@ async function tree(dir) {
     const actual = await tree(target);
     assert.deepEqual(actual, source, kind + ': embedded runtime differs from reviewed win-unpacked');
     const payload = verifyPayload({ root, target, profile: 'release' });
-    assert.equal(payload.native.length, 6);
+    assert.equal(payload.native.length, require('./verify-review-build.cjs').RELEASE_HELPERS.length);
     for (const native of payload.native) assert.equal(native.machine, '8664', native.file);
     const name = `Jiegetu-${version}-${kind}-x64.exe`;
     const file = path.join(out, name);

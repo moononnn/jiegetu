@@ -1175,6 +1175,35 @@ test('控件放不下：近全屏选区直接拒绝，不建源也不留窗', as
   }
 });
 
+test('选区铺满工作区但任务栏带放得下：控制条退成任务栏条，不当成越界', async () => {
+  // 现场：1920×1080，工作区高 1032，任务栏带 48 高。选区占满工作区时四边都放不下，只能退到任务栏。
+  const selectionRect = { x: 0, y: 0, width: 1000, height: 748 };
+  const h = harness({ workArea: { x: 0, y: 0, width: 1000, height: 748 },
+    physicalWork: { x: 0, y: 0, width: 1000, height: 748 }, selection: selectionRect });
+  const result = await h.startRecording(selectionRect);
+  assert.equal(result.started, true, '任务栏带放得下就应当真的开录');
+  assert.equal(h.getSession().phase, 'recording');
+  const bounds = h.bar().getBounds();
+  assert.ok(bounds.y >= 748, `控制条应落在工作区外的任务栏带：${JSON.stringify(bounds)}`);
+  const roi = h.getSession().recording.roi;
+  const overlap = bounds.x < roi.x + roi.width && bounds.x + bounds.width > roi.x &&
+    bounds.y < roi.y + roi.height && bounds.y + bounds.height > roi.y;
+  assert.equal(overlap, false, '控制条必须完全在选区外');
+  assert.deepEqual(h.getSession().recording.barLimit, { x: 0, y: 0, width: 1000, height: 800 },
+    '落到工作区外时按显示器整块判边界');
+  assert.equal(h.lifecycleFor('gif-record-error').length, 0, '不能报越界');
+});
+
+test('选区盖住任务栏：退路也在录制范围里，仍然拒绝', async () => {
+  const selectionRect = { x: 0, y: 0, width: 1000, height: 800 };
+  const h = harness({ workArea: { x: 0, y: 0, width: 1000, height: 748 },
+    physicalWork: { x: 0, y: 0, width: 1000, height: 748 } });
+  await assert.rejects(h.startRecording(selectionRect), /录制区域外放不下控制条，请缩小选区/);
+  assert.equal(h.captures.length, 0, '一条也不建');
+  assert.equal(h.getSession().phase, 'selecting');
+  assert.equal(h.window.frozen.visible, true, '冻结选区仍在屏上');
+});
+
 test('物理拟合只对隐藏窗：首录与重录都先隐藏再 fit，上屏在 fit 之后', async () => {
   const h = harness();
   await h.startRecording();

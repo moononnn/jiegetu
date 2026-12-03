@@ -632,6 +632,50 @@
         x1: anchor.x + ux * ringRadius, y1: anchor.y + uy * ringRadius,
         x2: best.x - ux * badgeRadius, y2: best.y - uy * badgeRadius };
     }
+    // 框底下是深是浅：只影响框线颜色（深底换浅线），不碰任何像素路径。
+    // 结果按「像素版本 + 取整几何」缓存；全透明像素不当底（零填充的假画布、带透明的图不误判）。
+    const luminanceCache = new Map();
+    let probeCanvas = null;
+    // 探针画布在图片加载时就建好：不让它在导出那一瞬间才出现，免得打乱“导出用了哪几张画布”。
+    function ensureProbeCanvas() {
+      if (!probeCanvas) { probeCanvas = document.createElement('canvas'); probeCanvas.width = 16; probeCanvas.height = 16; }
+      return probeCanvas;
+    }
+    function areaIsDark(rect) {
+      if (!visuals || typeof visuals.luminanceOf !== 'function') return false;
+      if (!image || !rect || !(rect.width > 0) || !(rect.height > 0)) return false;
+      const key = `${pixelRevision}:${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+      if (luminanceCache.has(key)) return luminanceCache.get(key);
+      let dark = false;
+      try {
+        const probe = ensureProbeCanvas().getContext('2d', { willReadFrequently: true });
+        const x = Math.max(0, Math.round(rect.x)), y = Math.max(0, Math.round(rect.y));
+        const boxWidth = Math.min(width - x, Math.round(rect.width));
+        const boxHeight = Math.min(height - y, Math.round(rect.height));
+        if (probe && boxWidth > 0 && boxHeight > 0 && typeof probe.getImageData === 'function') {
+          probe.clearRect(0, 0, 16, 16);
+          probe.drawImage(image, x, y, boxWidth, boxHeight, 0, 0, 16, 16);
+          const data = probe.getImageData(0, 0, 16, 16).data;
+          let total = 0, counted = 0;
+          for (let index = 0; index < data.length; index += 4) {
+            if (data[index + 3] === 0) continue;
+            total += visuals.luminanceOf(data[index], data[index + 1], data[index + 2]);
+            counted += 1;
+          }
+          // 一个不透明像素都采不到就不下结论，照旧用墨色。
+          dark = counted > 0 && visuals.isDarkLuminance(total / counted);
+        }
+      } catch { dark = false; }
+      if (luminanceCache.size > 256) luminanceCache.clear();
+      luminanceCache.set(key, dark);
+      return dark;
+    }
+    // 点目标没有面积可采：以落点为中心取一小块（按图尺寸缩放，最小 8 像素）。
+    function pointAreaIsDark(point) {
+      if (!point) return false;
+      const side = Math.max(8, Math.round(Math.min(width, height) * 0.02));
+      return areaIsDark({ x: point.x - side / 2, y: point.y - side / 2, width: side, height: side });
+    }
     // drawNote 只画屏幕预览里的框批注边框：一条干净细实线，一次 strokeRect 画完，
     // 不抖动、不垫纸底、不双描；只有「还没定下来」的草稿用短虚线提示。
     // 编号/引线/空心圈在屏幕上是 DOM 标记层；复制成图的框由共享 helper 另画，这里不动那条路径。
@@ -644,7 +688,7 @@
       const index = Number.isInteger(options.index) ? options.index : 0;
       // 线宽按屏幕 CSS 像素折算成原图像素（zoom 有上下界，必为正）：放大多少倍，屏幕上都是 2px 细线。
       const width = 2 / zoom;
-      const color = visuals ? visuals.boxColor(relation, index) : '#20382e';
+      const color = visuals ? visuals.boxColor(relation, index, { onDark: areaIsDark(rect) }) : '#20382e';
       ctx.save();
       ctx.lineWidth = width;
       ctx.strokeStyle = color;
@@ -4076,10 +4120,14 @@
         for (const note of notes) {
           const multi = noteIsMulti(note);
           for (const target of note.targets) {
-            const color = visuals.boxColor(note.relation, target.index);
+            // 深色底自动换浅线，否则墨色框在深色窗口上看不见。
+            const onDark = target.kind === 'region' ? areaIsDark(target.rect) : pointAreaIsDark(target.point);
+            const color = visuals.boxColor(note.relation, target.index, { onDark });
+            // 浅线要配深晕，深线配浅晕，否则细线在两端都读不清。
+            const halo = onDark ? 'rgba(14,20,17,0.45)' : undefined;
             const seed = `${note.id}:${target.index}`;
-            if (target.kind === 'region') visuals.strokeNoteBox(ctx, target.rect, { width: style.width, color, seed });
-            else visuals.strokeNoteDot(ctx, target.point, style.ring, { width: style.width, color, seed });
+            if (target.kind === 'region') visuals.strokeNoteBox(ctx, target.rect, { width: style.width, color, seed, halo });
+            else visuals.strokeNoteDot(ctx, target.point, style.ring, { width: style.width, color, seed, halo });
             // 编号与说明区里的意见编号一致：多目标带字母（1A / 1B）。
             const label = multi ? `${note.number}${target.letter}` : String(note.number);
             const anchor = target.kind === 'region' ? { x: target.rect.x, y: target.rect.y } : target.point;
@@ -4259,6 +4307,7 @@
           bitmap=await createImageBitmap(loaded);
           if (request!==epoch) throw new Error('图片加载已取消');
           release(); image=bitmap; bitmap=null; width=w; height=h; token=docToken; warning(docWarning);
+          ensureProbeCanvas();
           oldFocus=document.activeElement; opened=true; root.hidden=false; zoom=clampZoom(Math.min(1,(scroller.clientWidth-32)/currentView().width));
           status(''); layout(); scroller.scrollLeft=scroller.scrollTop=0; scroller.focus();
         } catch(error) { status(error.message); throw error; }

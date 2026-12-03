@@ -4,7 +4,7 @@
    坐标单位由调用方决定：屏幕层传源图像素（ctx 已含 zoom/origin 变换），导出行传投影后的像素。 */
 (() => {
   'use strict';
-  const PALETTE = Object.freeze({ ink: '#244e43', inkDeep: '#20382e', mint: '#5dae8e', pink: '#e89bb0', paper: '#f7faf6' });
+  const PALETTE = Object.freeze({ ink: '#244e43', inkDeep: '#20382e', mint: '#5dae8e', pink: '#e89bb0', paper: '#f7faf6', chalk: '#f6faf6' });
   // 关系摘要只描述关系本身，不冒充用户写的补充文字。
   const RELATION_SUMMARY = Object.freeze({ move: '把A移到B', reference: '修改A，参考B（B不动）' });
   const RELATION_LABELS = Object.freeze({ move: ['原位置', '移到这里'], reference: ['要改', '参考'] });
@@ -24,12 +24,26 @@
     return labels ? labels[index] || '' : '';
   }
   // 框颜色跟着关系走：参考关系 A 粉 B 绿，移动与普通批注用墨绿/薄荷。
-  function boxColor(value, index) {
+  function boxColor(value, index, options = {}) {
     const kind = relationOf(value);
+    // 深色底上墨色框基本看不见：“多处同意见”这种默认框自动换成浅色；
+    // 粉/薄荷本来就是亮色，保持不动。
+    if (options.onDark === true && kind === 'same') return options.onDarkColor || PALETTE.chalk;
     if (kind === 'reference') return index === 0 ? PALETTE.pink : PALETTE.mint;
     if (kind === 'move') return PALETTE.mint;
     return PALETTE.ink;
   }
+  // 相对亮度（0 黑 ~ 1 白）：框底下是深是浅只看这一个值，不碰像素路径。
+  function luminanceOf(r, g, b) {
+    const channel = value => {
+      const unit = Math.max(0, Math.min(255, Number(value) || 0)) / 255;
+      return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  }
+  // 阈值取得比“中性灰”低一点：只有真深色才换浅框，浅灰/彩色底仍照旧用墨色。
+  const DARK_LUMINANCE = 0.18;
+  function isDarkLuminance(value) { return value < DARK_LUMINANCE; }
 
   // —— 目标几何 ——
   function targetCenter(target) {
@@ -369,7 +383,7 @@
 
   window.AnnotationVisuals = Object.freeze({
     PALETTE, RELATION_SUMMARY, RELATION_LABELS, HANDLE_GAP, HANDLE_WIDTH, HANDLE_HEIGHT,
-    relationOf, isRelation, relationSummary, targetLabel, boxColor,
+    relationOf, isRelation, relationSummary, targetLabel, boxColor, luminanceOf, isDarkLuminance,
     targetCenter, targetAnchor, edgeAnchor, relationEnds, relationReady, relationCurve, linkReady, linkCurves,
     strokeCurve, strokeNoteBox, strokeNoteDot, strokeRelationLine,
     labelMetrics, drawLabel, drawBadge, badgeSpot,

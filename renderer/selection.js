@@ -869,6 +869,9 @@ document.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.repeat || viewer.contains(event.target) || event.target === retake) return;
   // 焦点在保存按钮时，保留原生回车激活保存；其余位置默认复制。
   if (event.target === save || event.target === saveAs) return;
+  // 带修饰键的回车不是“确认复制”：Ctrl/⌘+Enter 是聊天里发消息的手势，Shift+Enter 是换行，
+  // Alt+Enter 也常被别的程序占用。这里连按钮自己的默认激活一起挡掉，免得焦点刚好落在复制上。
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) { event.preventDefault(); return; }
   event.preventDefault();
   commit('copy');
 });

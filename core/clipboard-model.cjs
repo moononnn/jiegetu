@@ -24,6 +24,16 @@ const MAX_COVER_TEXT = 120;
 const PAGE_SIZE = 50;
 const KINDS = Object.freeze(['text', 'link', 'image', 'files']);
 const DEDUPE_VERSION = 'v1';
+// 复制文件时 Windows 只给路径（CF_HDROP），一个像素都不带，所以历史里只能记成文件。
+// 这里只判断“这批文件是不是全是图片”，供上层按路径生成列表缩略图；
+// 属于派生展示：不改这条记录的格式，也不改粘贴时还原成文件的行为。
+const MAX_THUMB_FILE_ITEMS = 8;
+const IMAGE_FILE_EXTS = Object.freeze(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.ico']);
+// 快捷面板：这九格是给外部程序（话盘）按 Ctrl 拖出来快发用的清单。
+// 条目太多摆不下；文字太长挤爆格子，粘出去还是半截，所以两边都卡死。
+const PANEL_MAX = 9;
+const PANEL_TEXT_MAX = 500;
+const PANEL_VERSION = 1;
 
 const isBytes = value => Buffer.isBuffer(value) || value instanceof Uint8Array;
 
@@ -32,6 +42,30 @@ function formatOf(key) {
   return FORMATS[key];
 }
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
+
+function isImageFilePath(value) {
+  if (typeof value !== 'string' || !value) return false;
+  const dot = value.lastIndexOf('.');
+  if (dot <= 0 || dot === value.length - 1) return false;
+  return IMAGE_FILE_EXTS.includes(value.slice(dot).toLowerCase());
+}
+
+// 整条就是一份 GIF 时才返回这个路径：GIF 要保住动画，复制与展示都得走原文件，
+// 不能像静态图那样转成 PNG（一转就只剩首帧）。
+function gifFileOf(paths) {
+  if (!Array.isArray(paths) || paths.length !== 1) return undefined;
+  const file = paths[0];
+  if (!isImageFilePath(file)) return undefined;
+  return file.slice(-4).toLowerCase() === '.gif' ? file : undefined;
+}
+
+// 文件列表全是图片、且张数在上限内才返回这批路径，否则空数组：
+// 混了文档就是普通文件条目，不挑几张出来假装是图片。
+function imageFilesOf(paths) {
+  if (!Array.isArray(paths) || !paths.length || paths.length > MAX_THUMB_FILE_ITEMS) return [];
+  for (const item of paths) if (!isImageFilePath(item)) return [];
+  return paths.slice();
+}
 
 // 校验一组原始负载：只接受白名单 key、真实字节、非空、单格式不超限、总量不超限。
 // 返回按稳定顺序排好的 [{key, bytes}]，调用方不能靠输入顺序决定存储顺序。
@@ -273,9 +307,33 @@ function cleanupOrder(candidates) {
     .sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0) || a.id - b.id);
 }
 
+// 面板条目导出成什么：图片走文件路径，文字走全文。返回 undefined 表示这条进不了面板。
+// 只看这一条自己够不够格，不判断面板还有没有空位。
+function panelKindOf(row) {
+  if (!row || typeof row !== 'object') return undefined;
+  if (row.kind === 'image') return 'image';
+  // 文件条目只有“全是图片”时能当图用；混了文档就没有可以给出去的图。
+  if (row.kind === 'files') {
+    const paths = Array.isArray(row.files) ? row.files : [];
+    return paths.length && imageFilesOf(paths).length ? 'image' : undefined;
+  }
+  if (row.kind !== 'text' && row.kind !== 'link') return undefined;
+  const text = panelTextOf(row);
+  if (!text.trim() || Array.from(text).length > PANEL_TEXT_MAX) return undefined;
+  return 'text';
+}
+
+// 面板里那格要发出去的原文：不截断、不摘要，换行统一成 \n。
+function panelTextOf(row) {
+  const text = row && typeof row.text === 'string' ? row.text : '';
+  return text.replace(/\r\n?/g, '\n');
+}
+
 module.exports = {
   FORMATS, FORMAT_ORDER, KINDS, PAGE_SIZE, DEDUPE_VERSION,
+  PANEL_MAX, PANEL_TEXT_MAX, PANEL_VERSION, panelKindOf, panelTextOf,
   MAX_RAW_TOTAL, MAX_FILE_ITEMS, MAX_FILE_CHARS, MAX_PREVIEW_CHARS, MAX_COVER_TEXT,
+  MAX_THUMB_FILE_ITEMS, IMAGE_FILE_EXTS, isImageFilePath, gifFileOf, imageFilesOf,
   normalizeEntries, dedupeKey, classify, isSingleLink, textOf, decodeTextBytes, encodeTextBytes,
   htmlToText, rtfToText, readCfHtmlHeader, buildCfHtml,
   previewOf, normalizeQuery, pageWindow, quotaState, cleanupOrder, sha256

@@ -126,7 +126,7 @@ test('源码里的用户目录及任意本机工作台路径均拒收', () => {
 // —— release profile：公开双交付的真实载荷 ——
 // 合成包里的假 PE 会被系统实时防护逐个扫，反复建/删临时目录很慢，所以 release 用例共用一份夹具，
 // 每个用例只改名或改内容再复原，最后统一清理。
-const RELEASE_HELPERS = ['wgc-capture.exe', 'wgc-record.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe'];
+const RELEASE_HELPERS = ['wgc-capture.exe', 'wgc-record.exe', 'cursor-tracker.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe'];
 const RELEASE_DECLARATIONS = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'assets/LICENSE.txt'];
 
 // 根 package.json 补齐公开元数据；review 旧夹具不需改，新旧共用同一套核验器。
@@ -158,6 +158,9 @@ function releaseFixture() {
   });
   writeTree(path.join(root, 'node_modules/gifenc'), GIFENC_FILES);
   for (const helper of RELEASE_HELPERS) writeTree(root, { ['native/' + helper]: fakePe() });
+  // 便签墙小窗：release 载荷要求它、出厂配置与纸底素材一起随包。
+  writeTree(root, { 'companion/huapan/huapan.exe': fakePe(), 'companion/huapan/config.json': '{}\n',
+    'companion/huapan/paper/paper-01.png': 'png' });
   const payload = path.join(target, 'resources/app');
   fs.cpSync(root, payload, { recursive: true, filter: file => !file.endsWith('package-lock.json') });
   // builder 26.18.0 拷依赖时会丢掉依赖自带的 README.md，夹具跟真实包保持一致。
@@ -190,7 +193,7 @@ function parked(file, runInside) {
   try { return runInside(); } finally { fs.renameSync(hold, file); }
 }
 
-test('release 正例：五 helper、三份声明与新增 metadata 都随包', () => {
+test('release 正例：七 helper、三份声明与新增 metadata 都随包', () => {
   const result = verifyRelease();
   assert.equal(result.ok, true);
   assert.equal(result.profile, 'release');
@@ -198,8 +201,17 @@ test('release 正例：五 helper、三份声明与新增 metadata 都随包', (
   for (const file of [...RELEASE_HELPERS.map(helper => 'native/' + helper), ...RELEASE_DECLARATIONS]) {
     assert.ok(listed.includes(file), `${file} 要进逐文件清单`);
   }
-  assert.deepEqual(result.native.map(entry => entry.file).sort(), [...RELEASE_HELPERS].sort(), '只核对六个 helper');
+  assert.deepEqual(result.native.map(entry => entry.file).sort(), [...RELEASE_HELPERS].sort(), '只核对七个 helper');
   assert.equal(result.application.machine, '8664');
+});
+
+test('release 缺便签墙组件即拒收', () => {
+  const build = sharedRelease();
+  parked(path.join(build.payload, 'companion/huapan/huapan.exe'),
+    () => assert.throws(verifyRelease, /runtime file allowlist mismatch/, 'payload 少便签墙小窗'));
+  parked(path.join(build.root, 'companion/huapan/paper/paper-01.png'),
+    () => assert.throws(verifyRelease, /release 源码缺少便签墙纸底素材/, '源码少纸底素材'));
+  assert.equal(verifyRelease().ok, true, '复原后仍要通过');
 });
 
 test('release 缺 helper 即拒收，且不靠扫描补位', () => {

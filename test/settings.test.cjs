@@ -52,7 +52,7 @@ test('设置写进文件，重启后还在；非法值一律拒绝且不落盘',
   settings.update({ hotkey: 'Ctrl+Alt+9', saveFolder: folder, lastSaveFolder: folder, autoLaunch: true, theme: 'dark' });
   const reopened = createSettings({ file });
   assert.deepEqual(reopened.get(), { hotkey: 'Ctrl+Alt+9', autoLaunch: true, saveFolder: folder, lastSaveFolder: folder, theme: 'dark',
-    clipboard: { enabled: false, paused: false, hotkey: 'Ctrl+Alt+V', retentionDays: 30, maxHistoryItems: 1000,
+    clipboard: { enabled: false, paused: false, hotkey: 'Ctrl+Alt+V', wallHotkey: 'Ctrl', pauseFullscreen: true, retentionDays: 30, maxHistoryItems: 1000,
       maxStorageBytes: 2147483648, excludedApps: [] } });
 
   assert.throws(() => settings.update({ hotkey: 'A' }), /快捷键格式无效/);
@@ -121,6 +121,8 @@ test('剪贴板设置：默认全关、旧设置缺字段不开启、非法值�
   assert.equal(defaults.enabled, false, '新安装默认关闭记录');
   assert.equal(defaults.paused, false);
   assert.equal(defaults.hotkey, 'Ctrl+Alt+V');
+  assert.equal(defaults.wallHotkey, 'Ctrl', '便签墙默认按住 Ctrl 拖出来');
+  assert.equal(defaults.pauseFullscreen, true, '全屏时默认不呼出');
 
   // 旧文件没有 clipboard：不得因为缺失而被开启。
   fs.writeFileSync(file, JSON.stringify({ hotkey: 'F1' }), 'utf8');
@@ -129,27 +131,36 @@ test('剪贴板设置：默认全关、旧设置缺字段不开启、非法值�
   assert.deepEqual(loaded.getClipboard().excludedApps, []);
 
   // 磁盘上是乱写的：逐字段回默认。
-  fs.writeFileSync(file, JSON.stringify({ clipboard: { enabled: 'yes', hotkey: 'F1', retentionDays: 3, maxHistoryItems: -1, excludedApps: 'chrome' } }), 'utf8');
+  fs.writeFileSync(file, JSON.stringify({ clipboard: { enabled: 'yes', hotkey: 'F1', wallHotkey: 'A', retentionDays: 3, maxHistoryItems: -1, excludedApps: 'chrome' } }), 'utf8');
   const repaired = createSettings({ file }).getClipboard();
   assert.equal(repaired.enabled, false);
   assert.equal(repaired.hotkey, 'Ctrl+Alt+V');
+  assert.equal(repaired.wallHotkey, 'Ctrl', '呼出键也回默认');
+  assert.equal(repaired.pauseFullscreen, true, '全屏暂停也回默认开');
   assert.equal(repaired.retentionDays, 30);
   assert.equal(repaired.maxHistoryItems, 1000);
   assert.deepEqual(repaired.excludedApps, []);
 
   // 写入：合法值持久，非法值抛错且内存与磁盘都不变。
   const settings = createSettings({ file });
-  settings.updateClipboard({ enabled: true, paused: true, hotkey: 'Shift+Alt+V', retentionDays: 7,
+  settings.updateClipboard({ enabled: true, paused: true, hotkey: 'Shift+Alt+V', wallHotkey: 'Ctrl+Shift', pauseFullscreen: false, retentionDays: 7,
     maxHistoryItems: 200, maxStorageBytes: choices.maxStorageBytes[0], excludedApps: ['Chrome.exe', 'chrome.exe', 'WeChat'] }, { strict: true });
   const saved = settings.getClipboard();
   assert.equal(saved.enabled, true);
   assert.equal(saved.paused, true);
+  assert.equal(saved.wallHotkey, 'Ctrl+Shift');
+  assert.equal(saved.pauseFullscreen, false);
+  // 便签墙的键是「按住再拖鼠标」，光一个修饰键也要收；顺序固定。
+  assert.equal(settings.updateClipboard({ wallHotkey: 'Alt' }, { strict: true }).wallHotkey, 'Alt');
+  assert.equal(settings.updateClipboard({ wallHotkey: 'Shift+Ctrl' }, { strict: true }).wallHotkey, 'Ctrl+Shift');
+  assert.equal(settings.updateClipboard({ wallHotkey: 'Ctrl+Alt' }, { strict: true }).wallHotkey, 'Ctrl+Alt');
+  const savedAgain = settings.getClipboard();
   assert.deepEqual(saved.excludedApps, ['Chrome.exe', 'WeChat'], '同名进程去重');
   assert.equal(createSettings({ file }).getClipboard().retentionDays, 7, '重启后还在');
 
-  for (const bad of [{ hotkey: 'F1' }, { hotkey: 'A' }, { retentionDays: 3 }, { maxHistoryItems: 999 }, { maxStorageBytes: 3 * 1024 * 1024 * 1024 }, { enabled: 'x' }, { excludedApps: 'x' }]) {
+  for (const bad of [{ hotkey: 'F1' }, { hotkey: 'A' }, { wallHotkey: 'A' }, { wallHotkey: 'Ctrl+Ctrl' }, { wallHotkey: 'Ctrl+' }, { wallHotkey: '' }, { pauseFullscreen: 'x' }, { retentionDays: 3 }, { maxHistoryItems: 999 }, { maxStorageBytes: 3 * 1024 * 1024 * 1024 }, { enabled: 'x' }, { excludedApps: 'x' }]) {
     assert.throws(() => settings.updateClipboard(bad, { strict: true }));
-    assert.deepEqual(settings.getClipboard(), saved, '拒绝后状态不变');
+    assert.deepEqual(settings.getClipboard(), savedAgain, '拒绝后状态不变');
   }
   assert.equal(createSettings({ file }).getClipboard().enabled, true, '磁盘上仍是上一个有效值');
 

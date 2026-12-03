@@ -16,6 +16,8 @@ const ASSET_FILES = new Set([
   'assets/app-icon.png', 'assets/app-icon.ico', 'assets/tray-scroll.png',
   // README 的演示截图：逐条列名，不放开整个 assets/screenshots 目录。
   'assets/screenshots/annotation-editor.png', 'assets/screenshots/gif-editor.png',
+  // 录屏指针特效与按键胶带、便签墙：README 新增的两个演示位。
+  'assets/screenshots/recording-effects.png', 'assets/screenshots/panel-wall.png', 'assets/screenshots/panel-board.png',
   // 图标来源与许可记录；可含待核标记，文件存在不代表授权审核通过。
   'assets/LICENSE.txt'
 ]);

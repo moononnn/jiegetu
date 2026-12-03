@@ -689,6 +689,17 @@ test('回车需有效固定框，连续回车和确认只提交一次', async ()
   assert.equal(h.commits.length, 1);
   assert.equal(h.commits[0].action, 'copy');
 });
+test('带修饰键的回车不算复制：Ctrl/⌘/Shift/Alt+回车都不提交', async () => {
+  const h = await harness();
+  h.drag(10, 20, 100, 100);
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) {
+    h.emit('keydown', { key: 'Enter', ...modifier });
+  }
+  assert.equal(h.commits.length, 0, '修饰键 + 回车不能当成确认复制');
+  h.emit('keydown', { key: 'Enter' });
+  assert.equal(h.commits.length, 1);
+  assert.equal(h.commits[0].action, 'copy');
+});
 test('保存按钮直接存到设置的文件夹，另存按钮每次都问位置', async () => {
   const h = await harness();
   h.drag(10, 20, 100, 100);

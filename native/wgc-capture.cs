@@ -1,6 +1,7 @@
 // Windows Graphics Capture, cursor excluded at the capture source.
 // No input injection, cursor hiding, pixel repair, files or network.
 // args: x y width height            one long-image sample, up to 16,000,000 pixels
+// args: x y width height --record   one recording frame; cursor is painted by this process, not by WGC
 // args: x y width height --snapshot one plain full-screen snapshot, up to 36,000,000 pixels
 // args: x y width height --snapshot-lazy same snapshot budget, but defer frame pool/session/staging/pixels
 //        and StartCapture until the first N command; monitor/D3D device/item are prepared upfront.
@@ -22,6 +23,11 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Windows.Automation;
+// 只给按键标签画字用，别名避开本文件自己的 Point 与 Windows.Graphics 里的同名类型。
+using Drawing = System.Drawing;
+using Drawing2D = System.Drawing.Drawing2D;
+using DrawingImaging = System.Drawing.Imaging;
+using DrawingText = System.Drawing.Text;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
@@ -109,8 +115,11 @@ class WgcCapture {
         session.IsCursorCaptureEnabled=true;
         if (!session.IsCursorCaptureEnabled) throw new Exception("test-cursor-unavailable");
 #else
-        session.IsCursorCaptureEnabled=recording;
-        if (session.IsCursorCaptureEnabled!=recording) throw new Exception(recording ? "cursor-inclusion-unavailable" : "cursor-exclusion-unavailable");
+        // The pointer is never taken from the capture session, recording included: on this machine
+        // leaving it on puts a second, lagging cursor on screen and inside every recorded frame.
+        // Recording paints its own pointer from GetCursorInfo instead (see CursorPainter below).
+        session.IsCursorCaptureEnabled=false;
+        if (session.IsCursorCaptureEnabled) throw new Exception("cursor-exclusion-unavailable");
 #endif
         // No permission prompts or global OS changes. A system capture border may remain if borderless access is unavailable.
         try { session.IsBorderRequired=false; } catch (Exception) { }
@@ -348,6 +357,7 @@ class WgcCapture {
     [MTAThread] static int Main(string[] args) {
         IntPtr adapter=IntPtr.Zero, device=IntPtr.Zero, context=IntPtr.Zero, dxgi=IntPtr.Zero, inspectable=IntPtr.Zero, itemPtr=IntPtr.Zero, staging=IntPtr.Zero;
         Direct3D11CaptureFramePool pool=null; GraphicsCaptureSession session=null; IDirect3DDevice projectedDevice=null;
+        CursorPainter painter=null;
         AutoResetEvent arrived=new AutoResetEvent(false);
         try {
             var input=Console.OpenStandardInput(); var output=Console.OpenStandardOutput();
@@ -537,7 +547,8 @@ class WgcCapture {
             CopyRegion copy=null; MapTexture map=null; UnmapTexture unmap=null;
             Box box=default(Box);
             Guid textureIid=new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
-            byte[] rgba=null; bool haveFrame=false; uint sequence=0;
+            byte[] rgba=null; byte[] canvas=null; bool haveFrame=false; uint sequence=0;
+            if (recording) painter=new CursorPainter();
             string desktopName=DesktopName(GetThreadDesktop(GetCurrentThreadId()));
             DeviceStatus deviceStatus=null;
             if (!lazy) {
@@ -553,6 +564,8 @@ class WgcCapture {
                 deviceStatus=Method<DeviceStatus>(device,39);
                 session.StartCapture();
                 captureStarted=true;
+                // 录制时先在选区上盖一层透明叠加窗，屏上也能看见光带与脉冲。
+                if (painter!=null) painter.EnableOverlay(x,y,width,height);
             }
             int command;
             while ((command=input.ReadByte())>=0 && command!=81) {
@@ -598,23 +611,1495 @@ class WgcCapture {
                             for (int row=0;row<height;row++) Marshal.Copy(IntPtr.Add(mapped.Data,checked(row*(int)mapped.RowPitch)),rgba,row*width*4,width*4);
                         } finally { unmap(context,staging,0); }
                         for (int i=0;i<rgba.Length;i+=4) { byte b=rgba[i]; rgba[i]=rgba[i+2]; rgba[i+2]=b; rgba[i+3]=255; }
+                        // 录制帧留一份不含指针的底子：指针静止而鼠标移动时还得用它重画一帧。
+                        if (painter!=null) {
+                            if (canvas==null) canvas=new byte[rgba.Length];
+                            Buffer.BlockCopy(rgba,0,canvas,0,rgba.Length);
+                        }
                         Marshal.ThrowExceptionForHR(deviceStatus(device));
-                        haveFrame=true; sequence=checked(sequence+1);
+                        haveFrame=true;
                     } finally { Release(ref texture); }
                 }
                 CheckInputDesktop(desktopName);
                 // Unchanged/temporarily quiet WGC: explicitly report no frame, never send a cached image as a new capture.
-                Write(output,width,height,sequence,frame!=null,rgba);
+                // 录制例外：鼠标在静止画面上移动不会让桌面产生新帧，这时得用上一帧底子重画指针再发一帧。
+                bool fresh=frame!=null;
+                if (painter!=null && haveFrame) {
+                    bool moved=painter.Track();
+                    // 桌面静止而指针在动，或光带/脉冲还在衰减：用底帧重画一帧，动画才连得上。
+                    if (!fresh && (moved || painter.Animating) && canvas!=null) { fresh=true; Buffer.BlockCopy(canvas,0,rgba,0,rgba.Length); }
+                    if (fresh) painter.Compose(rgba,width,height,x,y);
+                    if (moved || painter.Animating) painter.PushOverlay();
+                }
+                if (fresh) sequence=checked(sequence+1);
+                Write(output,width,height,sequence,fresh,rgba);
             }
             return 0;
         } catch (Exception error) { Console.Error.WriteLine("capture-helper:"+error.GetType().Name+":"+error.Message); return 1; }
         finally {
+            if (painter!=null) painter.Dispose();
             if (session!=null) session.Dispose(); if (pool!=null) pool.Dispose();
             // Dispose the frame pool before releasing the D3D resources backing it.
             if (projectedDevice!=null) projectedDevice.Dispose();
             Release(ref staging); Release(ref itemPtr); Release(ref inspectable); Release(ref dxgi); Release(ref context); Release(ref device); Release(ref adapter);
             arrived.Dispose();
         }
+    }
+}
+
+// 滚轮只有事件、没有“按住”状态，所以录制期间挂一个低级鼠标钩子（WH_MOUSE_LL）把滚动量
+// 累加成单调计数：回调里只做一次加法并原样往下传，不拦截、不注入、不读内容、不落盘。
+// 挂不上就退化成“没有滚轮效果”，位置与点击照旧。
+static class WheelFeed {
+    const int WH_MOUSE_LL=14;
+    const int WM_MOUSEWHEEL=0x020A, WM_MOUSEHWHEEL=0x020E;
+    delegate IntPtr LowLevelMouseProc(int code, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] struct MouseHookData { public Point Pt; public uint MouseData; public uint Flags; public uint Time; public IntPtr ExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct HookMessage { public IntPtr Hwnd; public uint Message; public IntPtr WParam; public IntPtr LParam; public uint Time; public Point Pt; }
+
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("user32.dll")] static extern int GetMessageW(out HookMessage msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern IntPtr TranslateMessage(ref HookMessage msg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref HookMessage msg);
+
+    static readonly object Gate=new object();
+    static LowLevelMouseProc callback;      // 必须留引用，否则委托被回收后钩子回调会崩
+    static bool started;
+    static long vertical, horizontal;       // 一格 WHEEL_DELTA=120，向上/向右为正
+
+    public static long Vertical { get { return Interlocked.Read(ref vertical); } }
+    public static long Horizontal { get { return Interlocked.Read(ref horizontal); } }
+
+    static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam) {
+        if (code>=0) {
+            int message=wParam.ToInt32();
+            if (message==WM_MOUSEWHEEL || message==WM_MOUSEHWHEEL) {
+                var data=(MouseHookData)Marshal.PtrToStructure(lParam,typeof(MouseHookData));
+                // mouseData 高 16 位是有符号滚动量；向下/向左为负。
+                int delta=(short)((data.MouseData >> 16) & 0xFFFF);
+                if (delta!=0) {
+                    if (message==WM_MOUSEWHEEL) Interlocked.Add(ref vertical,delta);
+                    else Interlocked.Add(ref horizontal,delta);
+                }
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero,code,wParam,lParam);
+    }
+
+    // 低级钩子要一个会跑消息循环的线程才会回调。
+    public static void Start() {
+        lock (Gate) {
+            if (started) return;
+            started=true;
+            var thread=new Thread(() => {
+                callback=OnMouse;
+                var hook=SetWindowsHookExW(WH_MOUSE_LL,callback,GetModuleHandleW(null),0);
+                if (hook==IntPtr.Zero) return;
+                HookMessage msg;
+                while (GetMessageW(out msg,IntPtr.Zero,0,0)>0) {
+                    TranslateMessage(ref msg);
+                    DispatchMessageW(ref msg);
+                }
+                UnhookWindowsHookEx(hook);
+            });
+            thread.IsBackground=true;
+            thread.Start();
+        }
+    }
+}
+
+// 键盘：录制期间挂一个低级键盘钩子，只维护「当前按住的 VK 码列表」和一个变化序号。
+// 不记录按键历史、不写文件、不拦不改。与 cursor-tracker.cs 里的 Keys 是同一套，两个 helper 各自编译。
+static class KeyFeed {
+    const int WH_KEYBOARD_LL = 13;
+    const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
+
+    [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYMSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
+
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc callback, IntPtr module, uint threadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("user32.dll")] static extern int GetMessageW(out KEYMSG msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern IntPtr TranslateMessage(ref KEYMSG msg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref KEYMSG msg);
+
+    delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
+
+    static LowLevelKeyboardProc callback;      // 必须留引用，否则委托被回收后钩子回调会崩
+    static readonly object gate = new object();
+    static readonly List<int> held = new List<int>();
+    static long seq;
+
+    public static void Start() {
+        var thread = new Thread(() => {
+            callback = OnKey;
+            var hook = SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
+            if (hook == IntPtr.Zero) return;
+            KEYMSG msg;
+            while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0) {
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
+            UnhookWindowsHookEx(hook);
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    // 序号和按住列表一起取，读到的两样才对得上。空集合给 -。
+    public static string Snapshot(out long serial) {
+        lock (gate) {
+            serial = seq;
+            if (held.Count == 0) return "-";
+            var parts = new string[held.Count];
+            for (int i = 0; i < held.Count; i++) parts[i] = held[i].ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return String.Join(",", parts);
+        }
+    }
+
+    static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam) {
+        if (code >= 0) {
+            int message = wParam.ToInt32();
+            bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
+            if (down || up) {
+                var data = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                int vk = (int)data.vkCode;
+                lock (gate) {
+                    int index = held.IndexOf(vk);
+                    if (down) { if (index < 0) { held.Add(vk); seq++; } }
+                    else if (index >= 0) { held.RemoveAt(index); seq++; }
+                }
+            }
+        }
+        // 原样往下传：只看，不吞。
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+    }
+}
+
+// 一颗键帽：显示的文字，以及它是不是修饰键（修饰键的字用草绿分开）。
+struct KeyCap { public string Name; public bool Mod; }
+
+// VK 码到人看的名字。表与 renderer/cursor-effects.mjs 的 keyName 一致，一边改就得两边一起改。
+static class KeyText {
+    static readonly string[] MOD_ORDER = { "Ctrl", "Shift", "Alt", "Win" };
+    const int KEY_MAX = 4;
+
+    static bool IsModifier(int vk) {
+        return vk==0x11 || vk==0xa2 || vk==0xa3 || vk==0x10 || vk==0xa0 || vk==0xa1 ||
+               vk==0x12 || vk==0xa4 || vk==0xa5 || vk==0x5b || vk==0x5c;
+    }
+
+    static string ModifierName(int vk) {
+        if (vk==0x11 || vk==0xa2 || vk==0xa3) return "Ctrl";
+        if (vk==0x10 || vk==0xa0 || vk==0xa1) return "Shift";
+        if (vk==0x12 || vk==0xa4 || vk==0xa5) return "Alt";
+        return "Win";
+    }
+
+    // 不认识的键返回空：宁可不显示，也不要在画面上打乱码。
+    public static string Name(int vk) {
+        if (vk>=0x41 && vk<=0x5a) return ((char)vk).ToString();
+        if (vk>=0x30 && vk<=0x39) return ((char)vk).ToString();
+        if (vk>=0x60 && vk<=0x69) return "Num " + (vk-0x60);
+        if (vk>=0x70 && vk<=0x87) return "F" + (vk-0x6f);
+        switch (vk) {
+            case 0x08: return "Backspace";
+            case 0x09: return "Tab";
+            case 0x0d: return "Enter";
+            case 0x13: return "Pause";
+            case 0x14: return "CapsLock";
+            case 0x1b: return "Esc";
+            case 0x20: return "Space";
+            case 0x21: return "PageUp";
+            case 0x22: return "PageDown";
+            case 0x23: return "End";
+            case 0x24: return "Home";
+            case 0x25: return "←";
+            case 0x26: return "↑";
+            case 0x27: return "→";
+            case 0x28: return "↓";
+            case 0x2c: return "PrintScreen";
+            case 0x2d: return "Insert";
+            case 0x2e: return "Delete";
+            case 0x5d: return "Menu";
+            case 0x90: return "NumLock";
+            case 0x91: return "ScrollLock";
+            case 0x6a: return "Num *";
+            case 0x6b: return "Num +";
+            case 0x6d: return "Num -";
+            case 0x6e: return "Num .";
+            case 0x6f: return "Num /";
+            case 0xba: return ";";
+            case 0xbb: return "=";
+            case 0xbc: return ",";
+            case 0xbd: return "-";
+            case 0xbe: return ".";
+            case 0xbf: return "/";
+            case 0xc0: return "`";
+            case 0xdb: return "[";
+            case 0xdc: return "\\";
+            case 0xdd: return "]";
+            case 0xde: return "'";
+        }
+        return "";
+    }
+
+    // 按住的一组键排成一颗颗键帽，修饰键在前按固定次序，其余按按下顺序。
+    // 名字与顺序和 renderer/cursor-effects.mjs 的 keyCaps 一致。
+    public static List<KeyCap> Caps(string held) {
+        var list = new List<KeyCap>();
+        if (String.IsNullOrEmpty(held) || held == "-") return list;
+        var codes = new List<int>();
+        foreach (var part in held.Split(',')) {
+            int vk;
+            if (int.TryParse(part, out vk)) codes.Add(vk);
+        }
+        foreach (var mod in MOD_ORDER) {
+            foreach (var vk in codes) if (IsModifier(vk) && ModifierName(vk)==mod) { list.Add(new KeyCap { Name=mod, Mod=true }); break; }
+        }
+        foreach (var vk in codes) {
+            if (IsModifier(vk)) continue;
+            string name = Name(vk);
+            if (name.Length!=0 && !HasName(list, name)) list.Add(new KeyCap { Name=name, Mod=false });
+        }
+        if (list.Count>KEY_MAX) {
+            list = list.GetRange(0, KEY_MAX);
+            list.Add(new KeyCap { Name="…", Mod=false });
+        }
+        return list;
+    }
+
+    static bool HasName(List<KeyCap> list, string name) {
+        foreach (var cap in list) if (cap.Name==name) return true;
+        return false;
+    }
+
+    // 同一组键的纯文字形式「Ctrl + Shift + S」。
+    public static string Compose(string held) {
+        var caps = Caps(held);
+        if (caps.Count==0) return "";
+        var names = new string[caps.Count];
+        for (int i=0;i<caps.Count;i++) names[i]=caps[i].Name;
+        return String.Join(" + ", names);
+    }
+}
+
+// 按键标签的位图：用 GDI+ 画一次（一颗颗白底圆角片 + 投影 + 石墨色字），读成 BGRA 缓存，
+// 之后每帧只做 alpha 混合。键变了才重画，打字时光是混像素，不做文字排版。
+// 尺寸、颜色、间距与 renderer/cursor-effects.mjs 的 CAP_* 一致，改一处就得两边一起改。
+class KeyLabel {
+    // 尺寸跟着录制面积走：短边 470px 算 1 倍，小的不低于 0.85，大的封顶 1.9。
+    const int BASE_H = 34;
+    const int SCALE_REF = 470;
+    const double SCALE_MIN = 0.85;
+    const double SCALE_MAX = 1.9;
+    const float TILT = 1.4f;       // 每段各自歪一点，左右交替
+    static readonly Drawing.Color TAPE = Drawing.Color.FromArgb(245, 240, 224, 187);
+    static readonly Drawing.Color TAPE_MOD = Drawing.Color.FromArgb(242, 190, 216, 188);
+    static readonly Drawing.Color EDGE = Drawing.Color.FromArgb(117, 112, 90, 56);
+    static readonly Drawing.Color INK = Drawing.Color.FromArgb(247, 58, 48, 36);
+    static readonly Drawing.Color SHADOW = Drawing.Color.FromArgb(82, 58, 44, 24);
+
+    // 手写体优先：Segoe Print 是 Windows 自带的手写印刷体，Ink Free 更随意，都没有就退楷体。
+    static string fontFamilyCache;
+    static string FontFamily {
+        get {
+            if (fontFamilyCache==null) {
+                var wanted = new[] { "Segoe Print", "Ink Free", "KaiTi", "Microsoft YaHei UI" };
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try {
+                    using (var installed = new DrawingText.InstalledFontCollection()) {
+                        foreach (var family in installed.Families) names.Add(family.Name);
+                    }
+                } catch { }
+                fontFamilyCache = "Microsoft YaHei UI";
+                foreach (var want in wanted) if (names.Contains(want)) { fontFamilyCache=want; break; }
+            }
+            return fontFamilyCache;
+        }
+    }
+
+    List<KeyCap> caps = new List<KeyCap>();
+    byte[] pixels;
+    int width, height;
+    int margin = 12;
+    int frameShort = SCALE_REF;
+    int capHeight = BASE_H;
+
+    public bool HasText { get { return caps.Count!=0 && pixels!=null; } }
+    public int Width { get { return width; } }
+    public int Height { get { return height; } }
+    // 位图四周给投影和歪角留的余地，定位时要减回去。
+    public int Margin { get { return margin; } }
+    public int CapHeight { get { return capHeight; } }
+
+    // 录制面积变了（换选区/换窗口）就按新短边重算尺寸。
+    public void UseFrame(int frameWidth, int frameHeight) {
+        int shortSide = Math.Min(frameWidth, frameHeight);
+        if (shortSide <= 0 || shortSide == frameShort) return;
+        frameShort = shortSide;
+        if (caps.Count!=0) Build();
+    }
+
+    public void Set(List<KeyCap> value) {
+        var next = value ?? new List<KeyCap>();
+        if (SameCaps(next, caps)) return;
+        caps = next;
+        pixels = null; width = 0; height = 0;
+        if (caps.Count!=0) Build();
+    }
+
+    public void Clear() { Set(null); }
+
+    static bool SameCaps(List<KeyCap> a, List<KeyCap> b) {
+        if (a.Count!=b.Count) return false;
+        for (int i=0;i<a.Count;i++) if (a[i].Name!=b[i].Name) return false;
+        return true;
+    }
+
+    // 胶带轮廓：左右两端各三对小尖（撕口），上下是直的。尺寸跟着胶带高缩放。
+    static Drawing2D.GraphicsPath TapePath(float x, float y, float w, float h, float notch, float inset) {
+        const int teeth = 3;
+        float step = h / (teeth * 2f);
+        var points = new List<Drawing.PointF>();
+        points.Add(new Drawing.PointF(x + inset, y));
+        points.Add(new Drawing.PointF(x + w - inset, y));
+        for (int i = 0; i < teeth * 2; i++) {
+            float cut = (i % 2) == 1 ? notch : 0f;
+            points.Add(new Drawing.PointF(x + w - inset + cut, y + step * (i + 1)));
+        }
+        points.Add(new Drawing.PointF(x + w - inset, y + h));
+        points.Add(new Drawing.PointF(x + inset, y + h));
+        for (int i = 0; i < teeth * 2; i++) {
+            float cut = (i % 2) == 1 ? notch : 0f;
+            points.Add(new Drawing.PointF(x + inset - cut, y + h - step * (i + 1)));
+        }
+        var path = new Drawing2D.GraphicsPath();
+        path.AddPolygon(points.ToArray());
+        return path;
+    }
+
+    void Build() {
+        double scale = Math.Min(SCALE_MAX, Math.Max(SCALE_MIN, frameShort / (double)SCALE_REF));
+        int capH = (int)Math.Round(BASE_H * scale);
+        capHeight = capH;
+        float fontPx = (float)Math.Round(capH * 0.5);
+        int padX = (int)Math.Round(capH * 0.38);
+        int minW = (int)Math.Round(capH * 0.87);
+        int gap = Math.Max(3, (int)Math.Round(capH * 0.1));
+        float notch = Math.Max(2.5f, capH * 0.09f);
+        float inset = Math.Max(3f, capH * 0.1f);
+        int shadowDy = Math.Max(2, (int)Math.Round(capH * 0.06));
+        margin = Math.Max(9, (int)Math.Round(capH * 0.3)) + 3;
+        using (var font = new Drawing.Font(FontFamily, fontPx, Drawing.FontStyle.Bold, Drawing.GraphicsUnit.Pixel))
+        using (var format = new Drawing.StringFormat(Drawing.StringFormat.GenericTypographic)) {
+            format.LineAlignment = Drawing.StringAlignment.Center;
+            format.Alignment = Drawing.StringAlignment.Center;
+            var widths = new int[caps.Count];
+            var total = 0;
+            using (var probe = new Drawing.Bitmap(1, 1))
+            using (var probeGraphics = Drawing.Graphics.FromImage(probe)) {
+                for (int i=0;i<caps.Count;i++) {
+                    float textWidth = probeGraphics.MeasureString(caps[i].Name, font, Drawing.PointF.Empty, format).Width;
+                    widths[i] = Math.Max(minW, (int)Math.Ceiling(textWidth) + padX*2);
+                    total += widths[i];
+                    if (i>0) total += gap;
+                }
+            }
+            width = total + margin*2 + 4;          // 多留 4px：歪角会往外溢一点
+            height = capH + margin*2 + shadowDy;
+            using (var bmp = new Drawing.Bitmap(width, height, DrawingImaging.PixelFormat.Format32bppArgb)) {
+                using (var g = Drawing.Graphics.FromImage(bmp)) {
+                    g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = DrawingText.TextRenderingHint.AntiAlias;
+                    using (var edgePen = new Drawing.Pen(EDGE, Math.Max(1f, capH * 0.035f)))
+                    {
+                        edgePen.LineJoin = Drawing2D.LineJoin.Round;
+                        int x = margin;
+                        for (int i=0;i<caps.Count;i++) {
+                            float cx = x + widths[i]/2f;
+                            float cy = margin + capH/2f;
+                            float deg = (i % 2) == 1 ? TILT*0.93f : -TILT;
+                            float lx = -widths[i]/2f, ly = -capH/2f;
+                            var state = g.Save();
+                            g.TranslateTransform(cx, cy);
+                            g.RotateTransform(deg);
+                            // 影子：外圈淡一层、本体深一层，没有真模糊，靠两圈叠出柔和边。
+                            using (var soft = new Drawing.SolidBrush(Drawing.Color.FromArgb(22, SHADOW)))
+                            using (var path = TapePath(lx-2f, ly-2f+shadowDy, widths[i]+4f, capH+4f, notch, inset)) g.FillPath(soft, path);
+                            using (var solid = new Drawing.SolidBrush(SHADOW))
+                            using (var path = TapePath(lx, ly+shadowDy, widths[i], capH, notch, inset)) g.FillPath(solid, path);
+                            using (var tape = new Drawing.SolidBrush(caps[i].Mod ? TAPE_MOD : TAPE))
+                            using (var path = TapePath(lx, ly, widths[i], capH, notch, inset)) g.FillPath(tape, path);
+                            // 边缘：奶油底上胶带和背景差不多亮，靠这一圈把它勾出来。
+                            using (var path = TapePath(lx, ly, widths[i], capH, notch, inset)) g.DrawPath(edgePen, path);
+                            using (var ink = new Drawing.SolidBrush(INK))
+                                g.DrawString(caps[i].Name, font, ink, new Drawing.RectangleF(lx, ly, widths[i], capH), format);
+                            g.Restore(state);
+                            x += widths[i] + gap;
+                        }
+                    }
+                }
+                ReadPixels(bmp);
+            }
+        }
+    }
+
+    void ReadPixels(Drawing.Bitmap bmp) {
+        pixels = new byte[width*height*4];
+        var rect = new Drawing.Rectangle(0, 0, width, height);
+        var data = bmp.LockBits(rect, DrawingImaging.ImageLockMode.ReadOnly, DrawingImaging.PixelFormat.Format32bppArgb);
+        try {
+            for (int y=0;y<height;y++) {
+                Marshal.Copy((IntPtr)((long)data.Scan0 + (long)y*data.Stride), pixels, y*width*4, width*4);
+            }
+        } finally { bmp.UnlockBits(data); }
+    }
+
+    // 贴进不透明的录制帧：普通 source-over，越界直接裁。
+    public void BlendInto(byte[] rgba, int fw, int fh, int left, int top, double opacity) {
+        if (pixels==null || opacity<=0) return;
+        if (opacity>1) opacity=1;
+        for (int y=0;y<height;y++) {
+            int dy=top+y;
+            if (dy<0 || dy>=fh) continue;
+            int sourceRow=y*width, targetRow=dy*fw;
+            for (int x=0;x<width;x++) {
+                int dx=left+x;
+                if (dx<0 || dx>=fw) continue;
+                int source=(sourceRow+x)*4, target=(targetRow+dx)*4;
+                double a=pixels[source+3]/255.0*opacity;
+                if (a<=0.002) continue;
+                double inverse=1-a;
+                rgba[target]=(byte)(pixels[source+2]*a+rgba[target]*inverse+0.5);
+                rgba[target+1]=(byte)(pixels[source+1]*a+rgba[target+1]*inverse+0.5);
+                rgba[target+2]=(byte)(pixels[source]*a+rgba[target+2]*inverse+0.5);
+                rgba[target+3]=255;
+            }
+        }
+    }
+
+    // 贴进屏幕预览层（透明累积、BGRA，与 LayerPixel 同一套口径）。
+    public void BlendLayer(byte[] buf, int fw, int fh, int left, int top, double opacity) {
+        if (pixels==null || opacity<=0) return;
+        if (opacity>1) opacity=1;
+        for (int y=0;y<height;y++) {
+            int dy=top+y;
+            if (dy<0 || dy>=fh) continue;
+            int sourceRow=y*width, targetRow=dy*fw;
+            for (int x=0;x<width;x++) {
+                int dx=left+x;
+                if (dx<0 || dx>=fw) continue;
+                int source=(sourceRow+x)*4, target=(targetRow+dx)*4;
+                double a=pixels[source+3]/255.0*opacity;
+                if (a<=0.002) continue;
+                double inverse=1-a;
+                buf[target]=(byte)(pixels[source+2]*a+buf[target]*inverse);
+                buf[target+1]=(byte)(pixels[source+1]*a+buf[target+1]*inverse);
+                buf[target+2]=(byte)(pixels[source]*a+buf[target+2]*inverse);
+                buf[target+3]=(byte)(255.0*a+buf[target+3]*inverse);
+            }
+        }
+    }
+}
+
+// 自绘指针：这台机器上让 WGC 自己捕获指针，屏幕上会同时出现硬件光标和合成光标两层
+// （合成那层还会慢半拍、随形状变），录到的帧里也带着它。所以录制改成「采集不含指针 +
+// 每帧按 GetCursorInfo 的实时位置与形状自己画一个」：屏幕只剩系统那一个，GIF 里仍有鼠标。
+// 只用 GDI 读光标位图与热点，不 hook、不注入输入、不改系统指针设置。
+class CursorPainter {
+    const int CURSOR_SHOWING = 1;
+    const int DIB_RGB_COLORS = 0;
+    const int BI_RGB = 0;
+    const int DI_NORMAL = 3;
+    const int MAX_CURSOR_EDGE = 256;
+    const int VK_LBUTTON = 0x01;
+    const int VK_RBUTTON = 0x02;
+    const int VK_MBUTTON = 0x04;
+    // 激光笔式的光带，参数对齐 Excalidraw / Snow Shot 那套：半径 2 左右、寿命 500ms、末端四次方收尖。
+    const double TRAIL_LIFE_MS = 560;
+    const double TRAIL_TAPER_PX = 120;     // 末端多远内收成尖（四次方，前半段几乎不减）
+    const double TRAIL_RADIUS = 2.2;
+    const int TRAIL_SUBDIVIDE = 6;
+    // 采样时先做一道 streamline 低通（0.25 = 新位置占 75%），把手的抖和拐角先抹一道。
+    const double TRAIL_STREAMLINE = 0.25;
+    // 按下脉冲：520ms 内从指针位置爆开一圈小粒子（左青绿、右橙、中键米白）。
+    const double PULSE_LIFE_MS = 620;
+    const int PARTICLE_COUNT = 10;
+    const double PARTICLE_SPREAD = 44;
+    // 滚轮箭头：跟光带同一支青绿、圆头。存在感靠四样：尺寸比光带粗一档并先大 35% 再 130ms 弹回、
+    // 沿滚动方向冲出去 12px、青绿外面压一圈深墨绿边（浅底看深边、深底看青绿）、
+    // 只要还在接着滚就一直满亮（合并窗口 400ms）。指针右上方 15/-17 是给它腾的位置。
+    // 参数与 renderer/cursor-effects.mjs 对齐。
+    const double ARROW_LIFE_MS = 620;
+    const double ARROW_MERGE_MS = 400;
+    const double ARROW_DX = 15;
+    const double ARROW_DY = -17;
+    const double ARROW_LINE = 3.2;
+    // V 形的张角：两翼水平展开的倍数（相对臂长）。1.20 约 85°，接近直角翼。
+    const double ARROW_WING = 1.20;
+    const double ARROW_POP = 12;
+    const double ARROW_POP_MS = 140;
+    const double ARROW_SNAP_MS = 200;
+    const double ARROW_SNAP = 0.42;
+    const double ARROW_BEAT_MS = 200;
+    const double WHEEL_DELTA = 120;
+    // 按键标签：按住期间一直亮，松手后 600ms 淡出；位置钉在按下那一拍的指针处（不跟着手跑）。
+    const double KEY_HOLD_MS = 600;
+    const double KEY_FADE_MS = 220;
+    const int KEY_DX = 18, KEY_DY = 20;
+    static readonly Stopwatch Clock = Stopwatch.StartNew();
+    struct Sample { public double X, Y, T; }
+    struct Pulse { public double X, Y, T; public int Kind; public int Seed; }
+    // Axis 0=纵向 1=横向；Dir 正=向上/向右。Steps 是滚了几格（合并同方向的连续滚动）。
+    // T 跟着每次滚动往后走（所以一直在滚就一直亮），Born 固定在第一次出现那一刻（只管尺寸回弹与张开）。
+    class Arrow { public double X, Y, T, Born; public int Axis; public int Dir; public int Steps; }
+
+    [StructLayout(LayoutKind.Sequential)] struct CursorInfo { public int Size; public int Flags; public IntPtr Handle; public Point Position; }
+    [StructLayout(LayoutKind.Sequential)] struct IconInfo { public int IsIcon; public int HotspotX; public int HotspotY; public IntPtr Mask; public IntPtr Color; }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapHeader {
+        public int Size, Width, Height; public short Planes, BitCount;
+        public int Compression, SizeImage, XPelsPerMeter, YPelsPerMeter, ClrUsed, ClrImportant;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapInfo { public BitmapHeader Header; public int Colors; }
+
+    [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr flickerFree, int flags);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr source);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr handle);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr handle);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+
+    IntPtr dc, dib, previous, bits;
+    IntPtr loaded;
+    byte[] scratch;         // 读回 DIB 的整幅缓存
+    byte[] pixels;          // 光标实际画到的包围盒，BGRA
+    int width, height, hotspotX, hotspotY;
+    bool visible;
+    Point position;
+    readonly List<Sample> trail = new List<Sample>();
+    readonly List<Pulse> pulses = new List<Pulse>();
+    readonly List<Arrow> arrows = new List<Arrow>();
+    long wheelBaseV, wheelBaseH;        // 上一帧读到的滚轮累计值；两次之差就是这段滚了多少
+    bool wheelPrimed;
+    bool leftDown, rightDown, middleDown;
+    double lastTrackMs, lastSampleMs;
+    bool animating;
+    // 按键标签：text 空 = 不显示；keyUntil 到点后 KEY_FADE_MS 内淡出。
+    string keyText = "";       // 空串表示当前没有标签（只当开关用，内容在 keyLabel 里）
+    double keyX, keyY, keyUntil;
+    long keySeq = -1;
+    readonly KeyLabel keyLabel = new KeyLabel();
+    OverlayWindow overlay;
+    byte[] coverage;                       // 一笔画在这一帧的覆盖度（取最大值，不叠深）
+    readonly List<int> touched = new List<int>();
+
+    // 轨迹或脉冲还没满寿：主循环据此继续补帧，否则桌面静止时动画会卡在最后一帧。
+    public bool Animating { get { return animating; } }
+
+    public CursorPainter() {
+        position=new Point();
+        // 滚轮钩子随录制启用；挂不上只是少一个效果，不影响位置与点击。
+        WheelFeed.Start();
+        // 键盘钩子同理：挂不上就只是没有按键标签。
+        KeyFeed.Start();
+        dc=CreateCompatibleDC(IntPtr.Zero);
+        if (dc==IntPtr.Zero) return;
+        var info=new BitmapInfo { Header=new BitmapHeader {
+            Size=Marshal.SizeOf(typeof(BitmapHeader)), Width=MAX_CURSOR_EDGE, Height=-MAX_CURSOR_EDGE,
+            Planes=1, BitCount=32, Compression=BI_RGB } };
+        dib=CreateDIBSection(dc,ref info,DIB_RGB_COLORS,out bits,IntPtr.Zero,0);
+        if (dib==IntPtr.Zero) { bits=IntPtr.Zero; return; }
+        previous=SelectObject(dc,dib);
+    }
+
+    // 读一次当前指针状态；返回 true 表示画面得重画（位置、形状、可见性、轨迹或脉冲变化）。
+    public bool Track() {
+        if (dc==IntPtr.Zero) { visible=false; return false; }
+        var info=new CursorInfo { Size=Marshal.SizeOf(typeof(CursorInfo)) };
+        if (!GetCursorInfo(ref info)) { visible=false; return false; }
+        double now=Clock.Elapsed.TotalMilliseconds;
+        lastTrackMs=now;
+        bool showing=info.Handle!=IntPtr.Zero && (info.Flags & CURSOR_SHOWING)!=0;
+        bool changed=showing!=visible || info.Position.X!=position.X || info.Position.Y!=position.Y;
+        visible=showing;
+        position=info.Position;
+        if (showing) {
+            if (info.Handle!=loaded) {
+                loaded=info.Handle;
+                Load(info.Handle);
+                // 这一次没读出位图（例如光标正好在切形状）：不缓存句柄，下一帧再试。
+                if (pixels==null) loaded=IntPtr.Zero;
+                changed=true;
+            }
+            // 采样：位置真的变了才记点，静止时不产生新样本（否则尾巴会原地堆成团）。
+            bool first=trail.Count==0;
+            Sample last=first ? new Sample() : trail[trail.Count-1];
+            double dx=info.Position.X-last.X, dy=info.Position.Y-last.Y;
+            if (first || dx*dx+dy*dy>=1.2 || now-lastSampleMs>=45) {
+                // 新点往旧点靠一点再入列：急拐弯不会被原样记成硬角。
+                double sx=first ? info.Position.X : last.X+(info.Position.X-last.X)*(1-TRAIL_STREAMLINE);
+                double sy=first ? info.Position.Y : last.Y+(info.Position.Y-last.Y)*(1-TRAIL_STREAMLINE);
+                trail.Add(new Sample { X=sx, Y=sy, T=now });
+                lastSampleMs=now;
+                changed=true;
+            }
+        }
+        // 按下沿：每帧读一次三个键的状态，只认 0→按下 那一拍；不落日志、不看内容。
+        if (TrackButton(VK_LBUTTON,ref leftDown,0,now)) changed=true;
+        if (TrackButton(VK_RBUTTON,ref rightDown,1,now)) changed=true;
+        if (TrackButton(VK_MBUTTON,ref middleDown,2,now)) changed=true;
+        // 滚轮：钩子给的是单调累计值，两次读之差就是这段滚了多少（一格 120）。
+        long wheelV=WheelFeed.Vertical, wheelH=WheelFeed.Horizontal;
+        if (!wheelPrimed) { wheelBaseV=wheelV; wheelBaseH=wheelH; wheelPrimed=true; }
+        else {
+            long deltaV=wheelV-wheelBaseV, deltaH=wheelH-wheelBaseH;
+            wheelBaseV=wheelV; wheelBaseH=wheelH;
+            if (deltaV!=0) {  AddArrow(0,deltaV>0?1:-1,deltaV,now); changed=true; }
+            if (deltaH!=0) { AddArrow(1,deltaH>0?1:-1,deltaH,now); changed=true; }
+        }
+        // 按键：序号变了才算换了一组键，换组时把标签挪到当前指针处。
+        long keySerial;
+        string heldKeys=KeyFeed.Snapshot(out keySerial);
+        if (keySerial!=keySeq) {
+            keySeq=keySerial;
+            var caps=KeyText.Caps(heldKeys);
+            if (caps.Count!=0) {
+                keyText="on";
+                keyX=position.X;
+                keyY=position.Y;
+                keyLabel.Set(caps);
+            }
+            changed=true;
+        }
+        if (keyText.Length!=0) {
+            // 还按着就一直续命；松手后靠 keyUntil 到点。
+            if (heldKeys!="-") keyUntil=now+KEY_HOLD_MS;
+            if (now>keyUntil+KEY_FADE_MS) { keyText=""; keyLabel.Clear(); }
+            changed=true;      // 淡出那段也得一帧帧出，否则会卡在半透明
+        }
+        // 过期清理：最后一批点/脉冲消失那一拍也要报变化，好发一帧干净的收尾。
+        int keep=0;
+        for (int i=0;i<trail.Count;i++) if (now-trail[i].T<=TRAIL_LIFE_MS) { trail[keep++]=trail[i]; }
+        if (keep!=trail.Count) { trail.RemoveRange(keep,trail.Count-keep); changed=true; }
+        keep=0;
+        for (int i=0;i<pulses.Count;i++) if (now-pulses[i].T<=PULSE_LIFE_MS) { pulses[keep++]=pulses[i]; }
+        if (keep!=pulses.Count) { pulses.RemoveRange(keep,pulses.Count-keep); changed=true; }
+        keep=0;
+        for (int i=0;i<arrows.Count;i++) if (now-arrows[i].T<=ARROW_LIFE_MS) { arrows[keep++]=arrows[i]; }
+        if (keep!=arrows.Count) { arrows.RemoveRange(keep,arrows.Count-keep); changed=true; }
+        animating=trail.Count>0 || pulses.Count>0 || arrows.Count>0 || keyText.Length!=0;
+        return changed;
+    }
+
+    // 一次滚动量进来：同方向、接得紧（280ms 内）就并成一支，不刷一排箭头。
+    void AddArrow(int axis, int dir, long delta, double now) {
+        int steps=(int)Math.Max(1,Math.Min(6,Math.Abs(delta)/WHEEL_DELTA));
+        if (arrows.Count>0) {
+            Arrow tail=arrows[arrows.Count-1];
+            if (tail.Axis==axis && tail.Dir==dir && now-tail.T<ARROW_MERGE_MS) {
+                tail.Steps=Math.Min(6,tail.Steps+steps);
+                tail.T=now;
+                return;
+            }
+        }
+        arrows.Add(new Arrow { X=position.X, Y=position.Y, T=now, Born=now, Axis=axis, Dir=dir, Steps=steps });
+    }
+
+    bool TrackButton(int key, ref bool down, int kind, double now) {
+        bool pressed=(GetAsyncKeyState(key) & 0x8000)!=0;
+        if (!pressed) { down=false; return false; }
+        if (down) return false;
+        down=true;
+        pulses.Add(new Pulse { X=position.X, Y=position.Y, T=now, Kind=kind,
+            Seed=(int)((position.X*73856093) ^ (position.Y*19349663) ^ (long)now) });
+        return true;
+    }
+
+    // 固定种子的伪随机：同一个脉冲每帧算出同一批粒子，不会逐帧跳。
+    static double Rand(int seed, int index) {
+        uint h=(uint)(seed*374761393)+(uint)(index*668265263);
+        h=(h ^ (h >> 13))*1274126177u;
+        h ^= h >> 16;
+        return (h & 0xFFFF)/65535.0;
+    }
+
+    // 把叠加层（光带 → 按下脉冲 → 头光 → 指针 → 按键标签）合成进一帧 RGBA，越界部分直接裁掉。
+    public void Compose(byte[] rgba, int frameWidth, int frameHeight, int originX, int originY) {
+        if (rgba==null) return;
+        double now=lastTrackMs;
+        DrawArrows(rgba,frameWidth,frameHeight,originX,originY,now);
+        DrawTrail(rgba,frameWidth,frameHeight,originX,originY,now);
+        DrawPulses(rgba,frameWidth,frameHeight,originX,originY,now);
+        if (visible && pixels!=null) {
+            DrawGlow(rgba,frameWidth,frameHeight,position.X-originX,position.Y-originY);
+            DrawCursor(rgba,frameWidth,frameHeight,originX,originY);
+        }
+        // 标签在最上层：指针不可见（比如手移出选区）时也照样看得见刚按了什么。
+        DrawKeyLabel(rgba,frameWidth,frameHeight,originX,originY,now);
+    }
+
+    // 标签该落在哪：先试右下，放不下就翻到左侧/上方，总在画布里面。
+    bool TryLabelBox(int fw, int fh, int ox, int oy, double now, out int left, out int top, out double fade) {
+        left=0; top=0; fade=0;
+        // 录制面积变了就按新短边重算胶带尺寸（换选区/换窗口时）。
+        keyLabel.UseFrame(fw, fh);
+        if (!keyLabel.HasText) return false;
+        double life=now-keyUntil;
+        if (life>KEY_FADE_MS) return false;
+        fade=life<=0 ? 1 : 1-life/KEY_FADE_MS;
+        int originLeft=(int)Math.Round(keyX-ox), originTop=(int)Math.Round(keyY-oy);
+        // 位图四周有投影余地，定位时减回去，胶带本体才是从右下 18/20 开始。
+        int margin=keyLabel.Margin;
+        int offX=(int)Math.Round(keyLabel.CapHeight*0.6), offY=(int)Math.Round(keyLabel.CapHeight*0.66);   // 与 renderer 的 0.6/0.66 倍对齐
+        left=originLeft+offX-margin;
+        top=originTop+offY-margin;
+        if (left+keyLabel.Width>fw-4) left=originLeft-offX-keyLabel.Width+margin;
+        if (top+keyLabel.Height>fh-4) top=originTop-offY-keyLabel.Height+margin;
+        // 指针贴着画面边时翻一次也未必放得下，最后再夹回画面里，不然直接跑出帧外看不见。
+        if (left<4) left=4;
+        if (top<4) top=4;
+        if (left+keyLabel.Width>fw-4) left=Math.Max(4, fw-4-keyLabel.Width);
+        if (top+keyLabel.Height>fh-4) top=Math.Max(4, fh-4-keyLabel.Height);
+        return true;
+    }
+
+    void DrawKeyLabel(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
+        int left, top; double fade;
+        if (!TryLabelBox(fw,fh,ox,oy,now,out left,out top,out fade)) return;
+        keyLabel.BlendInto(rgba,fw,fh,left,top,fade);
+    }
+
+    void DrawKeyLabelLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {
+        int left, top; double fade;
+        if (!TryLabelBox(fw,fh,ox,oy,now,out left,out top,out fade)) return;
+        keyLabel.BlendLayer(buf,fw,fh,left,top,fade);
+    }
+
+    // 指针本体：以热点对齐，越界部分直接裁掉。
+    void DrawCursor(byte[] rgba, int frameWidth, int frameHeight, int originX, int originY) {
+        int left=position.X-hotspotX-originX, top=position.Y-hotspotY-originY;
+        if (left>=frameWidth || top>=frameHeight || left+width<=0 || top+height<=0) return;
+        for (int y=0;y<height;y++) {
+            int dy=top+y;
+            if (dy<0 || dy>=frameHeight) continue;
+            int sourceRow=y*width, targetRow=dy*frameWidth;
+            for (int x=0;x<width;x++) {
+                int dx=left+x;
+                if (dx<0 || dx>=frameWidth) continue;
+                int source=(sourceRow+x)*4, target=(targetRow+dx)*4;
+                int alpha=pixels[source+3];
+                if (alpha==0) continue;
+                if (alpha==255) {
+                    rgba[target]=pixels[source+2]; rgba[target+1]=pixels[source+1]; rgba[target+2]=pixels[source];
+                } else {
+                    int inverse=255-alpha;
+                    rgba[target]=(byte)((pixels[source+2]*alpha+rgba[target]*inverse+127)/255);
+                    rgba[target+1]=(byte)((pixels[source+1]*alpha+rgba[target+1]*inverse+127)/255);
+                    rgba[target+2]=(byte)((pixels[source]*alpha+rgba[target+2]*inverse+127)/255);
+                }
+                rgba[target+3]=255;
+            }
+        }
+    }
+
+    // 箭头几何：V 形的中心、方向、臂长与淡出系数。GIF 帧与屏幕预览共用这一份，形状不会两样。
+    // 臂长与方向位移都按 Born 算（只管出现那一下）；淡出按 T 算（还在接着滚就一直满亮）。
+    static bool ArrowGeometry(Arrow a, int ox, int oy, double now,
+            out double cx, out double cy, out double ux, out double uy, out double arm, out double fade) {
+        cx=0; cy=0; ux=0; uy=0; arm=0; fade=0;
+        double age=(now-a.T)/ARROW_LIFE_MS;
+        if (age<0 || age>=1) return false;
+        fade=age < 0.55 ? 1 : Math.Pow(1-(age-0.55)/0.45,1.8);
+        double born=now-a.Born;
+        double grown=Math.Min(1.0,born/110);
+        double snap=Math.Max(0.0,1-born/ARROW_SNAP_MS);
+        arm=(7.2+Math.Min(a.Steps,4)*1.1)*(0.8+0.2*grown)*(1+ARROW_SNAP*snap*snap);
+        double pop=1-Math.Pow(1-Math.Min(1.0,born/ARROW_POP_MS),3);
+        double drift=ARROW_POP*pop*a.Dir;
+        cx=a.X-ox+ARROW_DX+(a.Axis==1?drift:0);
+        cy=a.Y-oy+ARROW_DY-(a.Axis==0?drift:0);
+        if (a.Axis==0) uy=(a.Dir>0 ? -1 : 1); else ux=(a.Dir>0 ? 1 : -1);
+        return true;
+    }
+
+    // 闪烁：200ms 一个周期，亮 100ms 暗 100ms。GIF 是 10FPS，帧间隔 100ms
+    // 正好半个周期，录出来就是稳定的“隔帧亮一次”。
+    static double Beat(Arrow a, double now) {
+        double value=Math.Sin((now-a.Born)/ARROW_BEAT_MS*Math.PI*2);
+        return value<0 ? 0 : value;
+    }
+
+    // 给中心、方向、臂长，算出 V 形三个点。
+    static void Chevron(double cx, double cy, double ux, double uy, double arm,
+            out double tipX, out double tipY, out double w1x, out double w1y, out double w2x, out double w2y) {
+        double px=-uy, py=ux;
+        tipX=cx+ux*arm; tipY=cy+uy*arm;
+        double baseX=cx-ux*arm*0.30, baseY=cy-uy*arm*0.30;
+        w1x=baseX+px*arm*ARROW_WING; w1y=baseY+py*arm*ARROW_WING;
+        w2x=baseX-px*arm*ARROW_WING; w2y=baseY-py*arm*ARROW_WING;
+    }
+
+    // 滚轮箭头：从后往前依次拖影、外光、深墨绿描边、青绿主线。
+    // 抓眼的是尺寸回弹与沿方向的位移；描边是为了浅色底上也能把轮廓拉开。
+    void DrawArrows(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
+        if (arrows.Count==0) return;
+        int size=fw*fh;
+        if (coverage==null || coverage.Length!=size) coverage=new byte[size];
+        for (int i=0;i<arrows.Count;i++) {
+            double cx, cy, ux, uy, arm, fade;
+            if (!ArrowGeometry(arrows[i],ox,oy,now,out cx,out cy,out ux,out uy,out arm,out fade)) continue;
+            double beat=Beat(arrows[i],now);
+            arm*=(1+0.08*beat);
+            int mr=(int)Math.Round(95+119*beat), mg=(int)Math.Round(174+81*beat), mb=(int)Math.Round(134+100*beat);
+            double tipX, tipY, w1x, w1y, w2x, w2y;
+            // 拖影：落后一截、小一号、淡，滚得快时像被拉出一道残影。
+            Chevron(cx-ux*arm*0.85,cy-uy*arm*0.85,ux,uy,arm*0.60,out tipX,out tipY,out w1x,out w1y,out w2x,out w2y);
+            double ghost=ARROW_LINE*0.35;
+            PlotCapsule(fw,fh,tipX,tipY,w1x,w1y,ghost,ghost);
+            PlotCapsule(fw,fh,tipX,tipY,w2x,w2y,ghost,ghost);
+            FlushCoverage(rgba,fw,95,174,134,0.26*fade);
+            // 外光：闪的时候跟着涨一圈
+            Chevron(cx,cy,ux,uy,arm,out tipX,out tipY,out w1x,out w1y,out w2x,out w2y);
+            double wide=ARROW_LINE*0.5+1.6+3.5*beat*0.5, thin=ARROW_LINE*0.5, edge=ARROW_LINE*0.5+1.1;
+            PlotCapsule(fw,fh,tipX,tipY,w1x,w1y,wide,wide);
+            PlotCapsule(fw,fh,tipX,tipY,w2x,w2y,wide,wide);
+            FlushCoverage(rgba,fw,95,174,134,(0.22+0.34*beat)*fade);
+            // 深墨绿描边
+            PlotCapsule(fw,fh,tipX,tipY,w1x,w1y,edge,edge);
+            PlotCapsule(fw,fh,tipX,tipY,w2x,w2y,edge,edge);
+            FlushCoverage(rgba,fw,12,74,58,0.46*fade);
+            // 主线：颜色跟着闪
+            PlotCapsule(fw,fh,tipX,tipY,w1x,w1y,thin,thin);
+            PlotCapsule(fw,fh,tipX,tipY,w2x,w2y,thin,thin);
+            FlushCoverage(rgba,fw,mr,mg,mb,0.96*fade);
+        }
+    }
+
+    void DrawArrowsLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {
+        for (int i=0;i<arrows.Count;i++) {
+            double cx, cy, ux, uy, arm, fade;
+            if (!ArrowGeometry(arrows[i],ox,oy,now,out cx,out cy,out ux,out uy,out arm,out fade)) continue;
+            double beat=Beat(arrows[i],now);
+            arm*=(1+0.08*beat);
+            int mr=(int)Math.Round(95+119*beat), mg=(int)Math.Round(174+81*beat), mb=(int)Math.Round(134+100*beat);
+            double tipX, tipY, w1x, w1y, w2x, w2y;
+            Chevron(cx-ux*arm*0.85,cy-uy*arm*0.85,ux,uy,arm*0.60,out tipX,out tipY,out w1x,out w1y,out w2x,out w2y);
+            double ghost=ARROW_LINE*0.35;
+            LayerCapsule(buf,fw,fh,tipX,tipY,w1x,w1y,ghost,ghost,95,174,134,0.26*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w2x,w2y,ghost,ghost,95,174,134,0.26*fade);
+            Chevron(cx,cy,ux,uy,arm,out tipX,out tipY,out w1x,out w1y,out w2x,out w2y);
+            double wide=ARROW_LINE*0.5+1.6+3.5*beat*0.5, thin=ARROW_LINE*0.5, edge=ARROW_LINE*0.5+1.1;
+            LayerCapsule(buf,fw,fh,tipX,tipY,w1x,w1y,wide,wide,95,174,134,(0.22+0.34*beat)*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w2x,w2y,wide,wide,95,174,134,(0.22+0.34*beat)*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w1x,w1y,edge,edge,12,74,58,0.46*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w2x,w2y,edge,edge,12,74,58,0.46*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w1x,w1y,thin,thin,mr,mg,mb,0.96*fade);
+            LayerCapsule(buf,fw,fh,tipX,tipY,w2x,w2y,thin,thin,mr,mg,mb,0.96*fade);
+        }
+    }
+
+    // 光带：中心线用中点二次贝塞尔细分；覆盖度取最大值（一笔自叠不发黑），末端四次方收尖。
+    void DrawTrail(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
+        int count=trail.Count;
+        if (count<2) return;
+        int size=fw*fh;
+        if (coverage==null || coverage.Length!=size) coverage=new byte[size];
+        var cum=new double[count];
+        for (int i=1;i<count;i++) {
+            double dx=trail[i].X-trail[i-1].X, dy=trail[i].Y-trail[i-1].Y;
+            cum[i]=cum[i-1]+Math.Sqrt(dx*dx+dy*dy);
+        }
+        double total=cum[count-1];
+        if (total<0.5) return;
+        double startX=trail[0].X, startY=trail[0].Y;
+        for (int i=0;i<count-1;i++) {
+            double controlX=trail[i].X, controlY=trail[i].Y;
+            double endX=(trail[i].X+trail[i+1].X)*0.5, endY=(trail[i].Y+trail[i+1].Y)*0.5;
+            for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
+                double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
+                double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
+                double age0=now-SampleTime(i+t0,count), age1=now-SampleTime(i+t1,count);
+                double r0=TRAIL_RADIUS*TrailWidth(total-c0,age0), r1=TRAIL_RADIUS*TrailWidth(total-c1,age1);
+                if (r0<=0.05 && r1<=0.05) continue;
+                double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
+                double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
+                PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
+            }
+            startX=endX; startY=endY;
+        }
+        FlushCoverage(rgba,fw,95,174,134,0.95);
+    }
+
+    // 宽度系数：时间衰减与「离末端多远」（四次方）取小，前半段几乎不变粗，末尾快速收尖。
+    static double TrailWidth(double tailDistance, double ageMs) {
+        double k=ageMs/TRAIL_LIFE_MS;
+        if (k<0) k=0;
+        double timeWidth=k>=1 ? 0 : 1-k*k;
+        double length=Math.Min(1.0,tailDistance/TRAIL_TAPER_PX);
+        double lengthWidth=1-Math.Pow(1-length,4);
+        double w=Math.Min(timeWidth,lengthWidth);
+        return w<0 ? 0 : (w>1 ? 1 : w);
+    }
+
+    // 写覆盖度：内圈实心、外沿 1 像素线性抗锯齿，半径很小时整体变淡（细线不发虚）。
+    void PlotCapsule(int fw, int fh, double x0, double y0, double x1, double y1, double r0, double r1) {
+        double rmax=Math.Max(r0,r1);
+        if (rmax<=0) return;
+        int minX=(int)Math.Floor(Math.Min(x0,x1)-rmax-0.5), maxX=(int)Math.Ceiling(Math.Max(x0,x1)+rmax+0.5);
+        int minY=(int)Math.Floor(Math.Min(y0,y1)-rmax-0.5), maxY=(int)Math.Ceiling(Math.Max(y0,y1)+rmax+0.5);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        double dx=x1-x0, dy=y1-y0, lenSq=dx*dx+dy*dy;
+        for (int y=minY;y<=maxY;y++) {
+            double py=y+0.5;
+            for (int x=minX;x<=maxX;x++) {
+                double px=x+0.5, t=1;
+                if (lenSq>0.000001) {
+                    t=((px-x0)*dx+(py-y0)*dy)/lenSq;
+                    if (t<0) t=0; else if (t>1) t=1;
+                }
+                double radius=r0+(r1-r0)*t;
+                double ex=px-(x0+dx*t), ey=py-(y0+dy*t);
+                double distSq=ex*ex+ey*ey;
+                double outer=radius+0.5;
+                if (distSq>=outer*outer) continue;
+                double cover;
+                if (radius>=0.5 && distSq<=(radius-0.5)*(radius-0.5)) cover=1.0;
+                else cover=Math.Min(1.0, radius+0.5-Math.Sqrt(distSq))*Math.Min(1.0, radius*2);
+                int value=(int)(cover*255+0.5);
+                if (value<=0) continue;
+                int index=y*fw+x;
+                if (value>coverage[index]) {
+                    if (coverage[index]==0) touched.Add(index);
+                    coverage[index]=(byte)value;
+                }
+            }
+        }
+    }
+
+    void FlushCoverage(byte[] rgba, int fw, int cr, int cg, int cb, double opacity) {
+        for (int n=0;n<touched.Count;n++) {
+            int index=touched[n];
+            double a=coverage[index]/255.0*opacity;
+            coverage[index]=0;
+            if (a<=0) continue;
+            int i=index*4;
+            double inv=1-a;
+            rgba[i]=(byte)(cr*a+rgba[i]*inv);
+            rgba[i+1]=(byte)(cg*a+rgba[i+1]*inv);
+            rgba[i+2]=(byte)(cb*a+rgba[i+2]*inv);
+            rgba[i+3]=255;
+        }
+        touched.Clear();
+    }
+
+    void FlushCoverageLayer(byte[] buf, int fw, int cr, int cg, int cb, double opacity) {
+        for (int n=0;n<touched.Count;n++) {
+            int index=touched[n];
+            double a=coverage[index]/255.0*opacity;
+            coverage[index]=0;
+            if (a<=0) continue;
+            LayerPixel(buf,fw,index%fw,index/fw,cr,cg,cb,a);
+        }
+        touched.Clear();
+    }
+
+    static void PulseColours(int kind, out int cr, out int cg, out int cb, out int lr, out int lg, out int lb) {
+        if (kind==1) { cr=212; cg=118; cb=44; lr=246; lg=176; lb=112; return; }
+        if (kind==2) { cr=232; cg=228; cb=216; lr=255; lg=255; lb=250; return; }
+        cr=24; cg=140; cb=132; lr=108; lg=202; lb=184;
+    }
+
+    // 按下：很淡的一圈冲击波 + 一小团化开 + 几颗带短尾的小粒子。宁可少、小、淡，别做成一堆亮点。
+    void DrawPulses(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
+        for (int i=0;i<pulses.Count;i++) {
+            Pulse p=pulses[i];
+            double age=(now-p.T)/PULSE_LIFE_MS;
+            if (age<0) age=0;
+            if (age>=1) continue;
+            int cr, cg, cb, lr, lg, lb;
+            PulseColours(p.Kind,out cr,out cg,out cb,out lr,out lg,out lb);
+            double cx=p.X-ox, cy=p.Y-oy;
+            double ease=1-Math.Pow(1-age,4);
+            double bloom=age/0.35;
+            // 每次点击的起爆团也不一样：大小、浓淡都抽一次。
+            double bloomRadius=4.0+Rand(p.Seed,800)*4.5;
+            double bloomAlpha=0.26+Rand(p.Seed,801)*0.14;
+            if (bloom<1) DrawDisc(rgba,fw,fh,cx,cy,bloomRadius+bloom*8,cr,cg,cb,(1-bloom)*bloomAlpha);
+            double fade=Math.Pow(1-age,1.1);
+            // 颗数、角度、飞多远、多大，每次点击都重新抽。
+            int count=8+(int)(Rand(p.Seed,900)*7);
+            for (int k=0;k<count;k++) {
+                double angle=2*Math.PI*k/count+(Rand(p.Seed,k)-0.5)*0.9;
+                double reach=PARTICLE_SPREAD*(0.32+Rand(p.Seed,k+64)*1.0);
+                double dist=reach*ease;
+                double cos=Math.Cos(angle), sin=Math.Sin(angle);
+                double rr=(1.8+Rand(p.Seed,k+128)*1.6)*(1-age*0.6);
+                double alpha=fade*0.95;
+                bool light=Rand(p.Seed,k+192)>0.5;
+                int pr=light?lr:cr, pg=light?lg:cg, pb=light?lb:cb;
+                for (int t=1;t<=2;t++) {
+                    double back=dist-t*4.0;
+                    if (back<0) break;
+                    DrawDisc(rgba,fw,fh,cx+cos*back,cy+sin*back,rr*(1-t*0.26),pr,pg,pb,alpha*(1-t*0.4));
+                }
+                DrawDisc(rgba,fw,fh,cx+cos*dist,cy+sin*dist,rr,pr,pg,pb,alpha);
+            }
+        }
+    }
+
+    void DrawDisc(byte[] rgba, int fw, int fh, double cx, double cy, double radius, int cr, int cg, int cb, double opacity) {
+        if (opacity<=0 || radius<=0) return;
+        int minX=(int)Math.Floor(cx-radius-1), maxX=(int)Math.Ceiling(cx+radius+1);
+        int minY=(int)Math.Floor(cy-radius-1), maxY=(int)Math.Ceiling(cy+radius+1);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        for (int y=minY;y<=maxY;y++) {
+            double dy=y+0.5-cy;
+            for (int x=minX;x<=maxX;x++) {
+                double dx=x+0.5-cx;
+                double cover=radius-Math.Sqrt(dx*dx+dy*dy);
+                if (cover<=-1) continue;
+                Blend(rgba,fw,x,y,cr,cg,cb,(cover>=0?1:cover+1)*opacity);
+            }
+        }
+    }
+
+    // 很淡的一圈冲击波：只当托底，让烟花的轮廓看得清。
+    void DrawRing(byte[] rgba, int fw, int fh, double cx, double cy, double radius, double thickness, int cr, int cg, int cb, double opacity) {
+        if (opacity<=0 || radius<=0) return;
+        double outer=radius+thickness+1;
+        int minX=(int)Math.Floor(cx-outer), maxX=(int)Math.Ceiling(cx+outer);
+        int minY=(int)Math.Floor(cy-outer), maxY=(int)Math.Ceiling(cy+outer);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        for (int y=minY;y<=maxY;y++) {
+            double dy=y+0.5-cy;
+            for (int x=minX;x<=maxX;x++) {
+                double dx=x+0.5-cx;
+                double band=thickness+0.5-Math.Abs(Math.Sqrt(dx*dx+dy*dy)-radius);
+                if (band<=0) continue;
+                Blend(rgba,fw,x,y,cr,cg,cb,Math.Min(1,band)*opacity);
+            }
+        }
+    }
+    // 头部光：一小团柔光，让指针看着像光源本身。
+    void DrawGlow(byte[] rgba, int fw, int fh, double cx, double cy) {
+        const double radius=14;
+        int minX=(int)Math.Floor(cx-radius), maxX=(int)Math.Ceiling(cx+radius);
+        int minY=(int)Math.Floor(cy-radius), maxY=(int)Math.Ceiling(cy+radius);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        for (int y=minY;y<=maxY;y++) {
+            double dy=y+0.5-cy;
+            for (int x=minX;x<=maxX;x++) {
+                double dx=x+0.5-cx;
+                double dist=Math.Sqrt(dx*dx+dy*dy);
+                if (dist>=radius) continue;
+                double k=1-dist/radius;
+                Blend(rgba,fw,x,y,228,252,238,k*k*0.45);
+            }
+        }
+    }
+
+    void DrawCapsule(byte[] rgba, int fw, int fh, double x0, double y0, double x1, double y1,
+                     double r0, double r1, int cr, int cg, int cb, double opacity) {
+        double rmax=Math.Max(r0,r1);
+        if (rmax<0.15 || opacity<=0) return;
+        int minX=(int)Math.Floor(Math.Min(x0,x1)-rmax-1), maxX=(int)Math.Ceiling(Math.Max(x0,x1)+rmax+1);
+        int minY=(int)Math.Floor(Math.Min(y0,y1)-rmax-1), maxY=(int)Math.Ceiling(Math.Max(y0,y1)+rmax+1);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        double dx=x1-x0, dy=y1-y0, lengthSq=dx*dx+dy*dy;
+        for (int y=minY;y<=maxY;y++) {
+            double py=y+0.5;
+            for (int x=minX;x<=maxX;x++) {
+                double px=x+0.5, t=0;
+                if (lengthSq>0.0001) {
+                    t=((px-x0)*dx+(py-y0)*dy)/lengthSq;
+                    if (t<0) t=0; else if (t>1) t=1;
+                }
+                double ex=px-(x0+dx*t), ey=py-(y0+dy*t);
+                double cover=(r0+(r1-r0)*t)-Math.Sqrt(ex*ex+ey*ey);
+                if (cover<=-1) continue;
+                Blend(rgba,fw,x,y,cr,cg,cb,(cover>=0?1:cover+1)*opacity);
+            }
+        }
+    }
+
+    static void Blend(byte[] rgba, int fw, int x, int y, int r, int g, int b, double a) {
+        if (a<=0) return;
+        if (a>1) a=1;
+        int i=(y*fw+x)*4;
+        double inv=1-a;
+        rgba[i]=(byte)(r*a+rgba[i]*inv);
+        rgba[i+1]=(byte)(g*a+rgba[i+1]*inv);
+        rgba[i+2]=(byte)(b*a+rgba[i+2]*inv);
+    }
+
+    double SampleTime(double index, int count) {
+        if (count<2) return trail[0].T;
+        int i=(int)Math.Floor(index);
+        if (i<0) i=0;
+        if (i>count-1) i=count-1;
+        if (i>=count-1) return trail[count-1].T;
+        return trail[i].T+(trail[i+1].T-trail[i].T)*(index-i);
+    }
+
+    static double Quad(double p0, double p1, double p2, double t) {
+        double u=1-t;
+        return u*u*p0+2*u*t*p1+t*t*p2;
+    }
+
+    static double Decay(double ageMs) {
+        if (ageMs<0) ageMs=0;
+        if (ageMs>=TRAIL_LIFE_MS) return 0;
+        double k=ageMs/TRAIL_LIFE_MS;
+        return 1-k*k;
+    }
+
+    // 只在光标形状变了时重画：DrawIconEx 会带上系统自己的抗锯齿 alpha，
+    // 比直接读 color 位图靠谱（GDI 那条路读出的 alpha 全是 0，边缘会变成硬边）。
+    void Load(IntPtr cursor) {
+        pixels=null; width=height=hotspotX=hotspotY=0;
+        if (bits==IntPtr.Zero) return;
+        // 先拿热点再画：DrawIconEx 之后取 IconInfo，热点会变成 0,0。
+        IconInfo icon;
+        if (!GetIconInfo(cursor,out icon)) return;
+        int hotX, hotY;
+        try {
+            hotX=icon.HotspotX; hotY=icon.HotspotY;
+        } finally {
+            if (icon.Color!=IntPtr.Zero) DeleteObject(icon.Color);
+            if (icon.Mask!=IntPtr.Zero) DeleteObject(icon.Mask);
+        }
+        if (scratch==null) scratch=new byte[MAX_CURSOR_EDGE*MAX_CURSOR_EDGE*4];
+        Array.Clear(scratch,0,scratch.Length);
+        Marshal.Copy(scratch,0,bits,scratch.Length);
+        if (!DrawIconEx(dc,0,0,cursor,0,0,0,IntPtr.Zero,DI_NORMAL)) return;
+        Marshal.Copy(bits,scratch,0,scratch.Length);
+        // 位图本来就小，只保留真正有像素的那一块，混合时不必扫整幅 256×256。
+        int left=MAX_CURSOR_EDGE, top=MAX_CURSOR_EDGE, right=-1, bottom=-1;
+        for (int y=0;y<MAX_CURSOR_EDGE;y++) {
+            int row=(y*MAX_CURSOR_EDGE)*4;
+            for (int x=0;x<MAX_CURSOR_EDGE;x++) {
+                if (scratch[row+x*4+3]==0) continue;
+                if (x<left) left=x;
+                if (x>right) right=x;
+                if (y<top) top=y;
+                if (y>bottom) bottom=y;
+            }
+        }
+        if (right<left || bottom<top) return;
+        width=right-left+1; height=bottom-top+1;
+        pixels=new byte[width*height*4];
+        for (int y=0;y<height;y++) Buffer.BlockCopy(scratch,((top+y)*MAX_CURSOR_EDGE+left)*4,pixels,y*width*4,width*4);
+        hotspotX=hotX-left; hotspotY=hotY-top;
+    }
+
+    // 屏幕叠加层：录制时把同一条光带和脉冲实时画在屏上（不进采集、不抢焦点、鼠标穿透）。
+    public void EnableOverlay(int x, int y, int w, int h) {
+        if (overlay!=null) return;
+        var layer=new OverlayWindow();
+        if (layer.Create(x,y,w,h)) overlay=layer;
+        else layer.Dispose();
+    }
+
+    public void PushOverlay() {
+        if (overlay==null || !overlay.Ready) return;
+        overlay.Clean();
+        double now=lastTrackMs;
+        DrawArrowsLayer(overlay.Buffer,overlay.Width,overlay.Height,overlay.OriginX,overlay.OriginY,now);
+        DrawTrailLayer(overlay.Buffer,overlay.Width,overlay.Height,overlay.OriginX,overlay.OriginY,now);
+        DrawPulsesLayer(overlay.Buffer,overlay.Width,overlay.Height,overlay.OriginX,overlay.OriginY,now);
+        DrawKeyLabelLayer(overlay.Buffer,overlay.Width,overlay.Height,overlay.OriginX,overlay.OriginY,now);
+        overlay.Present();
+    }
+
+    public void DisableOverlay() {
+        if (overlay==null) return;
+        overlay.Dispose();
+        overlay=null;
+    }
+
+    // 叠加层用预乘 alpha 累积：背景透明，画一笔就往上叠一笔。
+    static void LayerPixel(byte[] buf, int w, int x, int y, int r, int g, int b, double a) {
+        if (a<=0) return;
+        if (a>1) a=1;
+        int i=(y*w+x)*4;
+        double inv=1-a;
+        buf[i]=(byte)(b*a+buf[i]*inv);
+        buf[i+1]=(byte)(g*a+buf[i+1]*inv);
+        buf[i+2]=(byte)(r*a+buf[i+2]*inv);
+        buf[i+3]=(byte)(255.0*a+buf[i+3]*inv);
+    }
+
+    void DrawTrailLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {
+        int count=trail.Count;
+        if (count<2) return;
+        int size=fw*fh;
+        if (coverage==null || coverage.Length!=size) coverage=new byte[size];
+        var cum=new double[count];
+        for (int i=1;i<count;i++) {
+            double dx=trail[i].X-trail[i-1].X, dy=trail[i].Y-trail[i-1].Y;
+            cum[i]=cum[i-1]+Math.Sqrt(dx*dx+dy*dy);
+        }
+        double total=cum[count-1];
+        if (total<0.5) return;
+        double startX=trail[0].X, startY=trail[0].Y;
+        for (int i=0;i<count-1;i++) {
+            double controlX=trail[i].X, controlY=trail[i].Y;
+            double endX=(trail[i].X+trail[i+1].X)*0.5, endY=(trail[i].Y+trail[i+1].Y)*0.5;
+            for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
+                double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
+                double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
+                double age0=now-SampleTime(i+t0,count), age1=now-SampleTime(i+t1,count);
+                double r0=TRAIL_RADIUS*TrailWidth(total-c0,age0), r1=TRAIL_RADIUS*TrailWidth(total-c1,age1);
+                if (r0<=0.05 && r1<=0.05) continue;
+                double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
+                double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
+                PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
+            }
+            startX=endX; startY=endY;
+        }
+        FlushCoverageLayer(buf,fw,95,174,134,0.95);
+    }
+
+    void DrawPulsesLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {
+        for (int i=0;i<pulses.Count;i++) {
+            Pulse p=pulses[i];
+            double age=(now-p.T)/PULSE_LIFE_MS;
+            if (age<0) age=0;
+            if (age>=1) continue;
+            int cr, cg, cb, lr, lg, lb;
+            PulseColours(p.Kind,out cr,out cg,out cb,out lr,out lg,out lb);
+            double cx=p.X-ox, cy=p.Y-oy;
+            double ease=1-Math.Pow(1-age,4);
+            double bloom=age/0.35;
+            double bloomRadius=4.0+Rand(p.Seed,800)*4.5;
+            double bloomAlpha=0.26+Rand(p.Seed,801)*0.14;
+            if (bloom<1) LayerDisc(buf,fw,fh,cx,cy,bloomRadius+bloom*8,cr,cg,cb,(1-bloom)*bloomAlpha);
+            double fade=Math.Pow(1-age,1.1);
+            int count=8+(int)(Rand(p.Seed,900)*7);
+            for (int k=0;k<count;k++) {
+                double angle=2*Math.PI*k/count+(Rand(p.Seed,k)-0.5)*0.9;
+                double reach=PARTICLE_SPREAD*(0.32+Rand(p.Seed,k+64)*1.0);
+                double dist=reach*ease;
+                double cos=Math.Cos(angle), sin=Math.Sin(angle);
+                double rr=(1.8+Rand(p.Seed,k+128)*1.6)*(1-age*0.6);
+                double alpha=fade*0.95;
+                bool light=Rand(p.Seed,k+192)>0.5;
+                int pr=light?lr:cr, pg=light?lg:cg, pb=light?lb:cb;
+                for (int t=1;t<=2;t++) {
+                    double back=dist-t*4.0;
+                    if (back<0) break;
+                    LayerDisc(buf,fw,fh,cx+cos*back,cy+sin*back,rr*(1-t*0.26),pr,pg,pb,alpha*(1-t*0.4));
+                }
+                LayerDisc(buf,fw,fh,cx+cos*dist,cy+sin*dist,rr,pr,pg,pb,alpha);
+            }
+        }
+    }
+
+    static void LayerDisc(byte[] buf, int fw, int fh, double cx, double cy, double radius, int cr, int cg, int cb, double opacity) {
+        if (opacity<=0 || radius<=0) return;
+        int minX=(int)Math.Floor(cx-radius-1), maxX=(int)Math.Ceiling(cx+radius+1);
+        int minY=(int)Math.Floor(cy-radius-1), maxY=(int)Math.Ceiling(cy+radius+1);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        for (int y=minY;y<=maxY;y++) {
+            double dy=y+0.5-cy;
+            for (int x=minX;x<=maxX;x++) {
+                double dx=x+0.5-cx;
+                double cover=radius-Math.Sqrt(dx*dx+dy*dy);
+                if (cover<=-1) continue;
+                LayerPixel(buf,fw,x,y,cr,cg,cb,(cover>=0?1:cover+1)*opacity);
+            }
+        }
+    }
+
+    static void LayerCapsule(byte[] buf, int fw, int fh, double x0, double y0, double x1, double y1,
+                             double r0, double r1, int cr, int cg, int cb, double opacity) {
+        double rmax=Math.Max(r0,r1);
+        if (rmax<0.15 || opacity<=0) return;
+        int minX=(int)Math.Floor(Math.Min(x0,x1)-rmax-1), maxX=(int)Math.Ceiling(Math.Max(x0,x1)+rmax+1);
+        int minY=(int)Math.Floor(Math.Min(y0,y1)-rmax-1), maxY=(int)Math.Ceiling(Math.Max(y0,y1)+rmax+1);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        double dx=x1-x0, dy=y1-y0, lengthSq=dx*dx+dy*dy;
+        for (int y=minY;y<=maxY;y++) {
+            double py=y+0.5;
+            for (int x=minX;x<=maxX;x++) {
+                double px=x+0.5, t=0;
+                if (lengthSq>0.0001) {
+                    t=((px-x0)*dx+(py-y0)*dy)/lengthSq;
+                    if (t<0) t=0; else if (t>1) t=1;
+                }
+                double ex=px-(x0+dx*t), ey=py-(y0+dy*t);
+                double cover=(r0+(r1-r0)*t)-Math.Sqrt(ex*ex+ey*ey);
+                if (cover<=-1) continue;
+                LayerPixel(buf,fw,x,y,cr,cg,cb,(cover>=0?1:cover+1)*opacity);
+            }
+        }
+    }
+
+    static void LayerRing(byte[] buf, int fw, int fh, double cx, double cy, double radius, double thickness, int cr, int cg, int cb, double opacity) {
+        if (opacity<=0 || radius<=0) return;
+        double outer=radius+thickness+1;
+        int minX=(int)Math.Floor(cx-outer), maxX=(int)Math.Ceiling(cx+outer);
+        int minY=(int)Math.Floor(cy-outer), maxY=(int)Math.Ceiling(cy+outer);
+        if (minX<0) minX=0; if (minY<0) minY=0;
+        if (maxX>fw-1) maxX=fw-1; if (maxY>fh-1) maxY=fh-1;
+        for (int y=minY;y<=maxY;y++) {
+            double dy=y+0.5-cy;
+            for (int x=minX;x<=maxX;x++) {
+                double dx=x+0.5-cx;
+                double dist=Math.Sqrt(dx*dx+dy*dy);
+                double band=thickness+0.5-Math.Abs(dist-radius);
+                if (band<=0) continue;
+                LayerPixel(buf,fw,x,y,cr,cg,cb,Math.Min(1,band)*opacity);
+            }
+        }
+    }
+
+    public void Dispose() {
+        DisableOverlay();
+        if (dc!=IntPtr.Zero) {
+            if (dib!=IntPtr.Zero) {
+                if (previous!=IntPtr.Zero) SelectObject(dc,previous);
+                DeleteObject(dib);
+                dib=IntPtr.Zero;
+            }
+            DeleteDC(dc); dc=IntPtr.Zero;
+        }
+        bits=IntPtr.Zero; pixels=null; scratch=null;
+    }
+}
+
+// 录制期间的屏幕叠加层：透明、置顶、鼠标穿透、不进采集。光带和按下脉冲实时显示在屏幕上，
+// 让她录的时候就能看见效果；录进文件的画面仍由 CursorPainter 自己画。
+class OverlayWindow {
+    const int WS_EX_LAYERED=0x00080000, WS_EX_TRANSPARENT=0x00000020, WS_EX_TOOLWINDOW=0x00000080;
+    const int WS_EX_NOACTIVATE=0x08000000, WS_EX_TOPMOST=0x00000008;
+    const int WS_POPUP=unchecked((int)0x80000000), WS_VISIBLE=0x10000000;
+    const uint WDA_EXCLUDEFROMCAPTURE=0x00000011;
+    const int ULW_ALPHA=2;
+    const byte AC_SRC_OVER=0, AC_SRC_ALPHA=1;
+    const int DIB_RGB_COLORS=0, BI_RGB=0;
+    const int ERROR_CLASS_ALREADY_EXISTS=1410;
+
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct WndClassEx {
+        public uint cbSize, style; public IntPtr lpfnWndProc; public int cbClsExtra, cbWndExtra;
+        public IntPtr hInstance, hIcon, hCursor, hbrBackground; public string lpszMenuName, lpszClassName; public IntPtr hIconSm;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct NativeSize { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential)] struct NativeBlend { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)] struct NativeBitmapHeader {
+        public int Size, Width, Height; public short Planes, BitCount;
+        public int Compression, SizeImage, XPelsPerMeter, YPelsPerMeter, ClrUsed, ClrImportant;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct NativeBitmapInfo { public NativeBitmapHeader Header; public int Colors; }
+
+    delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern ushort RegisterClassEx(ref WndClassEx cls);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowEx(int exStyle, string cls, string name, int style,
+        int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dcDest, ref Point ptDst, ref NativeSize size,
+        IntPtr dcSrc, ref Point ptSrc, int colorKey, ref NativeBlend blend, int flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref NativeBitmapInfo info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+
+    static readonly WndProcDelegate Proc=DefProc;
+    static bool classRegistered;
+    static IntPtr DefProc(IntPtr hwnd, uint msg, IntPtr w, IntPtr l) { return DefWindowProc(hwnd,msg,w,l); }
+
+    IntPtr hwnd, screenDc, memDc, dib, previous, bits;
+    int width, height, originX, originY;
+    public byte[] Buffer;
+    public bool Ready { get { return hwnd!=IntPtr.Zero && Buffer!=null && bits!=IntPtr.Zero; } }
+    public int Width { get { return width; } }
+    public int Height { get { return height; } }
+    public int OriginX { get { return originX; } }
+    public int OriginY { get { return originY; } }
+
+    public bool Create(int x, int y, int w, int h) {
+        if (w<1 || h<1) return false;
+        width=w; height=h; originX=x; originY=y;
+        IntPtr instance=GetModuleHandle(null);
+        if (!classRegistered) {
+            var cls=new WndClassEx {
+                cbSize=(uint)Marshal.SizeOf(typeof(WndClassEx)),
+                lpfnWndProc=Marshal.GetFunctionPointerForDelegate(Proc),
+                hInstance=instance,
+                lpszClassName="JiegeTuCursorOverlay"
+            };
+            if (RegisterClassEx(ref cls)==0 && Marshal.GetLastWin32Error()!=ERROR_CLASS_ALREADY_EXISTS) return false;
+            classRegistered=true;
+        }
+        int ex=WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST;
+        hwnd=CreateWindowEx(ex,"JiegeTuCursorOverlay","",WS_POPUP|WS_VISIBLE,x,y,w,h,IntPtr.Zero,IntPtr.Zero,instance,IntPtr.Zero);
+        if (hwnd==IntPtr.Zero) return false;
+        // 屏幕上看得到，但采集看不到：录出来的画面仍由 CursorPainter 自己画一份。
+        try { SetWindowDisplayAffinity(hwnd,WDA_EXCLUDEFROMCAPTURE); } catch { /* 旧系统不支持就当普通透明窗。 */ }
+        screenDc=GetDC(IntPtr.Zero);
+        if (screenDc==IntPtr.Zero) { Dispose(); return false; }
+        memDc=CreateCompatibleDC(screenDc);
+        if (memDc==IntPtr.Zero) { Dispose(); return false; }
+        var info=new NativeBitmapInfo { Header=new NativeBitmapHeader {
+            Size=Marshal.SizeOf(typeof(NativeBitmapHeader)), Width=w, Height=-h,
+            Planes=1, BitCount=32, Compression=BI_RGB } };
+        dib=CreateDIBSection(screenDc,ref info,DIB_RGB_COLORS,out bits,IntPtr.Zero,0);
+        if (dib==IntPtr.Zero) { bits=IntPtr.Zero; Dispose(); return false; }
+        previous=SelectObject(memDc,dib);
+        Buffer=new byte[w*h*4];
+        return true;
+    }
+
+    // 整幅推上去：分层窗口每次都是一整张预乘 ARGB，区域一般在 2K 以内，20 帧能吃住。
+    public void Present() {
+        if (!Ready) return;
+        Marshal.Copy(Buffer,0,bits,Buffer.Length);
+        var destination=new Point { X=originX, Y=originY };
+        var source=new Point { X=0, Y=0 };
+        var size=new NativeSize { cx=width, cy=height };
+        var blend=new NativeBlend { BlendOp=AC_SRC_OVER, BlendFlags=0, SourceConstantAlpha=255, AlphaFormat=AC_SRC_ALPHA };
+        UpdateLayeredWindow(hwnd,screenDc,ref destination,ref size,memDc,ref source,0,ref blend,ULW_ALPHA);
+    }
+
+    public void Clean() {
+        if (Buffer!=null) Array.Clear(Buffer,0,Buffer.Length);
+    }
+
+    public void Dispose() {
+        if (memDc!=IntPtr.Zero) {
+            if (dib!=IntPtr.Zero) {
+                if (previous!=IntPtr.Zero) SelectObject(memDc,previous);
+                DeleteObject(dib);
+                dib=IntPtr.Zero;
+            }
+            DeleteDC(memDc); memDc=IntPtr.Zero;
+        }
+        if (screenDc!=IntPtr.Zero) { ReleaseDC(IntPtr.Zero,screenDc); screenDc=IntPtr.Zero; }
+        if (hwnd!=IntPtr.Zero) { DestroyWindow(hwnd); hwnd=IntPtr.Zero; }
+        bits=IntPtr.Zero; Buffer=null;
     }
 }
 

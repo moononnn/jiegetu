@@ -13,6 +13,16 @@ const INLINE_LIMIT = 64 * 1024;
 const DB_FILE = 'clipboard.sqlite';
 const BLOB_DIR = 'blobs';
 const PENDING_DIR = 'pending';
+// 快捷面板：给话盘读的清单文件和它用到的图片。都放在本库目录下，不碰用户目录里的原件。
+const PANEL_FILE = 'quick-panel.json';
+const PANEL_DIR = 'panel-images';
+// 文件条目也要存副本，所以单张得有个上限；九格里不会都是巨图，32MB 够用。
+const PANEL_IMAGE_MAX_BYTES = 32 * 1024 * 1024;
+const PANEL_COPY_EXTS = Object.freeze(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.ico']);
+// 面板目录里本模块自己的命名：只认这种格式才动手清。
+const PANEL_FILE_NAME = /^panel-\d+-[0-9a-f]{12}\.(?:png|jpe?g|gif|bmp|webp|ico)$/;
+// 从便签墙上直接写下来的句子，历史里显示这个来源。
+const PANEL_SOURCE = '便签墙';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS content (
@@ -47,6 +57,9 @@ CREATE TABLE IF NOT EXISTS history (
   files TEXT NOT NULL DEFAULT '',
   width INTEGER NOT NULL DEFAULT 0,
   height INTEGER NOT NULL DEFAULT 0,
+  thumb_hash TEXT NOT NULL DEFAULT '',
+  backup_hash TEXT NOT NULL DEFAULT '',
+  panel_order INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT '',
   favorite INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
@@ -92,6 +105,14 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
   fsImpl.mkdirSync(path.join(root, PENDING_DIR), { recursive: true });
   const db = new DatabaseSync(path.join(root, DB_FILE));
   db.exec(SCHEMA);
+  // 旧库升级：列出文件条目按路径生成缩略图是后加的，老库没有这一列。
+  // 只加列不回填，没缩略图的老条目继续按原样显示，不假装有图。
+  try {
+    const columns = db.prepare('PRAGMA table_info(history)').all().map(column => column.name);
+    if (!columns.includes('thumb_hash')) db.exec("ALTER TABLE history ADD COLUMN thumb_hash TEXT NOT NULL DEFAULT ''");
+    if (!columns.includes('backup_hash')) db.exec("ALTER TABLE history ADD COLUMN backup_hash TEXT NOT NULL DEFAULT ''");
+    if (!columns.includes('panel_order')) db.exec('ALTER TABLE history ADD COLUMN panel_order INTEGER NOT NULL DEFAULT 0');
+  } catch { /* 加列失败不拖死开库；派生图当没有。 */ }
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
   // 启动核对：只清理本模块自己的 pending（本次进程未接管），不碰 blobs 里的正式文件。
   for (const name of fsImpl.readdirSync(path.join(root, PENDING_DIR))) {
@@ -108,6 +129,19 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
   };
 
   const blobPathOf = hash => path.join(root, BLOB_DIR, `${hash}.bin`);
+
+  // 早期版本的封面只落了文件、没登记 blob 表；开库时补一次，配额与统计口径才准。
+  try {
+    const rows = db.prepare("SELECT DISTINCT thumb_hash AS key FROM history WHERE thumb_hash != ''").all()
+      .concat(db.prepare("SELECT DISTINCT backup_hash AS key FROM history WHERE backup_hash != ''").all());
+    for (const row of rows) {
+      if (db.prepare('SELECT 1 FROM blob WHERE key = ?').get(row.key)) continue;
+      try {
+        const size = fsImpl.statSync(blobPathOf(row.key)).size;
+        db.prepare('INSERT INTO blob (key, size, path) VALUES (?, ?, ?)').run(row.key, size, blobPathOf(row.key));
+      } catch { /* 文件已经不在了就不登记。 */ }
+    }
+  } catch { /* 对账失败不影响开库。 */ }
 
   function writeBlob(hash, bytes) {
     const target = blobPathOf(hash);
@@ -160,7 +194,7 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
 
   // 提交一条新复制。同内容只更新最近使用；格式不同就是另一条。
   // 每个格式的原始字节都要留住：复制时可以按原格式还原，不是只还原一个文本。
-  function addEntry({ entries, source = '', sourcePath = '', assetHash } = {}) {
+  function addEntry({ entries, source = '', sourcePath = '', assetHash, thumb, backup } = {}, panelOrder = 0) {
     const normalized = model.normalizeEntries(entries);
     const key = model.dedupeKey(normalized);
     const classification = model.classify(normalized);
@@ -170,19 +204,32 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     const image = png ? pngSize(png.bytes) : { width: 0, height: 0 };
     const storedHash = classification.hasImage ? (assetHash || (png ? model.sha256(png.bytes) : null)) : null;
     if (storedHash && !/^[0-9a-f]{64}$/.test(storedHash)) fail('图片原件指纹无效');
+    // 列表封面与备用副本都是派生展示：不进 content_part，不参与去重键，也不影响粘贴还原。
+    const thumbBytes = normalizeDerived(thumb, THUMB_MAX_BYTES);
+    const thumbHash = thumbBytes ? model.sha256(thumbBytes) : '';
+    const backupBytes = normalizeDerived(backup, BACKUP_MAX_BYTES);
+    const backupHash = backupBytes ? model.sha256(backupBytes) : '';
     const stamp = now();
 
+    if (panelOrder) {
+      const placed = db.prepare('SELECT id, panel_order FROM history WHERE content_key = ? AND panel_order > 0').get(key);
+      if (placed?.panel_order === panelOrder) return { id: placed.id, duplicate: true, key };
+      if (placed) fail(`这张图已经贴在第 ${placed.panel_order} 格了`, 'PANEL_DUPLICATE');
+      if (db.prepare('SELECT 1 FROM history WHERE panel_order = ?').get(panelOrder)) fail('这格已经有内容了，换个空格再贴', 'PANEL_OCCUPIED');
+    }
     const duplicate = db.prepare('SELECT key FROM content WHERE key = ?').get(key);
     // 净新增按真实落盘算：同一 hash 只记一次，已在库里的共享 blob 不重复计费。
     // 口径只含 blob 原件字节，不含 SQLite/WAL/pending，与 storedBytes()/配额预测一致。
     const counted = new Set();
-    const newBytes = duplicate ? 0 : normalized.reduce((sum, item) => {
+    let newBytes = duplicate ? 0 : normalized.reduce((sum, item) => {
       if (item.paths || !(item.key === 'png' || item.size > INLINE_LIMIT)) return sum;
       const hash = model.sha256(item.bytes);
       if (counted.has(hash) || db.prepare('SELECT 1 FROM blob WHERE key = ?').get(hash)) return sum;
       counted.add(hash);
       return sum + item.size;
     }, 0);
+    if (!duplicate && thumbHash && !db.prepare('SELECT 1 FROM blob WHERE key = ?').get(thumbHash)) newBytes += thumbBytes.length;
+    if (!duplicate && backupHash && !db.prepare('SELECT 1 FROM blob WHERE key = ?').get(backupHash)) newBytes += backupBytes.length;
     // 配额上限由调用方注入（测试/设置用）；串行路径上没有并发窗口。
     if (!duplicate && storedBytes() + newBytes > quotaLimit) fail('剪贴板历史已满，先清理或调高上限', 'QUOTA_FULL');
 
@@ -196,6 +243,8 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
       }
       return { format: item.key, size: item.size, paths: null, inline: item.bytes, blobKey: null };
     });
+    if (thumbHash) writeBlob(thumbHash, thumbBytes);
+    if (backupHash) writeBlob(backupHash, backupBytes);
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -215,19 +264,30 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
           }
         }
       }
-      const existing = db.prepare('SELECT id FROM history WHERE content_key = ?').get(key);
+      // 封面与副本也是本库管理的 blob：登记体积，配额/统计/回收才看得见它们。
+      for (const [hash, bytes] of [[thumbHash, thumbBytes], [backupHash, backupBytes]]) {
+        if (!hash || db.prepare('SELECT 1 FROM blob WHERE key = ?').get(hash)) continue;
+        db.prepare('INSERT INTO blob (key, size, path) VALUES (?, ?, ?)')
+          .run(hash, bytes.length, blobPathOf(hash));
+      }
+      const existing = db.prepare('SELECT id, thumb_hash, backup_hash FROM history WHERE content_key = ?').get(key);
       if (existing) {
-        db.prepare('UPDATE history SET last_used_at = ?, source = ?, source_path = ? WHERE id = ?')
-          .run(stamp, source, sourcePath, existing.id);
+        // 同一条再复制一次时不重建内容；只在原来缺的时候补上派生图。
+        const nextThumb = thumbHash && !existing.thumb_hash ? thumbHash : (existing.thumb_hash || '');
+        const nextBackup = backupHash && !existing.backup_hash ? backupHash : (existing.backup_hash || '');
+        db.prepare('UPDATE history SET last_used_at = ?, source = ?, source_path = ?, thumb_hash = ?, backup_hash = ? WHERE id = ?')
+          .run(stamp, source, sourcePath, nextThumb, nextBackup, existing.id);
+        if (panelOrder) db.prepare('UPDATE history SET panel_order = ? WHERE id = ?').run(panelOrder, existing.id);
         db.exec('COMMIT');
         return { id: existing.id, duplicate: true, key };
       }
       const preview = model.previewOf({ text, files, width: image.width, height: image.height });
       const result = db.prepare(`INSERT INTO history (content_key, kind, asset_hash, source, source_path, text, preview, files,
-        width, height, note, favorite, pinned, created_at, last_used_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?)`)
+        width, height, thumb_hash, backup_hash, note, favorite, pinned, created_at, last_used_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?)`)
         .run(key, classification.kind, storedHash, source, sourcePath, text,
-          preview.text, JSON.stringify(files), image.width, image.height, stamp, stamp);
+          preview.text, JSON.stringify(files), image.width, image.height, thumbHash, backupHash, stamp, stamp);
+      if (panelOrder) db.prepare('UPDATE history SET panel_order = ? WHERE id = ?').run(panelOrder, result.lastInsertRowid);
       db.exec('COMMIT');
       return { id: Number(result.lastInsertRowid), duplicate: false, key };
     } catch (error) {
@@ -252,6 +312,21 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     return item ? item.paths : [];
   }
 
+  // 派生图（列表封面、备用副本）：主进程已经编好码，这里只收干净的小图。
+  // 封面和副本可能是 PNG（带透明）或 JPEG（没透明），别的一律当没给。
+  const THUMB_MAX_BYTES = 1024 * 1024;
+  const BACKUP_MAX_BYTES = 8 * 1024 * 1024;
+  function normalizeDerived(value, maxBytes) {
+    if (!value) return null;
+    const bytes = Buffer.isBuffer(value) ? value : (value instanceof Uint8Array ? Buffer.from(value) : null);
+    if (!bytes || !bytes.length || bytes.length > maxBytes) return null;
+    const png = bytes.length > 8 && bytes[0] === 0x89 && bytes.toString('ascii', 1, 4) === 'PNG';
+    const jpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+    if (!png && !jpeg) return null;
+    if (png) { try { pngSize(bytes); } catch { return null; } }
+    return bytes;
+  }
+
   // 只读 PNG 头：签名/IHDR/宽高，不解码整图。坏头就是坏资产，明确拒绝。
   function pngSize(bytes) {
     const buf = Buffer.from(bytes);
@@ -268,7 +343,9 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
       id: Number(row.id), kind: row.kind, source: row.source || '', sourcePath: row.source_path || '',
       text: row.text || '', preview: row.preview || '',
       files: parseFiles(row.files), width: Number(row.width) || 0, height: Number(row.height) || 0,
-      note: row.note || '', favorite: row.favorite === 1, pinned: row.pinned === 1,
+      thumbHash: row.thumb_hash || null,
+      backupHash: row.backup_hash || null,
+      note: row.note || '', favorite: row.favorite === 1, pinned: row.pinned === 1, panelOrder: Number(row.panel_order) || 0,
       createdAt: Number(row.created_at), lastUsedAt: Number(row.last_used_at),
       assetHash: row.asset_hash || null, tags: row.tags ? String(row.tags).split('\u001f').filter(Boolean) : []
     };
@@ -353,6 +430,57 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     db.prepare('UPDATE history SET note = ? WHERE id = ?').run(text, id);
     return get(id);
   }
+
+  // 改内容：文字类的条目允许直接改，改完这条就是纯文本（原来的富文本格式不再保留）。
+  // 内容键是内容的指纹，所以改字等于换一份内容：先落新内容，再把这条历史指过去，
+  // 旧内容没人引用了就回收，不让孤儿行占体积。
+  const EDIT_TEXT_MAX = 16 * 1024 * 1024;
+  function setText(id, value) {
+    if (!Number.isSafeInteger(id) || id <= 0) fail('记录标识无效');
+    if (typeof value !== 'string') fail('文字无效');
+    const row = db.prepare('SELECT * FROM history WHERE id = ?').get(id);
+    if (!row) fail('记录不存在');
+    if (row.kind !== 'text' && row.kind !== 'link') fail('只有文字类记录能改内容');
+    if (!value.trim()) fail('不能改成空的');
+    const bytes = model.encodeTextBytes(value);
+    if (bytes.length > EDIT_TEXT_MAX) fail('文字太长，改短一点再保存');
+    if (value === row.text && row.kind === 'text') return get(id);
+
+    const normalized = [{ key: 'text', bytes, size: bytes.length }];
+    const key = model.dedupeKey(normalized);
+    const { kind } = model.classify(normalized);
+    const preview = model.previewOf({ text: value, files: [] });
+    const oldKey = row.content_key;
+    // 大于内联阈值的文本走 blob，跟 addEntry 同一套规则。
+    const blobHash = bytes.length > INLINE_LIMIT ? model.sha256(bytes) : null;
+    if (blobHash) writeBlob(blobHash, bytes);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!db.prepare('SELECT 1 AS ok FROM content WHERE key = ?').get(key)) {
+        db.prepare('INSERT INTO content (key, kind, asset_hash, created_at) VALUES (?, ?, NULL, ?)')
+          .run(key, kind, now());
+        db.prepare(`INSERT INTO content_part (content_key, format, size, inline_bytes, blob_key, paths)
+          VALUES (?, 'text', ?, ?, ?, NULL)`)
+          .run(key, bytes.length, blobHash ? null : bytes, blobHash);
+        if (blobHash && !db.prepare('SELECT 1 FROM blob WHERE key = ?').get(blobHash)) {
+          db.prepare('INSERT INTO blob (key, size, path) VALUES (?, ?, ?)')
+            .run(blobHash, bytes.length, blobPathOf(blobHash));
+        }
+      }
+      db.prepare('UPDATE history SET content_key = ?, kind = ?, text = ?, preview = ? WHERE id = ?')
+        .run(key, kind, value, preview.text, id);
+      if (oldKey !== key && !db.prepare('SELECT 1 FROM history WHERE content_key = ?').get(oldKey)) {
+        db.prepare('DELETE FROM content_part WHERE content_key = ?').run(oldKey);
+        db.prepare('DELETE FROM content WHERE key = ?').run(oldKey);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* 已回滚。 */ }
+      throw error;
+    }
+    return get(id);
+  }
   function setTags(id, names) {
     if (!Array.isArray(names) || names.length > 20) fail('标签无效');
     const clean = [];
@@ -372,6 +500,232 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
       db.exec('COMMIT');
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* 已回滚。 */ } throw error; }
     return get(id);
+  }
+
+  // —— 便签墙 ——
+  // 九格布局存在 history.panel_order 里：0 是不在墙上，1..9 是具体格位。
+  // 允许空位（不连续）：她想把一张拖到第五格，那前面空着就空着，不自动挤紧。
+  // 条目的生命周期跟历史行一致，删了行垛上自然少一格，不用另记一份。
+  function panelRows() {
+    return db.prepare('SELECT * FROM history WHERE panel_order > 0 ORDER BY panel_order, id').all().map(parseRow);
+  }
+  function panelCount() {
+    return Number(db.prepare('SELECT COUNT(*) AS n FROM history WHERE panel_order > 0').get().n) || 0;
+  }
+  // 新贴进来的放第一个空格：她想自己挪就自己挪，系统不抢。
+  function freePanelOrder() {
+    const used = new Set(db.prepare('SELECT panel_order FROM history WHERE panel_order > 0').all()
+      .map(row => Number(row.panel_order)));
+    for (let order = 1; order <= model.PANEL_MAX; order++) if (!used.has(order)) return order;
+    return 0;
+  }
+  function setPanel(id, value) {
+    if (!Number.isSafeInteger(id) || id <= 0) fail('记录标识无效');
+    const before = get(id);
+    if (!before) fail('记录不存在');
+    if (value === true) {
+      if (before.panelOrder > 0) return { row: before, changed: false };
+      if (!model.panelKindOf(before)) {
+        fail(before.kind === 'files' ? '文件列表贴不上便签墙，先只留一张图' : `这条贴不上便签墙：只有 ${model.PANEL_TEXT_MAX} 字以内的文字和图片才行`,
+          'PANEL_UNSUPPORTED');
+      }
+      const order = freePanelOrder();
+      if (!order) fail(`便签墙只有 ${model.PANEL_MAX} 格，先拿下来一条再贴`, 'PANEL_FULL');
+      db.prepare('UPDATE history SET panel_order = ? WHERE id = ?').run(order, id);
+      return { row: get(id), changed: true };
+    }
+    if (!before.panelOrder) return { row: before, changed: false };
+    // 拿下来只清自己那一格，后面不递补：墙上其他地方的位置不能被无端挪动。
+    db.prepare('UPDATE history SET panel_order = 0 WHERE id = ?').run(id);
+    return { row: get(id), changed: true };
+  }
+
+  // 拖拽后整份布局重写：只收“有内容的格子放在第几格”，空位不用传。
+  // 整体替换而不是逐条挪：拖一次可能涉及两张格子在换位，分开提交会有一瞬两边都在同一个位置。
+  function applyLayout(items) {
+    if (!Array.isArray(items)) fail('便签墙布局无效');
+    const clean = [];
+    const used = new Set();
+    for (const item of items) {
+      if (!item) continue;
+      const id = Number(item.id);
+      const order = Number(item.order);
+      if (!Number.isSafeInteger(id) || id <= 0) fail('便签墙布局无效');
+      if (!Number.isSafeInteger(order) || order < 1 || order > model.PANEL_MAX) fail('便签墙布局无效');
+      if (used.has(order)) fail('便签墙布局无效');
+      used.add(order);
+      const row = get(id);
+      if (!row) fail('记录不存在');
+      if (!model.panelKindOf(row)) fail('这条贴不上便签墙', 'PANEL_UNSUPPORTED');
+      clean.push({ id, order });
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE history SET panel_order = 0 WHERE panel_order > 0').run();
+      for (const item of clean) db.prepare('UPDATE history SET panel_order = ? WHERE id = ?').run(item.order, item.id);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* 已回滚。 */ }
+      throw error;
+    }
+    return panelRows();
+  }
+
+  // 便签墙上直接写一句：还是往同一个库里存一条文字，来源记成便签墙。
+  // 不另开一套便签数据：它跟复制来的条目一样有 id、能被搜索、能被清理可见，少一套账。
+  // 以前复制过同样的话就复用那一条（addEntry 自带去重），不堆重复行。
+  function createPanelText(text) {
+    if (typeof text !== 'string') fail('写的内容无效');
+    const value = text.replace(/\r\n?/g, '\n').trim();
+    if (!value) fail('写一句再贴上去嘛');
+    if (Array.from(value).length > model.PANEL_TEXT_MAX) fail(`一句最多 ${model.PANEL_TEXT_MAX} 字`);
+    const { id, duplicate } = addEntry({ entries: [{ key: 'text', bytes: model.encodeTextBytes(value) }], source: PANEL_SOURCE });
+    const result = setPanel(id, true);
+    return { ...result, duplicate };
+  }
+
+  function createPanelImage(bytes, order) {
+    if (!Number.isSafeInteger(order) || order < 1 || order > model.PANEL_MAX) fail('便签墙格位无效');
+    if (!(bytes instanceof Uint8Array) || bytes.length < 33 || bytes.length > PANEL_IMAGE_MAX_BYTES) fail('图片无效或太大');
+    const png = Buffer.from(bytes);
+    if (png.readBigUInt64BE(0) !== 0x89504e470d0a1a0an) fail('图片格式无效');
+    const { width, height } = pngSize(png);
+    if (width * height > 16_000_000) fail('图片尺寸太大');
+    const { id, duplicate } = addEntry({ entries: [{ key: 'png', bytes: png }], source: PANEL_SOURCE }, order);
+    return { row: get(id), duplicate };
+  }
+
+  function panelDirPath() { return path.join(root, PANEL_DIR); }
+
+  // 上一轮落下的副本：源文件被挑走/删掉之后，面板那一格还得能打开。
+  function existingPanelCopy(id) {
+    try {
+      const prefix = `panel-${id}-`;
+      for (const name of fsImpl.readdirSync(panelDirPath())) {
+        if (!PANEL_FILE_NAME.test(name) || !name.startsWith(prefix)) continue;
+        return path.join(panelDirPath(), name);
+      }
+    } catch { /* 目录还没建起来。 */ }
+    return undefined;
+  }
+
+  // 面板图统一存副本：剪贴板图片和从资源管理器复制的图片文件走同一条路。
+  // 面板是天天要用的，原文件被挑走/改名/删掉，都会让那一格点不开，所以不留“指过去”的写法。
+  // 文件名带内容指纹，同样的图不重写。
+  function panelImageFileOf(row) {
+    let bytes;
+    let ext = '.png';
+    if (row.kind === 'files') {
+      const paths = Array.isArray(row.files) ? row.files : [];
+      const source = paths.find(file => {
+        try { return fsImpl.statSync(file).isFile(); } catch { return false; }
+      });
+      if (source) {
+        ext = path.extname(source).toLowerCase();
+        if (!PANEL_COPY_EXTS.includes(ext)) return undefined;
+        try {
+          const stat = fsImpl.statSync(source);
+          if (!stat.size || stat.size > PANEL_IMAGE_MAX_BYTES) return undefined;
+          bytes = fsImpl.readFileSync(source);
+        } catch { bytes = undefined; }
+      }
+    } else {
+      try {
+        const content = contentOf(row.id);
+        const part = content.parts.find(item => item.format === 'png');
+        bytes = part?.bytes || (part?.blobKey ? readBlob(part.blobKey) : undefined);
+      } catch { bytes = undefined; }
+    }
+    // 源没了但上一轮副本还在：接着用旧的，不把这一格清掉。
+    if (!bytes || !bytes.length) return existingPanelCopy(row.id);
+    const dir = panelDirPath();
+    try { fsImpl.mkdirSync(dir, { recursive: true }); } catch { return undefined; }
+    const full = path.join(dir, `panel-${row.id}-${model.sha256(bytes).slice(0, 12)}${ext}`);
+    try {
+      if (fsImpl.statSync(full).size === bytes.length) return full;
+    } catch { /* 还没写过。 */ }
+    const temp = path.join(dir, `.panel-${row.id}-${randomUUID()}.part`);
+    try {
+      fsImpl.writeFileSync(temp, bytes, { flag: 'w' });
+      fsImpl.renameSync(temp, full);
+      return full;
+    } catch {
+      try { fsImpl.unlinkSync(temp); } catch { /* 临时文件清理失败不改变结果。 */ }
+      return undefined;
+    }
+  }
+
+  // 面板清单是给别人的文件：写成完整一份再改名，读的人不会读到半截。
+  function writePanelFile(slots) {
+    const target = path.join(root, PANEL_FILE);
+    const document = { version: model.PANEL_VERSION, updatedAt: now(), slots };
+    const temp = path.join(root, `.${PANEL_FILE}-${randomUUID()}.tmp`);
+    try {
+      fsImpl.mkdirSync(root, { recursive: true });
+      fsImpl.writeFileSync(temp, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
+      fsImpl.renameSync(temp, target);
+    } catch (error) {
+      try { fsImpl.unlinkSync(temp); } catch { /* 已被 rename 走或没写成。 */ }
+      throw error;
+    }
+    return target;
+  }
+
+  // 面板空着就等于“没配”：把清单和它用过的图一起撤掉，让话盘退回自己那份常用语。
+  // 留一份空清单反而会更糟：那边会按照空清单画一块空面板。
+  function clearPanelFiles() {
+    try { fsImpl.unlinkSync(path.join(root, PANEL_FILE)); } catch { /* 本来就没有。 */ }
+    try {
+      for (const name of fsImpl.readdirSync(panelDirPath())) {
+        if (!PANEL_FILE_NAME.test(name)) continue;
+        try { fsImpl.unlinkSync(path.join(panelDirPath(), name)); } catch { /* 下次再清。 */ }
+      }
+    } catch { /* 目录还没建起来。 */ }
+  }
+
+  // 导出：便签墙变了就重写一份，读的人（话盘）不用重启、也不用问我们。
+  // 空位用 `{ kind: "empty" }` 占位：她说“想放第几格就第几格”，空着就是空着，不帮她挤紧。
+  // 写清单是必需项，图片落地失败只让那一格空缺并报出来，不整份作废。
+  function exportPanel() {
+    const rows = panelRows();
+    const skipped = [];
+    const slots = [];
+    if (!rows.length) {
+      clearPanelFiles();
+      return { file: null, count: 0, skipped };
+    }
+    const byOrder = new Map(rows.map(row => [row.panelOrder, row]));
+    const top = Math.min(rows.reduce((max, row) => Math.max(max, row.panelOrder), 0), model.PANEL_MAX);
+    for (let order = 1; order <= top; order++) {
+      const row = byOrder.get(order);
+      if (!row) { slots.push({ kind: 'empty' }); continue; }
+      const kind = model.panelKindOf(row);
+      if (kind === 'image') {
+        const file = panelImageFileOf(row);
+        if (!file) { skipped.push(row.id); slots.push({ kind: 'empty' }); continue; }
+        slots.push({ id: row.id, kind: 'image', file });
+        continue;
+      }
+      if (kind !== 'text') { skipped.push(row.id); slots.push({ kind: 'empty' }); continue; }
+      slots.push({ id: row.id, kind: 'text', text: model.panelTextOf(row) });
+    }
+    const filled = slots.filter(slot => slot.kind !== 'empty').length;
+    if (!filled) {
+      clearPanelFiles();
+      return { file: null, count: 0, skipped };
+    }
+    const file = writePanelFile(slots);
+    // 面板目录里不再被当前九格引用的图顺手清掉；只删本模块自己的命名。
+    const keep = new Set(slots.filter(slot => slot.kind === 'image').map(slot => slot.file));
+    try {
+      for (const name of fsImpl.readdirSync(panelDirPath())) {
+        if (!PANEL_FILE_NAME.test(name)) continue;
+        const full = path.join(panelDirPath(), name);
+        if (keep.has(full)) continue;
+        try { fsImpl.unlinkSync(full); } catch { /* 下次再清。 */ }
+      }
+    } catch { /* 目录还没建起来就没有可清的。 */ }
+    return { file, count: filled, skipped };
   }
 
   // 临时 pin 由这个 worker 持有。owner 是窗口代次或导出 requestId；释放按 owner 整组放。
@@ -456,6 +810,8 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     const referenced = new Set(db.prepare('SELECT DISTINCT blob_key AS key FROM content_part WHERE blob_key IS NOT NULL').all().map(row => row.key));
     for (const hash of groupHashes()) referenced.add(hash);
     for (const row of db.prepare('SELECT asset_hash FROM history WHERE asset_hash IS NOT NULL').all()) referenced.add(row.asset_hash);
+    for (const row of db.prepare("SELECT thumb_hash FROM history WHERE thumb_hash IS NOT NULL AND thumb_hash != ''").all()) referenced.add(row.thumb_hash);
+    for (const row of db.prepare("SELECT backup_hash FROM history WHERE backup_hash IS NOT NULL AND backup_hash != ''").all()) referenced.add(row.backup_hash);
     let orphans = 0;
     for (const row of db.prepare('SELECT key, size FROM blob').all()) {
       if (referenced.has(row.key) || pinnedHash(row.key)) continue;
@@ -492,13 +848,15 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     // 删除集合之外仍存活的内容 key：同一 content_key 可能在多条历史里，
     // 只要还有一条存活，它的 parts 引用的 blob 就不算可回收。
     const aliveContent = new Set();
-    const aliveAsset = new Set();
-    for (const row of db.prepare('SELECT id, content_key, asset_hash FROM history').all()) {
+    const aliveHashes = new Set();
+    for (const row of db.prepare('SELECT id, content_key, asset_hash, thumb_hash, backup_hash FROM history').all()) {
       if (removeIds.has(Number(row.id))) continue;
       aliveContent.add(row.content_key);
-      if (row.asset_hash) aliveAsset.add(row.asset_hash);
+      if (row.asset_hash) aliveHashes.add(row.asset_hash);
+      if (row.thumb_hash) aliveHashes.add(row.thumb_hash);
+      if (row.backup_hash) aliveHashes.add(row.backup_hash);
     }
-    const referenced = new Set(aliveAsset);
+    const referenced = new Set(aliveHashes);
     for (const part of db.prepare('SELECT content_key, blob_key FROM content_part WHERE blob_key IS NOT NULL').all()) {
       if (aliveContent.has(part.content_key)) referenced.add(part.blob_key);
     }
@@ -586,7 +944,8 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
   function close() { try { db.close(); } catch { /* 已关闭。 */ } }
 
   return {
-    root, addEntry, list, get, contentOf, setFavorite, setPinned, setNote, setTags, touch,
+    root, addEntry, list, get, contentOf, setFavorite, setPinned, setNote, setText, setTags, touch,
+    setPanel, applyLayout, createPanelText, createPanelImage, panelRows, panelCount, exportPanel,
     pin, release, cleanup, stats, saveGroup, getGroup, listGroups, deleteGroup, groupAssetHashes,
     assetSize, assetSizes, removeHistory, readBlob, writeBlob, pngSize, close,
     // 配额上限可由调用方注入（测试用），避免为触发配额造 3GiB 文件。
@@ -630,6 +989,6 @@ function serialize(value) {
   return value;
 }
 
-module.exports = { createStoreCore, INLINE_LIMIT, DB_FILE, BLOB_DIR, PENDING_DIR };
+module.exports = { createStoreCore, INLINE_LIMIT, DB_FILE, BLOB_DIR, PENDING_DIR, PANEL_FILE, PANEL_DIR };
 
 if (!require('node:worker_threads').isMainThread && require('node:worker_threads').workerData?.root) startWorker();

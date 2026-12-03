@@ -31,6 +31,10 @@ dist-*/
 companion/jiegetu-feedback/data/
 companion/jiegetu-feedback/logs/
 
+# 话盘：程序本体、出厂配置和纸底素材入库；我自己的图不入库
+companion/huapan/img/
+companion/huapan/huapan.log
+
 # 宿主与编辑器元数据、临时数据
 .hana/
 .claude/

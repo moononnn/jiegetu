@@ -67,6 +67,10 @@ function fixture({
   if (!omitIconRecord) write(root, 'assets/LICENSE.txt', iconRecord);
   if (!omitNotices) write(root, 'THIRD-PARTY-NOTICES.md', 'Third-party notices\n');
   for (const helper of HELPERS) write(root, `native/${helper}`, peBuffer(machine[helper] || 0x8664));
+  // 便签墙小窗：预检要求它、出厂空白配置与至少一张纸底素材都在。
+  write(root, 'companion/huapan/huapan.exe', peBuffer(0x8664));
+  write(root, 'companion/huapan/config.json', '{}\n');
+  write(root, 'companion/huapan/paper/paper-01.png', 'png');
   return { root, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
@@ -90,6 +94,24 @@ test('元数据、人工图标记录、依赖与六个 x64 helper 齐全时通�
     assert.equal(beforePack({ appDir: f.root }).ok, true);
     assert.equal(beforePack({ packager: { appDir: f.root } }).ok, true);
   } finally { f.cleanup(); }
+});
+
+test('缺便签墙小窗、出厂配置或纸底素材时阻断', () => {
+  for (const [target, pattern] of [
+    ['companion/huapan/huapan.exe', /缺少 companion\/huapan\/huapan\.exe/],
+    ['companion/huapan/config.json', /缺少 companion\/huapan\/config\.json/]
+  ]) {
+    const f = fixture();
+    try {
+      fs.rmSync(path.join(f.root, target));
+      assert.throws(() => checkRelease({ root: f.root }), pattern, target);
+    } finally { f.cleanup(); }
+  }
+  const noPaper = fixture();
+  try {
+    fs.rmSync(path.join(noPaper.root, 'companion/huapan/paper'), { recursive: true });
+    assert.throws(() => checkRelease({ root: noPaper.root }), /缺少 companion\/huapan\/paper\/\*\.png/);
+  } finally { noPaper.cleanup(); }
 });
 
 test('版本 0.0.0 被阻断', () => {
@@ -238,7 +260,7 @@ test('双 target ASCII 文件名不碰撞且带 version/arch/ext', () => {
   assert.equal(CONFIG.win.artifactName, undefined, '不保留会与 target 文件名冲突的全局 artifactName');
 });
 
-test('files 只带六个明确 helper，不带 dxgi/未用图标/开发文档', () => {
+test('files 只带七个明确 helper，不带 dxgi/未用图标/开发文档', () => {
   const nativeEntries = CONFIG.files.filter(file => file.startsWith('native/'));
   assert.deepEqual(nativeEntries.slice().sort(), HELPERS.map(helper => 'native/' + helper).sort());
   assert.ok(!CONFIG.files.includes('native/*.exe'), '不使用会静默带 dxgi 的通配');

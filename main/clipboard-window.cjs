@@ -4,7 +4,9 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
+const model = require('../core/clipboard-model.cjs');
 
 function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadFile, iconFile, theme, nativeImage,
   store, service, settings, onStatus, getPasteTarget, getProcessName, onLifecycle, onOpenWorkspace, onOpenGroup,
@@ -25,6 +27,10 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
   const PREVIEW_MAX_BYTES = 96 * 1024 * 1024;
   const PREVIEW_MAX_WIDTH = 1600;
   const PREVIEW_MAX_PIXELS = 6_000_000;
+  // GIF 原件的上限：再大就不往页面塞了，页面退回静态封面，不把列表卡死。
+  const GIF_MAX_BYTES = 64 * 1024 * 1024;
+  const isGifBytes = bytes => Boolean(bytes) && bytes.length >= 13 &&
+    Buffer.from(bytes).toString('ascii', 0, 3) === 'GIF';
 
   function stateOf() {
     const clipboard = settings?.getClipboard ? settings.getClipboard() : {
@@ -60,6 +66,21 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
       const { token: _token, ...rest } = payload || {};
       return fn(rest, sender);
     });
+  }
+
+  // 面板清单是给话盘读的文件：面板一变就重写一份，那边下次呼出就是新的。
+  // 导出失败只影响面板是不是最新，不影响历史本身，所以不让动作跟着失败。
+  async function syncPanel(reason) {
+    try {
+      const result = await store.exportPanel();
+      if (result && Array.isArray(result.skipped) && result.skipped.length) {
+        onLifecycle?.('clipboard-panel-skip', { ids: result.skipped.join(','), reason });
+      }
+      return result;
+    } catch (error) {
+      onLifecycle?.('clipboard-panel-export-error', { message: error?.message || String(error), reason });
+      return undefined;
+    }
   }
 
   async function payloadOf(id) {
@@ -205,8 +226,31 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     return { ok: true, copied: true, pasted: false, reason, message };
   }
 
+  // 整条只有一张图片文件时，复制给的是图（粘到聊天框/文档里就是图），
+  // 不是一串路径。多个文件或混了别的东西仍按原始文件列表还原。
+  function isImageFileEntry(row) {
+    if (!row || row.kind !== 'files') return false;
+    const files = Array.isArray(row.files) ? row.files : [];
+    return files.length === 1 && model.imageFilesOf(files).length === 1;
+  }
+
+  function isImageFileEntry(row) {
+    if (!row || row.kind !== 'files') return false;
+    const files = Array.isArray(row.files) ? row.files : [];
+    return files.length === 1 && model.imageFilesOf(files).length === 1;
+  }
+
+  // 整条就是一份 GIF：它也是“一个图片文件”，但要单独走，免得被当成静态图转成 PNG。
+  function isGifFileEntry(row) {
+    if (!row || row.kind !== 'files') return false;
+    return Boolean(model.gifFileOf(Array.isArray(row.files) ? row.files : []));
+  }
+
   async function copyEntry(id, { paste = false } = {}) {
     const origin = win, revision = visibilityRevision;
+    const row = await store.get(id);
+    if (isGifFileEntry(row)) return copyGifFile(id, { paste });
+    if (isImageFileEntry(row)) return copyAsImage(id, { paste });
     const parts = await payloadOf(id);
     await service.publish(parts);
     // 复制成功后才记录最近使用；发布失败不改历史。
@@ -217,6 +261,54 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
       return { ok: true, copied: true, pasted: false };
     }
     return await pasteToRecentTarget();
+  }
+
+  // 文件条目的图不在剪贴板里，是主进程按路径读出来的；给一条“只要图不要文件”的路，
+  // 方便粘到聊天框/文档里。读不到原文件就直说，不拿封面缩略图冒充原图。
+  async function copyAsImage(id, { paste = false } = {}) {
+    const origin = win, revision = visibilityRevision;
+    const bytes = await fullImageOf(id);
+    if (!bytes || !bytes.length) throw new Error('这条的图读不出来了：原文件不在了，也没有可用的副本');
+    await service.publish([{ format: 'png', bytes }]);
+    try { await store.touch(id); } catch { /* 最近使用不更新不影响这次复制。 */ }
+    try { onLifecycle?.('clipboard-copy-as-image', { ok: true, id }); } catch { /* 日志失败不影响复制。 */ }
+    if (!paste) {
+      try { await pushState(); } catch { /* 页面暂时不可达。 */ }
+      hideCopiedWindow(origin, revision);
+      return { ok: true, copied: true, pasted: false, asImage: true };
+    }
+    return { asImage: true, ...await pasteToRecentTarget('这张图') };
+  }
+
+  // GIF 条目：原样发布文件路径 + 原始 GIF 字节，跟录制完点“复制”走同一套契约，
+  // 接收方拿到的是会动的原版，而不是一张首帧 PNG。
+  async function copyGifFile(id, { paste = false } = {}) {
+    const origin = win, revision = visibilityRevision;
+    const row = await store.get(id);
+    const file = model.gifFileOf(Array.isArray(row?.files) ? row.files : []);
+    if (!file) throw new Error('这条不是 GIF 文件');
+    let bytes;
+    try {
+      const stat = await fsp.stat(file);
+      if (!stat.isFile() || !stat.size) throw new Error('missing');
+      if (stat.size > GIF_MAX_BYTES) throw new Error('too-large');
+      bytes = await fsp.readFile(file);
+    } catch (error) {
+      const why = error?.message === 'too-large' ? '这个 GIF 太大了，复制不了；到文件夹里直接拖它吧' :
+        '原 GIF 文件已经不在了，可能被移动或删除；这条历史只剩文件名';
+      throw new Error(why);
+    }
+    if (!isGifBytes(bytes)) throw new Error('这个文件的 GIF 内容读不出来，可能已损坏');
+    await service.publish([{ format: 'files', paths: [file] }, { format: 'gif', bytes }]);
+    // 复制成功后才记录最近使用；发布失败不改历史。
+    try { await store.touch(id); } catch { /* 最近使用不更新不影响这次复制。 */ }
+    try { onLifecycle?.('clipboard-copy-gif', { ok: true, id }); } catch { /* 日志失败不影响复制。 */ }
+    if (!paste) {
+      try { await pushState(); } catch { /* 页面暂时不可达。 */ }
+      hideCopiedWindow(origin, revision);
+      return { ok: true, copied: true, pasted: false, asGif: true };
+    }
+    return { asGif: true, ...await pasteToRecentTarget('这个 GIF') };
   }
 
   // 关窗请求：发出后等页面明确回执；没回执（未就绪/卡住/无监听）就走安全回退收起，
@@ -326,13 +418,78 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     try { target.webContents.send('clip:hidden'); } catch { /* 页面暂时不可达。 */ }
   }
 
+  // 文件条目的图不在库里：按记下的路径现读。源文件没了就是没了，不拿缩略图冒充大图。
+  const SOURCE_IMAGE_MAX_BYTES = 256 * 1024 * 1024;
+  async function fileImageBytes(row) {
+    for (const file of model.imageFilesOf(row.files || [])) {
+      try {
+        const stat = await fsp.stat(file);
+        if (!stat.isFile() || !stat.size || stat.size > SOURCE_IMAGE_MAX_BYTES) continue;
+        const bytes = await fsp.readFile(file);
+        if (bytes && bytes.length) return bytes;
+      } catch { /* 这一张不行就试下一张。 */ }
+    }
+    return undefined;
+  }
+  async function sourceBytesOf(row) {
+    // 这里只给“看大图/进编辑”用，不能用缩略图冒充原图。
+    if (row.assetHash) {
+      try { return await store.readBlob(row.assetHash); } catch { /* 落到下面。 */ }
+    }
+    const fromFile = await fileImageBytes(row);
+    if (fromFile) return fromFile;
+    // 原文件被挪走/删了：用复制那一刻存下的副本，别让这条历史直接废掉。
+    if (row.backupHash) {
+      try { return await store.readBlob(row.backupHash); } catch { /* 副本也不可读。 */ }
+    }
+    return undefined;
+  }
+
+  // GIF 条目要的是会动的原图：直接把原文件字节交给页面，由 <img> 自己播动画。
+  // 不重编码、不拿首帧冒充；文件没了或坏了就返回空，页面退回静态封面。
+  async function animationOf(id) {
+    const row = await store.get(id);
+    if (!row) return undefined;
+    const file = model.gifFileOf(Array.isArray(row.files) ? row.files : []);
+    if (!file) return undefined;
+    try {
+      const stat = await fsp.stat(file);
+      if (!stat.isFile() || !stat.size || stat.size > GIF_MAX_BYTES) return undefined;
+      const bytes = await fsp.readFile(file);
+      if (!isGifBytes(bytes)) return undefined;
+      return { bytes, mime: 'image/gif',
+        width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+    } catch { return undefined; }
+  }
+
+  function rememberThumb(id, bytes) {
+    thumbs.set(id, { bytes, size: bytes.length });
+    thumbBytes += bytes.length;
+    while (thumbBytes > THUMB_MAX_BYTES && thumbs.size > 1) {
+      const oldest = thumbs.keys().next().value;
+      const dropped = thumbs.get(oldest);
+      thumbs.delete(oldest);
+      thumbBytes -= dropped?.size || 0;
+    }
+  }
+
   async function thumbOf(id) {
     if (!nativeImage) return undefined;
     const cached = thumbs.get(id);
     if (cached) { thumbs.delete(id); thumbs.set(id, cached); return cached.bytes; }
     const row = await store.get(id);
-    if (!row || !row.assetHash) return undefined;
-    const source = await store.readBlob(row.assetHash);
+    if (!row) return undefined;
+    // 文件条目在复制那一刻就存了长边 512 的封面，原样给，不再重编码。
+    if (row.thumbHash) {
+      let saved;
+      try { saved = await store.readBlob(row.thumbHash); } catch { saved = undefined; }
+      if (saved && saved.length && saved.length <= THUMB_MAX_BYTES) {
+        rememberThumb(id, saved);
+        return saved;
+      }
+    }
+    const source = await sourceBytesOf(row);
+    if (!source) return undefined;
     const image = nativeImage.createFromBuffer(source);
     if (image.isEmpty()) return undefined;
     const size = image.getSize();
@@ -346,14 +503,7 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     if (width * height > THUMB_MAX_PIXELS) return undefined;
     const bytes = image.resize({ width, height, quality: 'good' }).toPNG();
     if (bytes.length > THUMB_MAX_BYTES) return undefined;
-    thumbs.set(id, { bytes, size: bytes.length });
-    thumbBytes += bytes.length;
-    while (thumbBytes > THUMB_MAX_BYTES && thumbs.size > 1) {
-      const oldest = thumbs.keys().next().value;
-      const dropped = thumbs.get(oldest);
-      thumbs.delete(oldest);
-      thumbBytes -= dropped?.size || 0;
-    }
+    rememberThumb(id, bytes);
     return bytes;
   }
 
@@ -363,8 +513,9 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     const cached = previews.get(id);
     if (cached) { previews.delete(id); previews.set(id, cached); return cached.bytes; }
     const row = await store.get(id);
-    if (!row || !row.assetHash) return undefined;
-    const source = await store.readBlob(row.assetHash);
+    if (!row) return undefined;
+    const source = await sourceBytesOf(row);
+    if (!source) return undefined;
     const image = nativeImage.createFromBuffer(source);
     if (image.isEmpty()) return undefined;
     const size = image.getSize();
@@ -400,8 +551,8 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     const cached = fullCache.get(id);
     if (cached) { fullCache.delete(id); fullCache.set(id, cached); return cached.bytes; }
     const row = await store.get(id);
-    if (!row || !row.assetHash) return undefined;
-    let bytes = await store.readBlob(row.assetHash);
+    if (!row) return undefined;
+    let bytes = await sourceBytesOf(row);
     if (!bytes || !bytes.length) return undefined;
     // 缓存的可能是 JPEG 原件；页面只认一种格式，这里统一成 PNG。
     if (!(bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)) {
@@ -423,14 +574,21 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
 
   // —— 窄 IPC ——
   wrap('clip:state', async () => stateOf());
-  wrap('clip:list', payload => store.list({
-    query: typeof payload.query === 'string' ? payload.query : undefined,
-    kind: typeof payload.kind === 'string' ? payload.kind : undefined,
-    source: typeof payload.source === 'string' ? payload.source : undefined,
-    favorite: payload.favorite === true,
-    tag: typeof payload.tag === 'string' ? payload.tag : undefined,
-    page: Number.isInteger(payload.page) ? payload.page : 1
-  }));
+  wrap('clip:list', async payload => {
+    const result = await store.list({
+      query: typeof payload.query === 'string' ? payload.query : undefined,
+      kind: typeof payload.kind === 'string' ? payload.kind : undefined,
+      source: typeof payload.source === 'string' ? payload.source : undefined,
+      favorite: payload.favorite === true,
+      tag: typeof payload.tag === 'string' ? payload.tag : undefined,
+      page: Number.isInteger(payload.page) ? payload.page : 1
+    });
+    // GIF 条目按“会动的原文件”展示与复制：先标出来，字节等页面真要显示时再取。
+    for (const row of result?.rows || []) {
+      if (isGifFileEntry(row)) row.animation = true;
+    }
+    return result;
+  });
   wrap('clip:get', async payload => {
     if (!Number.isInteger(payload.id)) throw new Error('记录标识无效');
     const row = await store.get(payload.id);
@@ -439,7 +597,10 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     if (row.files && row.files.length) {
       const fsModule = require('node:fs');
       row.missingFiles = row.files.filter(file => { try { return !fsModule.statSync(file).isFile(); } catch { return true; } });
+      // 原文件不在了但有副本：图还能看、能复制，只是不是原来那份。
+      row.usingBackup = row.missingFiles.length > 0 && Boolean(row.backupHash);
     }
+    if (isGifFileEntry(row)) row.animation = true;
     return row;
   });
   wrap('clip:copy-many', payload => copyMany(Array.isArray(payload.ids) ? payload.ids : [],
@@ -460,6 +621,13 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     if (!Number.isInteger(payload.id) || typeof payload.text !== 'string' || payload.text.length > 4000) throw new Error('备注无效');
     return store.setNote(payload.id, payload.text);
   });
+  // 改文字内容：只收一条字符串，长度上限在存储层再卡一遍；面板里有这一条就重写清单。
+  wrap('clip:text', async payload => {
+    if (!Number.isInteger(payload.id) || typeof payload.value !== 'string') throw new Error('文字内容无效');
+    const row = await store.setText(payload.id, payload.value);
+    if (row?.panelOrder > 0) await syncPanel('text');
+    return row;
+  });
   wrap('clip:tags', payload => {
     if (!Number.isInteger(payload.id) || !Array.isArray(payload.tags) || payload.tags.length > 20) throw new Error('标签无效');
     return store.setTags(payload.id, payload.tags);
@@ -467,6 +635,41 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
   wrap('clip:pinned', payload => {
     if (!Number.isInteger(payload.id) || typeof payload.value !== 'boolean') throw new Error('置顶参数无效');
     return store.setPinned(payload.id, payload.value);
+  });
+  // —— 快捷面板（给话盘按 Ctrl 拖出来用的九格）——
+  // 面板读写是历史的一个视图：条目还是那些条目，只多一个摆放位置。
+  wrap('clip:panel-list', async () => ({ max: model.PANEL_MAX, rows: await store.panelRows() }));
+  wrap('clip:panel-set', async payload => {
+    if (!Number.isInteger(payload.id) || typeof payload.value !== 'boolean') throw new Error('便签墙参数无效');
+    const result = await store.setPanel(payload.id, payload.value);
+    if (result?.changed) {
+      const exported = await syncPanel('set');
+      return { ...result, exported };
+    }
+    return result;
+  });
+  wrap('clip:panel-layout', async payload => {
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const rows = await store.applyLayout(items);
+    const exported = await syncPanel('layout');
+    return { rows, exported };
+  });
+  // 便签墙上现写一句：存成一条新记录（来源记“便签墙”）再贴上去。
+  // 长度与非空由存储层把关，这里只拦个形状。
+  wrap('clip:panel-create', async payload => {
+    if (typeof payload.text !== 'string') throw new Error('写的内容无效');
+    const result = await store.createPanelText(payload.text);
+    const exported = await syncPanel('create');
+    return { ...result, exported };
+  });
+  wrap('clip:panel-image', async ({ order, bytes }) => {
+    if (!Number.isSafeInteger(order) || order < 1 || order > model.PANEL_MAX) throw new Error('便签墙格位无效');
+    if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 32 * 1024 * 1024) {
+      throw new Error('图片无效或超过 32 MB');
+    }
+    const result = await store.createPanelImage(bytes, order);
+    const exported = await syncPanel('image');
+    return { ...result, exported };
   });
   // 批注组列表：只给标题/修订/更新时间，不把组文档塞进列表。
   wrap('clip:groups', () => store.listGroups());
@@ -478,6 +681,11 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
   wrap('clip:thumb', async payload => {
     if (!Number.isInteger(payload.id)) throw new Error('记录标识无效');
     return thumbOf(payload.id) || null;
+  });
+  // GIF 的动态源：列表缩略图与看大图都用它，页面拿到的是原文件字节。
+  wrap('clip:animation', async payload => {
+    if (!Number.isInteger(payload.id)) throw new Error('记录标识无效');
+    return (await animationOf(payload.id)) || null;
   });
   wrap('clip:image', async payload => {
     if (!Number.isInteger(payload.id)) throw new Error('记录标识无效');
@@ -498,9 +706,12 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     try { return await openEditor(bytes); }
     catch (error) { show(); throw error; }
   });
-  wrap('clip:remove', payload => {
+  wrap('clip:remove', async payload => {
     if (!Number.isInteger(payload.id)) throw new Error('记录标识无效');
-    return store.removeHistory(payload.id);
+    const result = await store.removeHistory(payload.id);
+    // 删掉的这条如果原来在面板里，清单要跟着少一格。
+    await syncPanel('remove');
+    return result;
   });
   wrap('clip:stats', () => store.stats());
   wrap('clip:cleanup-preview', async () => {
@@ -514,6 +725,8 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     // 只有明确确认过范围才真删；预检数字与这里用的是同一份设置。
     const result = await store.cleanup({ retentionDays: clipboard.retentionDays, maxHistoryItems: clipboard.maxHistoryItems,
       maxStorageBytes: clipboard.maxStorageBytes });
+    // 清理可能把面板里的条目一起收走，清单按剩下的重写。
+    if (result?.removed) await syncPanel('cleanup');
     await pushState();
     return result;
   });

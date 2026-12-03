@@ -156,10 +156,13 @@ app.whenReady().then(async () => {
     return Boolean(row && row.querySelector('[data-act="copy"]'));
   })()`);
   check('选中后行内出现复制按钮', selected === true);
+  // 单击行本身就是「点一下就用」：先粘一次到原窗口；行内复制是再发一次。
+  check('单击行先走一次粘贴发布', published.length === 1, JSON.stringify(published));
+  const beforeCopy = published.length;
   await run(`document.querySelector('#list .clip-row[aria-selected="true"] [data-act="copy"]').click()`);
   await sleep(400);
-  check('复制打到发布通道', published.length === 1, JSON.stringify(published));
-  check('发布的是原格式负载', JSON.stringify(published[0] || []) === '["png"]', JSON.stringify(published[0]));
+  check('复制打到发布通道', published.length === beforeCopy + 1, JSON.stringify(published));
+  check('发布的是原格式负载', JSON.stringify(published.at(-1) || []) === '["png"]', JSON.stringify(published.at(-1)));
 
   // 点缩略图看大图
   await run(`document.querySelector('#list .clip-thumb.zoomable').click()`);

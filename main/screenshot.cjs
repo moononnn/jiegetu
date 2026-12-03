@@ -2445,7 +2445,15 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
     allowed: (event, payload) => Boolean(editorHost.ocrContext(event, payload?.token)),
     getActive: (event, token) => editorHost.ocrContext(event, token), nativeImage });
 
-  return { start, startDesktop, prepare, isActive: () => Boolean(active), canFinishScroll: () => active?.phase === 'scrolling', getLastFile: () => lastFile,
+  function backgroundQuitBlocker() {
+    if (video?.current() || video?.saved()) return 'video';
+    if (externalEditors.size) return 'image-editor';
+    if (active || suspended.length) return 'capture';
+    return undefined;
+  }
+
+  return { start, startDesktop, prepare, isActive: () => Boolean(active), backgroundQuitBlocker,
+    canFinishScroll: () => active?.phase === 'scrolling', getLastFile: () => lastFile,
     // 剪贴板历史里的图进来编辑：没有截图会话，走上面那套外部文档。
     openExternalEditor,
     getCaptureRequest: scrolling.captureRequest, finishScroll: scrolling.finish,

@@ -80,6 +80,17 @@ test('关系线仍走曲线：缺 quadraticCurveTo 的宿主退回折线，形�
   assert.ok(near(flatPoints[0].x, smoothPoints[0].x) && near(flatPoints[0].y, smoothPoints[0].y), '起点一致');
 });
 
+test('深色自适应：亮度低才换浅框，关系色不动', () => {
+  assert.equal(V.isDarkLuminance(V.luminanceOf(12, 16, 14)), true, '深色窗口算深')
+  assert.equal(V.isDarkLuminance(V.luminanceOf(247, 250, 246)), false, '白底不算深')
+  assert.equal(V.isDarkLuminance(V.luminanceOf(120, 120, 120)), false, '中灰不误判')
+  assert.equal(V.boxColor('same', 0, { onDark: true }), V.PALETTE.chalk, '深底换浅框')
+  assert.equal(V.boxColor('same', 0), V.PALETTE.ink, '浅底仍用墨色')
+  assert.equal(V.boxColor('move', 0, { onDark: true }), V.PALETTE.mint, '关系色本就是亮色，不换')
+  assert.equal(V.boxColor('reference', 0, { onDark: true }), V.PALETTE.pink)
+  assert.equal(V.boxColor('reference', 1, { onDark: true }), V.PALETTE.mint)
+});
+
 test('关系只有两端都在才算成立：same、缺端点、三个目标都不画方向线', () => {
   const rectA = { index: 0, kind: 'region', rect: { x: 0, y: 0, width: 40, height: 40 } };
   const rectB = { index: 1, kind: 'region', rect: { x: 100, y: 0, width: 40, height: 40 } };

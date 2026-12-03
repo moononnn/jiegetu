@@ -7,16 +7,18 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function bootHarness({ failStatusSend = false, loading = false, packaged = false, portableExe, registerFailsFor = [], unregisterThrowsFor = [], loadFails = 0, deferControlLoad = false } = {}) {
+async function bootHarness({ failStatusSend = false, loading = false, packaged = false, portableExe, registerFailsFor = [], unregisterThrowsFor = [], loadFails = 0, deferControlLoad = false, argv = [], defaultApp = false, ownsInstance = true } = {}) {
   const app = new EventEmitter(), handlers = new Map(), windows = [];
-  let quitCalls = 0, active = false, scrolling = false, recording = false, hasReport = false, hooks, diagnosticChanged, tray;
+  let quitCalls = 0, active = false, scrolling = false, recording = false, hasReport = false, hooks, diagnosticChanged, tray, quitBlocker;
+  const lockRequests = [], exits = [];
   let started = 0, finished = 0, desktopStarted = 0, remainingLoadFails = loadFails;
   const sent = [], startOptions = [], shortcuts = new Map(), iconCalls = [], loginCalls = [], logs = [], processHandlers = new Map();
   // 控制页加载挂起：专用于验“加载期间不提前 show 空壳”的顺序。
   let releaseControlLoad;
   const controlLoadGate = deferControlLoad ? new Promise(resolve => { releaseControlLoad = resolve; }) : undefined;
   Object.assign(app, { getPath: () => path.resolve('test-not-written'), setPath() {}, setName() {}, getVersion: () => '0.0.0',
-    requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(), quit() { quitCalls++; },
+    requestSingleInstanceLock: data => (lockRequests.push(data), ownsInstance), whenReady: () => Promise.resolve(), quit() { quitCalls++; },
+    exit(code) { exits.push(code); },
     isPackaged: packaged, getAppPath: () => '/fixture/app',
     setLoginItemSettings(value) { loginCalls.push({ method: 'set', value }); },
     getLoginItemSettings(value) { loginCalls.push({ method: 'get', value }); return { openAtLogin: true }; } });
@@ -67,7 +69,7 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
     nativeImage: { createFromPath: file => { iconCalls.push(file); return { isEmpty: () => false, resize: options => { iconCalls.push(options); return { girlIcon: true }; } }; } } };
   let writing = false;
   const diagnostics = { state: () => ({ recording, writing, hasReport }), end() { recording = false; diagnosticChanged(); }, flush: async () => {} };
-  const screenshot = { isActive: () => active, canFinishScroll: () => scrolling, getLastFile() {}, start(options) { started++; startOptions.push(options); },
+  const screenshot = { isActive: () => active, backgroundQuitBlocker: () => quitBlocker ?? (active ? 'capture' : undefined), canFinishScroll: () => scrolling, getLastFile() {}, start(options) { started++; startOptions.push(options); },
     startDesktop() { desktopStarted++; }, prepare() { prepares++; return Promise.resolve({ prepared: true }); }, dispose() { disposedCount++; },
     finishScroll() { finished++; scrolling = false; }, cancel() { cancelledCount++; } };
   let prepares = 0, disposedCount = 0, cancelledCount = 0;
@@ -82,7 +84,7 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
     dispose: () => { trayMenuCalls.push({ kind: 'dispose' }); }
   };
   const context = { module: { exports: {} }, __dirname: path.resolve(__dirname, '../main'), Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
-    process: { pid: 4242, on(name, fn) { processHandlers.set(name, fn); }, env: { ...process.env, ...(portableExe ? { PORTABLE_EXECUTABLE_FILE: portableExe } : {}) }, execPath: '/fixture/electron.exe', versions: { electron: 'test', chrome: 'test' }, platform: 'win32' }, console,
+    process: { pid: 4242, argv, defaultApp, on(name, fn) { processHandlers.set(name, fn); }, env: { ...process.env, ...(portableExe ? { PORTABLE_EXECUTABLE_FILE: portableExe } : {}) }, execPath: '/fixture/electron.exe', versions: { electron: 'test', chrome: 'test' }, platform: 'win32' }, console,
     require: name => name === 'electron' ? electron : name === 'node:fs' ? { mkdirSync() {}, appendFileSync(file, text) { logs.push({ file, text }); }, existsSync: () => false } :
       name === './tray-menu.cjs' ? { createTrayMenu: options => { trayMenuOptions = options; return trayMenuApi; } } :
       name === './screenshot.cjs' ? { installScreenshot(options) { hooks = options; return screenshot; } } :
@@ -104,8 +106,46 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
     setActive(value) { active = value; }, setScrolling(value) { scrolling = value; }, setWriting(value) { writing = Boolean(value); }, started: () => started, finished: () => finished, sent, startOptions, shortcuts,
     finishLoad(win = windows.at(-1)) { loading = false; win.webContents.emit('did-finish-load'); },
     setRecording(value) { recording = value; }, setHasReport(value) { hasReport = value; }, handlers,
+    lockRequests, exits, setQuitBlocker(value) { quitBlocker = value; },
     desktopStarted: () => desktopStarted };
 }
+
+test('后台退出：第二实例只发送命令，没有常驻实例时也不启动功能', async () => {
+  for (const ownsInstance of [false, true]) {
+    const h = await bootHarness({ argv: ['截个图.exe', '--quit'], ownsInstance });
+    assert.equal(h.lockRequests[0].jiegechangCommand, 'quit');
+    assert.deepEqual(h.exits, [0]);
+    assert.equal(h.tray, undefined);
+    assert.equal(h.handlers.size, 0);
+    assert.equal(h.quitCalls(), 0);
+  }
+  const development = await bootHarness({ argv: ['electron.exe', '.', '--quit'], defaultApp: true, ownsInstance: false });
+  assert.equal(development.lockRequests[0].jiegechangCommand, 'quit');
+});
+
+test('后台退出：有正在处理的结果时拒绝，空闲时走正常 quit', async () => {
+  const h = await bootHarness();
+  const send = command => h.app.emit('second-instance', {}, ['截个图.exe', '--quit'], '.', command);
+  send(undefined); // The raw argv is never used as the received command.
+  h.setActive(true);
+  send({ jiegechangCommand: 'quit' });
+  h.setActive(false);
+  for (const reason of ['video', 'image-editor']) {
+    h.setQuitBlocker(reason);
+    send({ jiegechangCommand: 'quit' });
+  }
+  h.setQuitBlocker(undefined);
+  h.setRecording(true);
+  send({ jiegechangCommand: 'quit' });
+  h.setRecording(false);
+  assert.equal(h.quitCalls(), 0);
+  for (const reason of ['capture', 'video', 'image-editor', 'diagnostics']) {
+    assert.ok(h.logs.some(log => log.text.includes('background-quit-request') && log.text.includes(reason)), reason);
+  }
+  send({ jiegechangCommand: 'quit' });
+  assert.equal(h.quitCalls(), 1);
+  assert.deepEqual(h.exits, []);
+});
 
 test('主题：启动按保存意图设 themeSource，控制页建窗即上色，shot:state 带 theme', async t => {
   const settingsFile = path.join(path.resolve('test-not-written'), '截个长 · 捕获验证', 'settings.json');
@@ -558,13 +598,13 @@ test('生命周期日志同步记录启动、渲染进程消失、子进程消�
   const h = await bootHarness();
   const control = await h.openControl();
   const lines = () => h.logs.filter(entry => entry.file.endsWith('lifecycle.log')).map(entry => JSON.parse(entry.text.trim()));
-  assert.deepEqual(lines().map(line => line.event), ['startup', 'hotkey-register', 'ready'], '启动、快捷键注册成功、界面就绪各写一行');
+  assert.deepEqual(lines().map(line => line.event), ['startup', 'companion-missing', 'hotkey-register', 'ready'], '测试替身没有话盘，仍应注册快捷键并就绪');
   assert.equal(h.prepares(), 1, '界面就绪后不 await 调一次 prepare');
   const startup = lines()[0];
   assert.deepEqual(Object.keys(startup).sort(), ['at', 'chrome', 'electron', 'event', 'packaged', 'pid', 'platform', 'version'].sort());
   assert.equal(startup.pid, 4242); assert.equal(startup.version, '0.0.0'); assert.equal(startup.electron, 'test');
   assert.equal(startup.chrome, 'test'); assert.equal(startup.platform, 'win32'); assert.equal(startup.packaged, false);
-  const register = lines()[1];
+  const register = lines()[2];
   assert.deepEqual({ requested: register.requestedHotkey, hotkey: register.hotkey, ok: register.ok, registered: register.registered, fallback: register.fallback },
     { requested: 'F1', hotkey: 'F1', ok: true, registered: true, fallback: false });
   // 日志现在按 app 级收：不靠哪个窗口自己报，选区/浮条/提示层崩溃同样会落盘。
@@ -574,7 +614,7 @@ test('生命周期日志同步记录启动、渲染进程消失、子进程消�
   h.app.emit('before-quit', { preventDefault() { throw new Error('正常退出不应被拦截'); } });
   h.app.emit('quit', {}, 3);
   h.processHandlers.get('exit')(3);
-  const events = lines().slice(3);
+  const events = lines().slice(4);
   assert.deepEqual(events.map(line => line.event), ['render-process-gone', 'render-process-gone', 'child-process-gone', 'quit', 'exit']);
   assert.deepEqual([events[0].role, events[0].reason, events[0].exitCode], ['control', 'crashed', 5]);
   assert.deepEqual([events[1].role, events[1].reason, events[1].exitCode], ['other', 'oom', 9], '非 control 窗口崩溃也必须留原因');
@@ -594,8 +634,8 @@ test('app quit 未触发时由 process exit 同步补记退出码，不重复写
   const h = await bootHarness();
   h.processHandlers.get('exit')(2);
   const lines = h.logs.filter(entry => entry.file.endsWith('lifecycle.log')).map(entry => JSON.parse(entry.text.trim()));
-  assert.deepEqual(lines.map(line => line.event), ['startup', 'hotkey-register', 'ready', 'process-exit']);
-  assert.equal(lines[3].exitCode, 2);
+  assert.deepEqual(lines.map(line => line.event), ['startup', 'companion-missing', 'hotkey-register', 'ready', 'process-exit']);
+  assert.equal(lines.at(-1).exitCode, 2);
 });
 
 test('F1 回调与快捷键注册都留一行固定字段，无页外文本', async () => {
@@ -1202,4 +1242,42 @@ test('截图结束后排一次托盘预热：忙时跳过、退出取消，publi
   h.app.emit('before-quit', { preventDefault() {} });
   await new Promise(resolve => setTimeout(resolve, 1900));
   assert.equal(prewarmCalls(), 1, '退出时取消排队');
+});
+
+
+// —— 伴随热键：主键是单键时再挂一个 Ctrl+同键，按住 Ctrl 唤话盘也能截图 ——
+test('单键热键同时挂一个 Ctrl+同键，触发时日志记的是组合键', async () => {
+  const h = await bootHarness();
+  assert.equal(h.shortcuts.has('F1'), true, '主键照常注册');
+  assert.equal(h.shortcuts.has('Control+F1'), true, '伴随键也要注册上');
+  const before = h.started();
+  h.shortcuts.get('Control+F1')();
+  assert.equal(h.started(), before + 1, '伴随键能拉起截图');
+  const triggers = h.logs.filter(entry => entry.file.endsWith('lifecycle.log'))
+    .map(entry => JSON.parse(entry.text.trim())).filter(line => line.event === 'hotkey-trigger');
+  assert.equal(triggers.at(-1).hotkey, 'Control+F1');
+});
+
+test('伴随键被别的程序占着时，主键照常可用', async () => {
+  const h = await bootHarness({ registerFailsFor: ['Control+F1'] });
+  assert.equal(h.shortcuts.has('F1'), true);
+  assert.equal(h.shortcuts.has('Control+F1'), false);
+  const before = h.started();
+  h.shortcuts.get('F1')();
+  assert.equal(h.started(), before + 1);
+});
+
+test('热键改成带修饰键的组合后不再挂伴随键', async t => {
+  // 这条会把热键存进共用的 settings.json，跑完必须还原：否则下一次开跑时所有用例都从 Ctrl+Alt+S 起步。
+  t.after(() => {
+    const file = path.join(path.resolve('test-not-written'), '截个长 · 捕获验证', 'settings.json');
+    try { require('../main/settings.cjs').createSettings({ file }).update({ hotkey: 'F1' }, { strict: true }); } catch { /* 忽略 */ }
+  });
+  const h = await bootHarness();
+  const web = (await h.openControl()).webContents;
+  const event = { sender: web, senderFrame: web.mainFrame };
+  h.handlers.get('shot:set-hotkey')(event, 'Ctrl+Alt+S');
+  assert.equal(h.shortcuts.has('Ctrl+Alt+S'), true);
+  assert.deepEqual([...h.shortcuts.keys()].filter(key => key.startsWith('Control+')), [], '组合键不再叠一层 Ctrl');
+  assert.equal(h.shortcuts.has('F1'), false, '旧主键已卸');
 });

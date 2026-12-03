@@ -10,10 +10,13 @@
   <svg data-icon="paste" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5H5.5A1.5 1.5 0 0 0 4 6v9.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H13"/><rect x="7" y="2.8" width="6" height="3.4" rx="1.1"/></svg>
   <svg data-icon="copy" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="8.5" height="8.5" rx="1.6"/><path d="M12.5 7V5.1A1.1 1.1 0 0 0 11.4 4H5.1A1.1 1.1 0 0 0 4 5.1v6.3A1.1 1.1 0 0 0 5.1 12.5H7"/></svg>
   <svg data-icon="remove" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 6h11M8 6V4.4h4V6M6.5 6l.7 9.1a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9L13.5 6"/></svg>
+  <svg data-icon="image" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8"/><circle cx="8" cy="8.6" r="1.3"/><path d="M4.2 13.4 7.6 10l2.4 2.2 2.1-1.9 3.6 3.5"/></svg>
+  <svg data-icon="edit" viewBox="0 0 20 20" aria-hidden="true"><path d="M13.2 3.9a1.8 1.8 0 0 1 2.5 0l.4.4a1.8 1.8 0 0 1 0 2.5L7.6 15.3l-3.4.9.9-3.4z"/><path d="M12.2 5l2.8 2.8"/></svg>
+  <svg data-icon="panel" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.6" y="3.6" width="5.2" height="5.2" rx="1.2"/><rect x="11.2" y="3.6" width="5.2" height="5.2" rx="1.2"/><rect x="3.6" y="11.2" width="5.2" height="5.2" rx="1.2"/><rect x="11.2" y="11.2" width="5.2" height="5.2" rx="1.2"/></svg>
 </template>
 <header class="window-titlebar">
   <div class="window-titlebar-drag"><span class="window-titlebar-text">剪贴板</span></div>
-  <button type="button" class="window-titlebar-action" id="close" title="关闭剪贴板面板" aria-label="关闭剪贴板面板">
+  <button type="button" class="window-titlebar-action" id="close" data-tip="关闭剪贴板面板" aria-label="关闭剪贴板面板">
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
   </button>
 </header>
@@ -25,7 +28,7 @@
         <svg class="clip-search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.2"/><path d="M13 13l4 4"/></svg>
         <input id="search" type="search" placeholder="搜索内容、备注或来源" autocomplete="off" spellcheck="false" aria-label="搜索历史">
       </div>
-      <button type="button" class="clip-icon-button" id="openSettings" title="记录与容量" aria-label="记录与容量设置">
+      <button type="button" class="clip-icon-button" id="openSettings" data-tip="记录与容量" aria-label="记录与容量设置">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 6h6M13.5 6h3M3.5 10h2M9.5 10h7M3.5 14h6M13.5 14h3"/><circle cx="11.5" cy="6" r="1.7"/><circle cx="7.5" cy="10" r="1.7"/><circle cx="11.5" cy="14" r="1.7"/></svg>
       </button>
     </div>
@@ -34,6 +37,7 @@
       <nav class="clip-tabs" role="tablist" aria-label="分类">
         <button type="button" role="tab" data-tab="history" aria-selected="true">历史</button>
         <button type="button" role="tab" data-tab="favorite" aria-selected="false">收藏</button>
+        <button type="button" role="tab" data-tab="panel" aria-selected="false">便签墙</button>
         <button type="button" role="tab" data-tab="groups" aria-selected="false">批注组</button>
       </nav>
       <div class="clip-kinds" id="kinds" role="group" aria-label="只看某一类">
@@ -61,6 +65,12 @@
   </section>
 
   <section class="clip-list" id="list" role="listbox" aria-label="剪贴板历史" tabindex="0"></section>
+  <!-- 便于相用：话盘按 Ctrl 拖出来的那九格，这里只管贴哪几张、什么顺序。 -->
+  <section class="clip-panel" id="panelBoard" hidden>
+    <p class="clip-panel-hint" id="panelHint"></p>
+    <div class="clip-panel-grid" id="panelGrid" role="list" aria-label="便签墙九格"></div>
+    <input id="panelImageInput" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp" hidden>
+  </section>
   <section class="clip-empty" id="empty" hidden></section>
   <div class="clip-toast" id="toast" role="status" aria-live="polite" hidden></div>
 
@@ -87,7 +97,7 @@
 
   <div class="clip-lightbox" id="lightbox" role="dialog" aria-label="图片预览" hidden>
     <div class="clip-lightbox-head">
-      <button id="lightboxBack" type="button" class="ghost" title="只退出图片预览（Esc）">
+      <button id="lightboxBack" type="button" class="ghost" data-tip="只退出图片预览（Esc）">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3m4-4L3 8l4 4"/></svg>返回列表
       </button>
     </div>
@@ -97,10 +107,10 @@
     <div class="clip-lightbox-bar">
       <span id="lightboxMeta"></span>
       <div class="clip-lightbox-tools">
-        <button type="button" class="ghost" id="zoomOut" title="缩小（滚轮也行）">－</button>
-        <button type="button" class="ghost" id="zoomReset" title="回到适应窗口">适应</button>
-        <button type="button" class="ghost" id="zoomIn" title="放大（滚轮也行）">＋</button>
-        <button type="button" class="ghost" id="lightboxEdit" title="在编辑页里批注、裁切、遮盖">编辑图片</button>
+        <button type="button" class="ghost" id="zoomOut" data-tip="缩小（滚轮也行）">－</button>
+        <button type="button" class="ghost" id="zoomReset" data-tip="回到适应窗口">适应</button>
+        <button type="button" class="ghost" id="zoomIn" data-tip="放大（滚轮也行）">＋</button>
+        <button type="button" class="ghost" id="lightboxEdit" data-tip="在编辑页里批注、裁切、遮盖">编辑图片</button>
       </div>
     </div>
   </div>
@@ -189,5 +199,25 @@
       </footer>
     </section>
   </div>
+  <div class="clip-modal" id="textModal" hidden>
+    <section class="clip-modal-card" role="dialog" aria-modal="true" aria-labelledby="textTitle">
+      <header class="clip-modal-head">
+        <h2 id="textTitle">修改内容</h2>
+        <button type="button" class="clip-modal-close" id="textClose" aria-label="关闭">×</button>
+      </header>
+      <div class="clip-modal-body">
+        <div class="clip-section">
+          <textarea id="textInput" rows="12" spellcheck="false" placeholder="这条要变成什么"></textarea>
+          <p class="clip-section-hint">改完这条就存成纯文本，原来的格式不会保留；收藏和备注不受影响。</p>
+        </div>
+        <p class="clip-hint" id="textHint"></p>
+      </div>
+      <footer class="clip-modal-foot">
+        <button type="button" class="primary" id="textSave">保存修改</button>
+        <button type="button" class="ghost" id="textCancel">取消</button>
+      </footer>
+    </section>
+  </div>
 </main>
+<div class="clip-tip" id="clipTip" hidden></div>
 </body></html>

@@ -6,7 +6,10 @@ const path = require('node:path');
 const { gifencAllowlist, mediabunnyAllowlist } = require('./verify-review-build.cjs');
 
 const DEFAULT_ROOT = path.resolve(__dirname, '..');
-const HELPERS = Object.freeze(['wgc-capture.exe', 'wgc-record.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe']);
+const HELPERS = Object.freeze(['wgc-capture.exe', 'wgc-record.exe', 'cursor-tracker.exe', 'gdi-capture.exe', 'gif-clipboard.exe', 'ocr-helper.exe', 'clipboard-helper.exe']);
+// 便签墙（快捷面板）小窗：随程序起停的独立程序，加出厂空白配置与纸底皮肤。
+const COMPANION_FILES = Object.freeze(['companion/huapan/huapan.exe', 'companion/huapan/config.json']);
+const COMPANION_PAPER_DIR = 'companion/huapan/paper';
 const X64_MACHINE = 0x8664;
 
 // CLI 传字符串；beforePack 传 context，兼容 context.appDir 与 context.packager.appDir。
@@ -47,9 +50,8 @@ function assertFile(root, relative) {
 }
 
 // 只读 PE 头：MZ → e_lfanew → PE 签名 → COFF machine。错误信息只用相对路径。
-function peMachine(root, helper) {
-  const relative = `native/${helper}`;
-  const file = path.join(root, 'native', helper);
+function peMachine(root, relative) {
+  const file = path.join(root, relative);
   let stat;
   try { stat = fs.statSync(file); } catch { throw new Error(`缺少 ${relative}`); }
   if (!stat.isFile()) throw new Error(`缺少 ${relative}`);
@@ -95,10 +97,22 @@ function checkRelease(options = {}) {
   }
 
   for (const helper of HELPERS) {
-    const machine = peMachine(root, helper);
+    const machine = peMachine(root, 'native/' + helper);
     if (machine !== X64_MACHINE) {
       throw new Error(`native/${helper} 不是 x64 PE（machine=0x${machine.toString(16)}）`);
     }
+  }
+
+  // 便签墙小窗与它的皮肤：缺了安装包里就没有快捷面板，也不能靠“出包后才发现”。
+  for (const file of COMPANION_FILES) assertFile(root, file);
+  const companionPaper = path.join(root, COMPANION_PAPER_DIR);
+  let paperFiles = [];
+  try { paperFiles = fs.readdirSync(companionPaper).filter(name => name.toLowerCase().endsWith('.png')); }
+  catch { throw new Error(`缺少 ${COMPANION_PAPER_DIR}/*.png`); }
+  if (!paperFiles.length) throw new Error(`缺少 ${COMPANION_PAPER_DIR}/*.png`);
+  const companionMachine = peMachine(root, COMPANION_FILES[0]);
+  if (companionMachine !== X64_MACHINE) {
+    throw new Error(`${COMPANION_FILES[0]} 不是 x64 PE（machine=0x${companionMachine.toString(16)}）`);
   }
 
   // 复用既有固定依赖校验：gifenc 版本、MIT 许可、lock 一致性和逐文件清单。
@@ -119,7 +133,7 @@ function checkRelease(options = {}) {
 
   assertFile(root, 'THIRD-PARTY-NOTICES.md');
 
-  return { ok: true, version, helpers: HELPERS.slice(), gifencFiles, mediabunnyFiles };
+  return { ok: true, version, helpers: HELPERS.slice(), gifencFiles, mediabunnyFiles, companionPaper: paperFiles.length };
 }
 
 function beforePack(context) {
@@ -130,6 +144,8 @@ function beforePack(context) {
 // 现有测试的 { checkRelease, beforePack, HELPERS } 解构保持不变。
 beforePack.DEFAULT_ROOT = DEFAULT_ROOT;
 beforePack.HELPERS = HELPERS;
+beforePack.COMPANION_FILES = COMPANION_FILES;
+beforePack.COMPANION_PAPER_DIR = COMPANION_PAPER_DIR;
 beforePack.X64_MACHINE = X64_MACHINE;
 beforePack.resolveRoot = resolveRoot;
 beforePack.checkRelease = checkRelease;
@@ -140,7 +156,7 @@ module.exports = beforePack;
 if (require.main === module) {
   try {
     const report = checkRelease({ root: process.argv[2] || DEFAULT_ROOT });
-    console.log(`发布预检通过：版本 ${report.version}，${report.helpers.length} 个原生 helper，gifenc 许可已核，Mediabunny ${report.mediabunnyFiles.length} 个文件已核。`);
+    console.log(`发布预检通过：版本 ${report.version}，${report.helpers.length} 个原生 helper，便签墙组件与 ${report.companionPaper} 张纸底素材齐全，gifenc 许可已核，Mediabunny ${report.mediabunnyFiles.length} 个文件已核。`);
   } catch (error) {
     console.error(`发布预检未通过：${error.message}`);
     process.exitCode = 1;

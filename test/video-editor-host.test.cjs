@@ -33,11 +33,16 @@ function setup(exportVideo, resolveVideoExporter, options = {}) {
   }
   return { handlers, windows, writes, api, monitor, event, start, setCancel: x => { cancelSave = x; }, setConfirm: x => { confirm = x; } };
 }
+// 编辑器窗口按 URL 找：叠加层是后来加的窗口，写死下标会随窗口增减错位。
+const editorOf = h => h.windows.find(w => typeof w.file === 'string' && /video-editor\.html$/i.test(w.file));
+// 开录后的基础窗口：surface / hidden / bar 三扇，加上屏幕叠加层（focusable:false，不进采集）。
+const BASE_WINDOWS = 4;
+
 const range = { durationMs: 10000, startMs: 1000, endMs: 9000, cutStartMs: 3000, cutEndMs: 4000 };
 
 test('authenticated single load, frame denial and no export of renderer supplied bytes', async () => {
   const h = setup(async () => ({ bytes: bytes(), extension: 'webm', mimeType: 'video/webm' }));
-  await h.start(); const editor = h.windows[3], e = h.event(editor);
+  await h.start(); const editor = editorOf(h), e = h.event(editor);
   assert.equal(editor.options.webPreferences.sandbox, true); assert.equal(editor.options.webPreferences.nodeIntegration, false);
   assert.equal(editor.options.minWidth, 480); assert.equal(editor.options.minHeight, 520);
   assert.equal(editor.options.frame, false, '自绘标题栏：不要系统标题栏');
@@ -62,7 +67,7 @@ test('authenticated single load, frame denial and no export of renderer supplied
 test('injected export receives copy and normalized half-open plan, then saves validated own bytes', async () => {
   let observed;
   const h = setup(async input => { observed = input; input.original.bytes[0] = 0; const out = bytes(); out[8] = 7; return { bytes: out, extension:'webm', mimeType:'video/webm' }; });
-  await h.start(); const e = h.event(h.windows[3]);
+  await h.start(); const e = h.event(editorOf(h));
   h.setCancel(true); const canceled = await h.handlers['video-editor:export'](e, range);
   assert.equal(canceled.canceled, true); assert.deepEqual(h.api.saved().bytes, bytes());
   assert.deepEqual(observed.plan.ranges, [{ startMs:1000,endMs:3000 },{ startMs:4000,endMs:9000 }]);
@@ -73,7 +78,7 @@ test('injected export receives copy and normalized half-open plan, then saves va
 
 test('export failure, invalid output, close cancellation and no-op preserve original', async () => {
   let calls = 0; const h = setup(async () => { calls++; return { bytes: new Uint8Array([1]), extension:'webm', mimeType:'video/webm' }; });
-  await h.start(); const e = h.event(h.windows[3]);
+  await h.start(); const e = h.event(editorOf(h));
   assert.equal((await h.handlers['video-editor:export'](e, range)).saved, false);
   assert.deepEqual(h.api.saved().bytes, bytes());
   assert.equal((await h.handlers['video-editor:close'](e)).confirmationRequired, true);
@@ -86,7 +91,7 @@ test('export failure, invalid output, close cancellation and no-op preserve orig
 
 test('after export fails the editor close button discards only after confirmation', async () => {
   const h = setup(async () => { throw new Error('export failed'); });
-  await h.start(); const editor = h.windows[3], e = h.event(editor);
+  await h.start(); const editor = editorOf(h), e = h.event(editor);
   assert.equal((await h.handlers['video-editor:export'](e, range)).saved, false);
   assert.equal((await h.handlers['video-editor:close'](e)).confirmationRequired, true);
   assert.equal(editor.isDestroyed(), false);
@@ -99,7 +104,7 @@ test('after export fails the editor close button discards only after confirmatio
 
 test('thrown exporter error and unexpected editor destruction keep original retryable', async () => {
   const h = setup(async () => { throw new Error('encoder failed'); });
-  await h.start(); const editor = h.windows[3], e = h.event(editor);
+  await h.start(); const editor = editorOf(h), e = h.event(editor);
   assert.equal((await h.handlers['video-editor:export'](e, range)).saved, false);
   editor.destroy();
   assert.deepEqual(h.api.saved().bytes, bytes());
@@ -111,10 +116,10 @@ test('thrown exporter error and unexpected editor destruction keep original retr
 
 test('trial resolver invalid or absent preserves immediate original save; valid opens editor', async () => {
   const invalid = setup(undefined, async () => null); assert.equal((await invalid.start()).saved,true);
-  assert.equal(invalid.windows.length,3); assert.deepEqual(invalid.writes[0],bytes());
+  assert.equal(invalid.windows.length,BASE_WINDOWS); assert.deepEqual(invalid.writes[0],bytes());
   const throws = setup(undefined, async () => { throw new Error('bad configuration'); }); assert.equal((await throws.start()).saved,true);
   const enabled = setup(undefined, async () => async () => ({ bytes:bytes(), extension:'webm', mimeType:'video/webm' }));
-  assert.equal((await enabled.start()).editing,true); assert.equal(enabled.windows.length,4); enabled.api.dispose();
+  assert.equal((await enabled.start()).editing,true); assert.equal(enabled.windows.length,BASE_WINDOWS+1); enabled.api.dispose();
 });
 
 test('power interruption during trial validation keeps original for retry', async () => {
@@ -128,7 +133,7 @@ test('power interruption during trial validation keeps original for retry', asyn
 
 test('cleanup failure is visible and original remains saveable', async () => {
   const h=setup(async()=>{const error=new Error('cleanup');error.code='TRIAL_CLEANUP_FAILED';throw error});
-  await h.start();const e=h.event(h.windows[3]);
+  await h.start();const e=h.event(editorOf(h));
   assert.match((await h.handlers['video-editor:export'](e,range)).message,/临时文件/);
   assert.deepEqual(h.api.saved().bytes,bytes());
   assert.equal((await h.handlers['video-editor:save-original'](e)).saved,true);
@@ -136,18 +141,18 @@ test('cleanup failure is visible and original remains saveable', async () => {
 
 test('power aborts export without losing original; missing exporter saves immediately', async () => {
   let unblock; const h = setup(input => new Promise(resolve => { unblock = () => resolve({ bytes: bytes(), extension:'webm', mimeType:'video/webm' }); input.signal.addEventListener('abort', unblock); }));
-  await h.start(); const e = h.event(h.windows[3]);
+  await h.start(); const e = h.event(editorOf(h));
   const pending = h.handlers['video-editor:export'](e, range); h.monitor.emit('suspend');
   assert.equal((await pending).saved, false); assert.deepEqual(h.api.saved().bytes, bytes()); h.api.dispose();
   const legacy = setup(undefined); assert.equal((await legacy.start()).saved, true);
-  assert.equal(legacy.windows.length, 3); assert.deepEqual(legacy.writes[0], bytes());
+  assert.equal(legacy.windows.length, BASE_WINDOWS); assert.deepEqual(legacy.writes[0], bytes());
 });
 
 test('多段删除：cuts 数组直接进导出计划，重叠/相邻先合并', async () => {
   let seen;
   const h = setup(async request => { seen = request; return { bytes: bytes(), extension: 'webm', mimeType: 'video/webm' }; });
   try {
-    await h.start(); const e = h.event(h.windows[3]);
+    await h.start(); const e = h.event(editorOf(h));
     const result = await h.handlers['video-editor:export'](e, { durationMs: 10000, startMs: 1000, endMs: 9000,
       cuts: [{ startMs: 4000, endMs: 4500 }, { startMs: 2500, endMs: 3000 }, { startMs: 4300, endMs: 5000 }] });
     assert.equal(result.saved, true);
@@ -159,7 +164,7 @@ test('多段删除：cuts 数组直接进导出计划，重叠/相邻先合并',
 test('非法剪辑计划：混用/超过 24 段/删空/未知字段都给固定代码与中文原因，原片不动', async () => {
   const h = setup(async () => ({ bytes: bytes(), extension: 'webm', mimeType: 'video/webm' }));
   try {
-    await h.start(); const e = h.event(h.windows[3]);
+    await h.start(); const e = h.event(editorOf(h));
     const send = extra => h.handlers['video-editor:export'](e, { durationMs: 10000, startMs: 1000, endMs: 9000, ...extra });
     const mixed = await send({ cutStartMs: 3000, cutEndMs: 4000, cuts: [] });
     assert.equal(mixed.code, 'timeline-invalid');
@@ -181,7 +186,7 @@ test('导出器错误映射成固定代码，未知错误兜底 export-failed', 
   for (const [raw, expected] of [['export-audio', 'export-audio'], ['export-timing', 'export-timing'], ['export-tool', 'export-tool'], ['export-encoder', 'export-encoder'], ['WEIRD', 'export-failed'], ['TRIAL_CLEANUP_FAILED', 'export-cleanup']]) {
     const h = setup(async () => { const error = new Error('内部细节'); error.code = raw; throw error; });
     try {
-      await h.start(); const e = h.event(h.windows[3]);
+      await h.start(); const e = h.event(editorOf(h));
       const result = await h.handlers['video-editor:export'](e, { durationMs: 10000, startMs: 1000, endMs: 9000, cuts: [] });
       assert.equal(result.code, expected, raw);
       assert.equal(result.saved, false);
@@ -197,7 +202,7 @@ test('保存失败：同名文件给 disk-exists，写入失败给 disk-write', 
     error.code = code;
     const h = setup(async () => ({ bytes: bytes(), extension: 'webm', mimeType: 'video/webm' }), undefined, { writeError: error });
     try {
-      await h.start(); const e = h.event(h.windows[3]);
+      await h.start(); const e = h.event(editorOf(h));
       const result = await h.handlers['video-editor:save-original'](e);
       assert.equal(result.saved, false);
       assert.equal(result.code, expected);
@@ -215,7 +220,7 @@ test('时间轴导出失败：固定总码+白名单子码+粗粒度数值指标
   const lifecycle = [];
   const h = make('export-timing', 'video-gap-large', { video: 1, gapMs: 123 }, lifecycle);
   await h.start();
-  const r = await h.handlers['video-editor:export'](h.event(h.windows[3]), plan);
+  const r = await h.handlers['video-editor:export'](h.event(editorOf(h)), plan);
   assert.equal(r.saved, false);
   assert.equal(r.code, 'export-timing');
   assert.equal(r.subcode, 'video-gap-large');
@@ -232,7 +237,7 @@ test('时间轴导出失败：固定总码+白名单子码+粗粒度数值指标
   const life2 = [];
   const h2 = make('export-audio', 'evil', { path: 'C:\\secret', gapMs: 5 }, life2);
   await h2.start();
-  const r2 = await h2.handlers['video-editor:export'](h2.event(h2.windows[3]), plan);
+  const r2 = await h2.handlers['video-editor:export'](h2.event(editorOf(h2)), plan);
   assert.equal(r2.code, 'export-audio');
   assert.equal(r2.subcode, undefined, '非白名单子码不放行');
   assert.equal(r2.metrics, undefined);
@@ -241,7 +246,7 @@ test('时间轴导出失败：固定总码+白名单子码+粗粒度数值指标
   const life3 = [];
   const h3 = make('export-audio', 'audio-frame-drift-cumulative', { overlapCount: 497, rate: 48000, path: 'C:\\secret', stderr: 'raw' }, life3);
   await h3.start();
-  const r3 = await h3.handlers['video-editor:export'](h3.event(h3.windows[3]), plan);
+  const r3 = await h3.handlers['video-editor:export'](h3.event(editorOf(h3)), plan);
   assert.equal(r3.subcode, 'audio-frame-drift-cumulative');
   assert.deepEqual(r3.metrics, { overlapCount: 497, rate: 48000 }, '私有/非数值指标被净化');
   assert.ok(!JSON.stringify(r3).includes('secret'));

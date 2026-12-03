@@ -13,6 +13,8 @@ const MAX_EDGE = 4096;
 // 与原生录制用途（record）和控制页的上限保持一致：超过就录不了，也显示不了。
 const MAX_PIXELS = 4_000_000;
 const MAX_RECORD_MS = 30000;
+// 帧间隔：20 帧时光带和烟花才连得上；改回 100ms 就是 10 帧，动作会明显跳格，
+// 好处是同样时长体积减半。这个值就是录制帧率开关。
 const FRAME_INTERVAL_MS = 100;
 const MAX_GIF_BYTES = 48 * 1024 * 1024;
 // 隐藏冻结窗到第一次取帧之间给 DWM 的恢复时间：不等这一拍，首帧很可能还是那张冻结底图。
@@ -178,15 +180,24 @@ function installRecording(options = {}) {
     return region;
   }
 
-  // 控制条必须整块在工作区内且完全不压选区：本轮不再用内容排除把控件压进 ROI。
+  // 控制条允许整块在工作区内；放不下时退到工作区外、屏幕内的任务栏带（那里永远在录制范围外）。
+  // 两种位置都由 placeBar 决定，这里只按那一份口径判：不压选区，且不越出本次允许的边界。
+  function barLimitOf(placement, area, bounds) {
+    const inside = placement.x >= area.x && placement.y >= area.y &&
+      placement.x + placement.width <= area.x + area.width &&
+      placement.y + placement.height <= area.y + area.height;
+    return inside ? area : bounds;
+  }
+
   function barSafe(rec) {
     const bar = rec.bar;
     if (!bar || bar.isDestroyed()) return false;
-    const bounds = bar.getBounds(), area = rec.barArea, roi = rec.roi;
+    const bounds = bar.getBounds(), limit = rec.barLimit || rec.barArea, roi = rec.roi;
     if (!RECT_KEYS.every(key => Number.isInteger(bounds[key])) || bounds.width <= 0 || bounds.height <= 0) return false;
-    if (bounds.x < area.x - BOUNDS_TOLERANCE || bounds.y < area.y - BOUNDS_TOLERANCE ||
-        bounds.x + bounds.width > area.x + area.width + BOUNDS_TOLERANCE ||
-        bounds.y + bounds.height > area.y + area.height + BOUNDS_TOLERANCE) return false;
+    if (!limit || !RECT_KEYS.every(key => Number.isFinite(limit[key]))) return false;
+    if (bounds.x < limit.x - BOUNDS_TOLERANCE || bounds.y < limit.y - BOUNDS_TOLERANCE ||
+        bounds.x + bounds.width > limit.x + limit.width + BOUNDS_TOLERANCE ||
+        bounds.y + bounds.height > limit.y + limit.height + BOUNDS_TOLERANCE) return false;
     return !overlaps(bounds, roi);
   }
 
@@ -226,11 +237,14 @@ function installRecording(options = {}) {
       ];
       for (const band of bands) {
         if (band.width < size.width || band.height < size.height) continue;
-        return {
+        const rect = {
           x: Math.round(band.x + (band.width - size.width) / 2),
           y: Math.round(band.y + (band.height - size.height) / 2),
           width: size.width, height: size.height
         };
+        // 带子也可能整块落在选区里（选区盖住了任务栏）：那条会被录进成品，不能当退路。
+        if (overlaps(rect, roi)) continue;
+        return rect;
       }
     }
     throw new Error('录制区域外放不下控制条，请缩小选区');
@@ -537,6 +551,7 @@ function installRecording(options = {}) {
     const area = rec.env.display.workArea;
     const placement = placeBar(area, rec.roi, BAR_SIZE, rec.env.display.bounds);
     rec.barArea = area;
+    rec.barLimit = barLimitOf(placement, area, rec.env.display.bounds);
     rec.placement = placement;
     const bar = createBarWindow(current, rec, placement);
     const barRect = physicalBarRect(rec.env, placement);
@@ -673,8 +688,10 @@ function installRecording(options = {}) {
   async function layoutBar(current, rec) {
     const bar = rec.bar;
     if (!bar || bar.isDestroyed()) return false;
-    const placement = placeBar(rec.barArea || rec.env.display.workArea, rec.roi, BAR_SIZE, rec.env.display.bounds);
+    const area = rec.barArea || rec.env.display.workArea;
+    const placement = placeBar(area, rec.roi, BAR_SIZE, rec.env.display.bounds);
     rec.placement = placement;
+    rec.barLimit = barLimitOf(placement, area, rec.env.display.bounds);
     bar.setBounds(placement);
     const barRect = physicalBarRect(rec.env, placement);
     if (barRect) {

@@ -40,7 +40,7 @@ function harness({ platform = 'win32', workArea = { x: 0, y: 0, width: 1920, hei
   class BrowserWindow {
     constructor(options) { this.options = options; this.messages = []; this.webContents = { mainFrame: {}, getURL: () => this.file ? pathToFileURL(this.file).href : '', send: (channel, payload) => this.messages.push({ channel, payload }), on() {}, setWindowOpenHandler() {} };
       this.isDestroyed = () => Boolean(this.destroyed); this.destroy = () => { this.destroyed = true; }; this.on = () => {};
-      this.showInactive = () => { this.shown = true; }; this.isVisible = () => Boolean(this.shown); this.setTitle = title => { this.title = title; }; this.setIgnoreMouseEvents = flag => { this.ignoresMouse = flag; }; this.setAlwaysOnTop = (flag, level) => { this.topmost = { flag, level }; }; this.setContentProtection = flag => { this.contentProtected = flag; };
+      this.showInactive = () => { this.shown = true; this.hidden = false; }; this.isVisible = () => Boolean(this.shown); this.setTitle = title => { this.title = title; }; this.setIgnoreMouseEvents = flag => { this.ignoresMouse = flag; }; this.setAlwaysOnTop = (flag, level) => { this.topmost = { flag, level }; }; this.setContentProtection = flag => { this.contentProtected = flag; }; this.hide = () => { this.hidden = true; this.shown = false; };
       this.getBounds = () => ({ x: options.x, y: options.y, width: options.width + (clampMask && options.transparent ? 1 : 0), height: options.height });
       this.loadFile = async (file, query) => { this.file = file; this.query = query; }; this.webContents.executeJavaScript = async (script, gesture) => { if (options.transparent) return { ready: true, width: options.width + (viewportChanges && this.shown ? 1 : 0), height: options.height }; this.boot = {script,gesture}; }; calls.windows.push(this); }
   }
@@ -73,7 +73,9 @@ test('开始录制：开一扇隐藏录制页和一扇选区外的指示条', as
   const { calls, ipcMain, install, session } = harness();
   const result = await ipcMain.handlers['shot:video-begin']({}, { rect: { x: 1, y: 1, width: 10, height: 10 }, systemAudio: false, microphone: false });
   assert.equal(result.started, true);
-  assert.equal(calls.windows.length, 3);
+  // 叠加层是就绪之后异步建的，不等这个 tick 数不到它。
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.windows.length, 4, '录制页 + 指示条 + 遮罩层 + 屏幕叠加层');
   assert.deepEqual(session.partitions, [PARTITION], '录制页必须跑在专用分区里');
   assert.equal(calls.windows[0].options.show, false, '录制页必须隐藏，否则会被自己的录屏拍进去');
   assert.equal(calls.windows[1].options.alwaysOnTop, true);
@@ -82,6 +84,13 @@ test('开始录制：开一扇隐藏录制页和一扇选区外的指示条', as
   assert.equal(calls.windows[1].options.backgroundColor, '#00000000', '窗口不铺底色');
   assert.match(calls.windows[0].file, /video-recorder\.html$/);
   assert.match(calls.windows[1].file, /video-indicator\.html$/);
+  // 叠加层：画在选区上方，但鼠标穿透、不进任务栏、也不进采集。
+  const overlay = calls.windows.find(win => /video-overlay\.html$/.test(win.file || ''));
+  assert.ok(overlay, '应当建出一扇屏幕叠加层');
+  assert.equal(overlay.ignoresMouse, true, '叠加层鼠标穿透');
+  assert.equal(overlay.contentProtected, true, '叠加层不进采集画面');
+  assert.equal(overlay.options.show, false, '叠加层建好先别显示');
+  assert.notEqual(overlay.shown, true, '备录阶段屏幕上不能有特效');
   assert.equal(calls.windows[0].boot, undefined, '准备阶段不得自动开始');
   const indicator = calls.windows[1];
   assert.equal(await ipcMain.handlers['video:action']({ sender: indicator.webContents, senderFrame: indicator.webContents.mainFrame }, 'start'), true);
@@ -91,6 +100,7 @@ test('开始录制：开一扇隐藏录制页和一扇选区外的指示条', as
   const click = action => ipcMain.handlers['video:action']({ sender: indicator.webContents, senderFrame: indicator.webContents.mainFrame }, action);
   assert.equal(await click('pause'), false);
   assert.equal(ipcMain.handlers['video:state'](event, { state: 'recording' }), true);
+  assert.equal(overlay.shown, true, '真正开录时才显示叠加层');
   assert.equal(await click('pause'), true);
   assert.equal(recorder.messages.at(-1).channel, 'video:pause');
   ipcMain.handlers['video:state'](event, { state: 'paused' });
@@ -100,6 +110,7 @@ test('开始录制：开一扇隐藏录制页和一扇选区外的指示条', as
   ipcMain.handlers['video:state'](event, { state: 'resumed' });
   assert.equal(await click('stop'), true);
   assert.equal(recorder.messages.at(-1).channel, 'video:stop');
+  assert.equal(overlay.hidden, true, '停止后立刻收起叠加层，保存期间不再画');
   assert.equal(calls.ownerHidden, true);
   // 指示条不得压住选区。
   const spot = calls.windows[1].options;

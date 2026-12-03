@@ -3,8 +3,8 @@ const { app, BrowserWindow, ipcMain, desktopCapturer, screen, session, globalSho
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
-const { mkdirSync, appendFileSync, existsSync } = require('node:fs');
-const { execFile } = require('node:child_process');
+const { mkdirSync, appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { execFile, spawn } = require('node:child_process');
 const { toPixels } = require('../core/coordinates.cjs');
 const { installScreenshot } = require('./screenshot.cjs');
 const { createTheme } = require('./theme.cjs');
@@ -14,6 +14,7 @@ const { createTrayMenu } = require('./tray-menu.cjs');
 const { createSettings, normalizeHotkey, normalizeClipboardHotkey } = require('./settings.cjs');
 const { createClipboardStore } = require('./clipboard-store.cjs');
 const { createClipboardService } = require('./clipboard-service.cjs');
+const { createFileDerive } = require('./clipboard-file-derive.cjs');
 const { installClipboardWindow } = require('./clipboard-window.cjs');
 const { installWorkspaceWindow } = require('./workspace-window.cjs');
 const { queryForegroundTarget } = require('./foreground.cjs');
@@ -37,6 +38,8 @@ let quitting = false;
 let quitFlushing = false;
 let hotkeyRegistered = false;
 let currentHotkey = 'F1';
+// 伴随热键：主键是单键（如 F1）时额外注册的 Ctrl+同键，供“按住 Ctrl 唤话盘”这类场景使用。
+let companionHotkey = '';
 let settings;
 // 历史版本号：每入库一条就加一，页面靠它发现“列表里还没出现的新记录”。
 let clipboardRevision = 0;
@@ -118,38 +121,56 @@ function logLifecycle(event, fields = {}) {
 }
 process.on('uncaughtException', error => { logError(error); logLifecycle('uncaught-exception'); app.quit(); });
 process.on('unhandledRejection', logError);
-// —— F1 热键诊断（diag/f1-hotkey-probe-20261127）——
-// 目的：区分「系统里真的没注册」与「注册着但 WM_HOTKEY 不派发」。
-// 只记固定字段：系统查询结果、内存变量、可见窗口数、设置页是否打开；不记内容。
-// 复现路径（开机 → 按 F1 无反应 → 点托盘）会留下 startup / watch / tray-click / open-section 四条。
-let hotkeyProbeLast = '';
-function probeHotkey(reason) {
-  try {
-    let registered = null;
-    try { registered = globalShortcut.isRegistered(currentHotkey) === true; } catch { registered = null; }
-    const visibleWindows = BrowserWindow.getAllWindows()
-      .filter(win => { try { return win.isDestroyed() !== true && win.isVisible() === true; } catch { return false; } }).length;
-    const settingsOpen = Boolean(control && control.isDestroyed() !== true);
-    const key = `${currentHotkey}|${registered}|${visibleWindows}|${settingsOpen}|${hotkeyRegistered === true}`;
-    // 巡检只在状态变化时落一行，避免刷日志；显式时机（按键、点托盘）每次都记。
-    if (reason === 'watch' && key === hotkeyProbeLast) return;
-    hotkeyProbeLast = key;
-    logLifecycle('hotkey-probe', { reason, hotkey: currentHotkey, registered, variable: hotkeyRegistered === true,
-      visibleWindows, settingsOpen });
-  } catch { /* 诊断失败不影响运行。 */ }
-}
-let hotkeyProbeTimer;
-function startHotkeyProbe() {
-  probeHotkey('startup');
-  if (hotkeyProbeTimer) return;
-  hotkeyProbeTimer = setInterval(() => probeHotkey('watch'), 15000);
-  hotkeyProbeTimer.unref?.();
-}
 // 退出时先停监听、再关存储：不把在途事件当成新记录，也不留 worker 碟。
 // 返回一个有界 promise：will-quit 会等它落定后再真正退出（最多 service 4s / store 3s，并行）。
 let clipboardClose;
 let clipboardCloseSettled = true;
 let quitWaitingForClipboard = false;
+// —— 便签墙（话盘）的生命周期 ——
+// 便签墙是截个图自带的一层，不是另一个要单独开关的程序：截个图起来就把它带起来，
+// 截个图走了就把它关了。只收自己拉起来的那个子进程，手动开的那个不归我们杀。
+const companionDir = path.join(__dirname, '..', 'companion', 'huapan');
+let companionChild;
+function stopCompanion() {
+  const child = companionChild;
+  companionChild = undefined;
+  if (!child || child.killed) return;
+  try { child.kill(); } catch { /* 已经走了。 */ }
+}
+function syncCompanion() {
+  if (companionChild && !companionChild.killed && companionChild.exitCode === null) return;
+  const exe = path.join(companionDir, 'huapan.exe');
+  if (!existsSync(exe)) { logLifecycle('companion-missing'); return; }
+  try {
+    // 它读同目录的 config.json / img / paper，所以 cwd 必须是它自己那一层。
+    companionChild = spawn(exe, [], { cwd: companionDir, stdio: 'ignore', windowsHide: false });
+    logLifecycle('companion-start', { pid: companionChild.pid });
+    companionChild.on('exit', code => {
+      logLifecycle('companion-exit', { code: code === null ? '' : code });
+      companionChild = undefined;
+    });
+    companionChild.on('error', error => {
+      logLifecycle('companion-error', { message: error?.message || String(error) });
+      companionChild = undefined;
+    });
+  } catch (error) {
+    logLifecycle('companion-error', { message: error?.message || String(error) });
+    companionChild = undefined;
+  }
+}
+
+// 便签墙的呼出键、全屏暂停这些选项活在它自己的用户配置里；改完得让它重新读一次。
+function writeWallConfig(patch) {
+  const dir = path.join(process.env.APPDATA || '', '截个长 · 捕获验证', 'huapan');
+  const file = path.join(dir, 'config.json');
+  let config = { hotkey: 'Ctrl', slots: [] };
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8'));
+  } catch { /* 还没有配置文件，就写一份新的。 */ }
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`, 'utf8');
+}
+
 function shutdownClipboard() {
   if (clipboardShutdown) return clipboardClose || Promise.resolve();
   clipboardShutdown = true;
@@ -194,6 +215,8 @@ app.on('quit', (event, exitCode) => { exitLogged = true; logLifecycle('exit', { 
 process.on('exit', exitCode => { if (!exitLogged) logLifecycle('process-exit', { exitCode }); });
 app.on('before-quit', event => {
   if (trayPrewarmTimer) { clearTimeout(trayPrewarmTimer); trayPrewarmTimer = undefined; }
+  // 话盘是截个图带起来的，就走前先把它关了（不是自己拉的那种不会动）。
+  stopCompanion();
   shutdownClipboard();
   if (quitFlushing) { event.preventDefault(); return; }
   if (!quitting && diagnostics && (diagnostics.state().recording || diagnostics.state().writing)) {
@@ -201,6 +224,7 @@ app.on('before-quit', event => {
     try { trayMenu?.hide(); } catch { /* 菜单不在也无所谓。 */ }
     try { tray?.setToolTip('截个图 · 正在保存后台记录并退出…'); } catch { /* 托盘可能已不可达。 */ }
     if (hotkeyRegistered) { globalShortcut.unregister(currentHotkey); hotkeyRegistered = false; }
+    if (companionHotkey) { try { globalShortcut.unregister(companionHotkey); } catch { /* 已经没了。 */ } companionHotkey = ''; }
     // 退出不重新注册：只丢掉租约，不恢复旧键。
     hotkeyLease = undefined;
     screenshot?.dispose();
@@ -212,6 +236,7 @@ app.on('before-quit', event => {
   if (!quitting) logLifecycle('quit', { flushing: false });
   quitting = true;
   if (hotkeyRegistered) globalShortcut.unregister(currentHotkey);
+  if (companionHotkey) { try { globalShortcut.unregister(companionHotkey); } catch { /* 已经没了。 */ } companionHotkey = ''; }
   // 退出不重新注册：只丢掉租约，不恢复旧键。
   hotkeyLease = undefined;
   try { trayMenu?.dispose(); } catch { /* 退出路上不再抛。 */ }
@@ -231,8 +256,35 @@ app.on('will-quit', event => {
     try { app.quit(); } catch { /* 已经在退出。 */ }
   });
 });
-if (!app.requestSingleInstanceLock()) { logLifecycle('single-instance-lock-failed'); app.quit(); }
-else app.whenReady().then(async () => {
+// The launcher only delivers a request. The running instance decides whether it can quit.
+const backgroundQuit = process.argv?.[process.defaultApp ? 2 : 1] === '--quit';
+const ownsInstance = app.requestSingleInstanceLock(backgroundQuit ? { jiegechangCommand: 'quit' } : undefined);
+let backgroundQuitReady = false;
+if (backgroundQuit) {
+  logLifecycle('background-quit-launcher', { result: ownsInstance ? 'not-running' : 'forwarded' });
+  app.exit(0); // This launcher has no windows, capture, or storage to drain.
+} else if (!ownsInstance) {
+  logLifecycle('single-instance-lock-failed');
+  app.quit();
+}
+if (ownsInstance && !backgroundQuit) app.on('second-instance', (_event, _argv, _cwd, data) => {
+  if (data?.jiegechangCommand !== 'quit') return;
+  let reason;
+  if (quitting) reason = 'already-quitting';
+  else if (!backgroundQuitReady) reason = 'starting';
+  else if (busy) reason = 'probe';
+  else if (hotkeyLease) reason = 'hotkey-edit';
+  else {
+    const state = diagnostics?.state();
+    if ((state?.recording && !state.automaticRecording) || state?.writing) reason = 'diagnostics';
+    else reason = screenshot.backgroundQuitBlocker();
+    if (!reason && workspaceWindow?.openGroups().length) reason = 'workspace';
+    if (!reason && clipboardWindow?.isVisible()) reason = 'clipboard-window';
+  }
+  logLifecycle('background-quit-request', { result: reason ? 'refused' : 'accepted', reason });
+  if (!reason) app.quit();
+});
+if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const captureRequest = screenshot?.getCaptureRequest(request.frame);
@@ -386,6 +438,8 @@ else app.whenReady().then(async () => {
     const clipboard = settings.getClipboard();
     return { enabled: clipboard.enabled === true, paused: clipboard.paused === true,
       hotkey: clipboard.hotkey, hotkeyLabel: hotkeyLabel(clipboard.hotkey),
+      wallHotkey: clipboard.wallHotkey,
+      pauseFullscreen: clipboard.pauseFullscreen !== false,
       hotkeyRegistered: clipboardHotkeyRegistered === true,
       hotkeyEditing: hotkeyLease?.target === 'clipboard',
       phase: clipboardService?.status?.().phase || 'stopped' };
@@ -435,7 +489,6 @@ else app.whenReady().then(async () => {
   };
   const openSection = section => {
     if (quitting) return Promise.resolve(undefined);
-    probeHotkey('open-section');
     // 失败只报一句可读提示，并允许下次重试；绝不留空壳窗。
     return ensureControl(section).catch(error => {
       notifyStatus({ message: `设置页没能打开：${error.message}`, error: true });
@@ -501,6 +554,8 @@ else app.whenReady().then(async () => {
   // 默认全部关闭；enabled 才启动监听，paused 只退订监听但保留发布通道。
   async function applyClipboardSettings() {
     const clipboard = settings.getClipboard();
+    // 便签墙是内置的一层：跟着截个图起停，没有单独的开关。
+    syncCompanion();
     try { clipboardService.setExcludedApps(clipboard.excludedApps); } catch { /* 下次启动同样生效。 */ }
     registerClipboardHotkey(clipboard.hotkey);
     if (!clipboard.enabled) {
@@ -606,18 +661,30 @@ else app.whenReady().then(async () => {
     });
   }
 
+  // 资源管理器里复制图片文件时，剪贴板只给一串路径，一个像素都不带，
+  // 所以条目只能记成“文件”。这里给这类条目补一份列表封面和一份备用副本。
+  const fileDerive = createFileDerive({ nativeImage });
+
   clipboardStore = createClipboardStore({ root: path.join(app.getPath('userData'), 'clipboard') });
   clipboardService = createClipboardService({
     helperPath: path.join(__dirname, '..', 'native', 'clipboard-helper.exe'),
     spoolDir: path.join(app.getPath('userData'), 'clipboard', 'spool'),
     excludedApps: settings.getClipboard().excludedApps,
     onEvent: parts => {
-      clipboardStore.addEntry({ entries: parts.entries, assetHash: parts.assetHash,
-        source: parts.source || '外部复制' })
+      logLifecycle('clipboard-ingest', { formats: (parts?.entries || []).map(entry => entry.key).join(','),
+        source: parts?.source || '' });
+      fileDerive.ingest(parts, { store: clipboardStore })
         .then(() => { bumpClipboardRevision(); clipboardWindow?.pushState?.(); })
-        .catch(error => notifyStatus({ message: `这次复制没能入库：${error?.message || error}`, error: true }));
+        .catch(error => {
+          logLifecycle('clipboard-ingest-error', { code: error?.code || '', message: error?.message || String(error) });
+          notifyStatus({ message: `这次复制没能入库：${error?.message || error}`, error: true });
+        });
     },
-    onStatus: () => { try { clipboardWindow?.pushState?.(); } catch { /* 窗口暂时不可达。 */ } }
+    onStatus: status => {
+      // 读 spool 失败以前只一闪在面板上，窗口没开就彻底看不到；落一行日志便于定位。
+      if (status?.error) logLifecycle('clipboard-status-error', { code: status.code || '' });
+      try { clipboardWindow?.pushState?.(); } catch { /* 窗口暂时不可达。 */ }
+    }
   });
   workspaceWindow = installWorkspaceWindow({
     BrowserWindow, ipcMain, screen, dialog, theme,
@@ -668,12 +735,16 @@ else app.whenReady().then(async () => {
       .catch(error => notifyStatus({ message: `这张截图没能存进剪贴板历史：${error?.message || error}`, error: true }));
   }
   // GIF 入库：成功后把缓存里那份原 GIF 当成“文件”记一条（不转图片、不改字节）。
+  // 顺手存一张静态封面：原文件哪天被挪走，列表里至少还看得见是哪一张。
   // 这里只报告历史写入本身的失败，不把已经成功的系统剪贴板发布说成失败。
   function recordGifFile(file) {
     const clipboard = settings.getClipboard();
     if (!clipboard.enabled || clipboard.paused) return Promise.resolve();
     if (typeof file !== 'string' || !path.isAbsolute(file)) return Promise.resolve();
-    return clipboardStore.addEntry({ entries: [{ key: 'files', paths: [file] }], source: '截个图' })
+    return fileDerive.deriveFor([file])
+      .catch(() => ({}))
+      .then(derived => clipboardStore.addEntry({ entries: [{ key: 'files', paths: [file] }],
+        thumb: derived?.thumb, source: '截个图' }))
       .then(() => { bumpClipboardRevision(); clipboardWindow?.pushState?.(); });
   }
   // GIF 复制路由：监听开着且发布通道就绪时只交给 broker 发布一次，成功后再入库。
@@ -741,7 +812,6 @@ else app.whenReady().then(async () => {
     if (quitting) return;
     rememberPasteTarget();
     try { trayMenu.hide(); } catch { /* 菜单不在前台。 */ }
-    probeHotkey('tray-click');
     openSection('settings');
   });
   tray.on('right-click', () => {
@@ -753,15 +823,30 @@ else app.whenReady().then(async () => {
   refreshTray();
   // 换快捷键：新键抢不到时把原来那个抢回来，不让用户白丢功能。
   // F1 回调额外留一行：按键与当时是否有活动会话，只记归一化快捷键和布尔，不记页面内容。
-  const triggerCapture = () => {
-    logLifecycle('hotkey-trigger', { hotkey: currentHotkey, captureActive: screenshot?.isActive?.() === true });
-    // 诊断：按键真的到达主进程时，同时记一行当时系统里的注册状态与窗口数。
-    probeHotkey('capture');
+  const triggerCapture = source => {
+    const via = typeof source === 'string' && source ? source : currentHotkey;
+    logLifecycle('hotkey-trigger', { hotkey: via, captureActive: screenshot?.isActive?.() === true });
     // 只有快捷键入口允许「在已有选区页上再截一层」；页面/托盘入口保持旧重入语义。
     return screenshot.start({ hideControl: false, nested: true });
   };
+  // 伴随热键：主键本身不带修饰键时（F1、PrintScreen、单个字母），额外再注册一个 Ctrl+同键。
+  // 用途是“按住 Ctrl 唤出话盘 → Ctrl 不松直接按截图键”这种手势；抢不到就静默放弃，不影响主键。
+  const companionOf = accelerator => {
+    const value = typeof accelerator === 'string' ? accelerator : '';
+    if (!value || /[+\-]/.test(value)) return '';
+    return /^(?:F\d{1,2}|PrintScreen|[A-Za-z0-9])$/.test(value) ? `Control+${value}` : '';
+  };
   const registerAccelerator = accelerator => {
-    try { return globalShortcut.register(accelerator, triggerCapture); } catch { return false; }
+    try { return globalShortcut.register(accelerator, () => triggerCapture()); } catch { return false; }
+  };
+  const registerCompanion = accelerator => {
+    if (companionHotkey) { try { globalShortcut.unregister(companionHotkey); } catch { /* 已经没了。 */ } companionHotkey = ''; }
+    const companion = companionOf(accelerator);
+    if (!companion) return false;
+    try {
+      if (globalShortcut.register(companion, () => triggerCapture(companion)) === true) { companionHotkey = companion; return true; }
+    } catch { /* 被别的程序占着就不加。 */ }
+    return false;
   };
   const applyHotkey = accelerator => {
     const previous = currentHotkey;
@@ -770,11 +855,12 @@ else app.whenReady().then(async () => {
     if (hotkeyRegistered) { try { globalShortcut.unregister(previous); } catch { /* 已经没了就当没注册。 */ } hotkeyRegistered = false; }
     if (registerAccelerator(accelerator)) {
       currentHotkey = accelerator; hotkeyRegistered = true;
+      registerCompanion(accelerator);
       logLifecycle('hotkey-register', { requestedHotkey: requested, hotkey: currentHotkey, ok: true, registered: hotkeyRegistered, fallback: false });
       return true;
     }
     const fallback = previous !== accelerator && registerAccelerator(previous) === true;
-    if (fallback) { currentHotkey = previous; hotkeyRegistered = true; }
+    if (fallback) { currentHotkey = previous; hotkeyRegistered = true; registerCompanion(previous); }
     logLifecycle('hotkey-register', { requestedHotkey: requested, hotkey: currentHotkey, ok: false, registered: hotkeyRegistered, fallback: fallback === true });
     return false;
   };
@@ -819,6 +905,7 @@ else app.whenReady().then(async () => {
     if (lease.wasRegistered) {
       restored = registerAccelerator(lease.hotkey);
       hotkeyRegistered = restored;
+      if (restored) registerCompanion(lease.hotkey);
       if (!restored) {
         // 恢复失败不能静默：说清楚并留一行生命周期记录。
         notifyStatus({ message: `原来的快捷键 ${hotkeyLabel(lease.hotkey)} 没能恢复，可能被别的程序占用了。`, error: true });
@@ -861,6 +948,8 @@ else app.whenReady().then(async () => {
     }
     const wasRegistered = hotkeyRegistered === true;
     if (wasRegistered) {
+      // 伴随键也一并暂停，否则录入期间按 Ctrl+同键还能截图。
+      if (companionHotkey) { try { globalShortcut.unregister(companionHotkey); } catch { /* 已经没了。 */ } companionHotkey = ''; }
       // 只卸本应用自己的这个键；卸不下就不能宣称“已暂停”，也不建租约。
       try { globalShortcut.unregister(currentHotkey); }
       catch (error) {
@@ -974,6 +1063,36 @@ else app.whenReady().then(async () => {
     return shotState();
   });
   handle('shot:open-clipboard', () => openClipboardHistory());
+  // 便签墙的呼出键：改了写进它自己的配置，再重启一次它才读得到。
+  handle('shot:set-wall-hotkey', async value => {
+    const clipboard = settings.updateClipboard({ wallHotkey: value }, { strict: true });
+    try {
+      writeWallConfig({ hotkey: clipboard.wallHotkey });
+      stopCompanion();
+      syncCompanion();
+      notifyStatus({ message: `便签墙改成按住 ${clipboard.wallHotkey.split('+').join(' + ')} 再拖鼠标。` });
+    } catch (error) {
+      logError(error);
+      notifyStatus({ message: `便签墙呼出键没能生效：${error?.message || error}`, error: true });
+    }
+    return shotState();
+  });
+  // 全屏（多半是游戏）时让便签墙的呼出键失效
+  handle('shot:set-pause-fullscreen', async enabled => {
+    const clipboard = settings.updateClipboard({ pauseFullscreen: enabled === true }, { strict: true });
+    try {
+      writeWallConfig({ pauseFullscreen: clipboard.pauseFullscreen });
+      stopCompanion();
+      syncCompanion();
+      notifyStatus({ message: clipboard.pauseFullscreen
+        ? '全屏游戏时便签墙不再呼出。'
+        : '全屏时也能呼出便签墙了。' });
+    } catch (error) {
+      logError(error);
+      notifyStatus({ message: `全屏暂停没能生效：${error?.message || error}`, error: true });
+    }
+    return shotState();
+  });
   handle('shot:choose-save-folder', async () => {
     const result = await dialog.showOpenDialog(control, { title: '选择直接保存的文件夹', buttonLabel: '用这个文件夹',
       defaultPath: settings.resolveSaveFolder(defaultFolder()), properties: ['openDirectory', 'createDirectory'] });
@@ -1086,9 +1205,8 @@ else app.whenReady().then(async () => {
   });
   handle('probe:cancel', () => { if (busy) cleanup(); });
   // 就绪日志不再等设置页：托盘、快捷键、托盘菜单与截图链路到这里已可用，控制页按需创建。
+  backgroundQuitReady = true;
   logLifecycle('ready');
-  // 诊断：就绪立刻探一次，之后每 15 秒只在状态变化时落一行。
-  try { startHotkeyProbe(); } catch { /* 诊断不阻断启动。 */ }
   // 单屏 Windows 的冷启动预备：不 await，不管成败；下次 F1 仍按原 start 流程自检。
   try { Promise.resolve(screenshot.prepare?.()).catch(() => {}); } catch { /* 预备失败走冷路径。 */ }
 }).catch(error => { logError(error); console.error(error); app.quit(); });

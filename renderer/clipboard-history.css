@@ -143,6 +143,13 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 .clip-thumb.zoomable:hover::after { opacity: 1; }
 .clip-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .clip-mark { font-size: 13px; font-weight: 600; letter-spacing: .05em; }
+/* GIF 角标：压在缩略图左下，无论图有没有加载完都看得出来是会动的原文件。 */
+.clip-mark-gif {
+  position: absolute; left: 3px; bottom: 3px; z-index: 1; padding: 0 3.5px;
+  font-size: 9px; font-weight: 700; letter-spacing: .04em; line-height: 1.5;
+  color: #fff; background: var(--mint-deep, #3d7a63); border-radius: 4px;
+  pointer-events: none;
+}
 
 .clip-main { flex: 1; min-width: 0; }
 .clip-preview {
@@ -165,6 +172,8 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 .clip-act:hover { background: var(--mint-wash); color: var(--mint-deep); }
 .clip-act.star { font-size: 15px; line-height: 1; color: #cfc6b6; }
 .clip-act.star[aria-pressed="true"] { color: var(--accent); }
+/* 已在面板里的那条，图标亮着一层薄荷底，不用猜放没放进去 */
+.clip-act:not(.star)[aria-pressed="true"] { color: var(--mint-deep); background: var(--mint-wash); }
 .clip-act-danger:hover { background: var(--warning-wash); color: var(--warning); }
 /* 多选只为了“一起批注”：不 hover 时几乎看不见，不抢列表 */
 .clip-pick { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--mint); opacity: 0; transition: opacity .12s ease; }
@@ -181,6 +190,66 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 .clip-row.clip-group .clip-thumb { background: var(--warning-wash); color: var(--warning); }
 .clip-row.clip-group .clip-preview { -webkit-line-clamp: 1; font-weight: 600; }
 
+/* —— 快捷面板九格 —— */
+.clip-panel { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 18px 14px; }
+.clip-panel[hidden] { display: none; }
+.clip-panel-hint { margin: 0 0 10px; font-size: 12px; line-height: 1.7; color: var(--muted); }
+.clip-panel-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.clip-slot {
+  position: relative; min-height: 96px; padding: 8px 10px 6px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--surface); border: 1px solid var(--line-soft); border-radius: 14px;
+  box-shadow: var(--shadow-row); cursor: grab;
+}
+.clip-slot.is-blank {
+  cursor: default; background: transparent; border-color: var(--line-soft); box-shadow: none;
+  align-items: center; justify-content: center;
+}
+.clip-slot.is-blank:hover { border-color: var(--mint); background: var(--mint-wash); }
+.clip-slot:not(.is-blank):hover { border-color: var(--line); background: var(--hover); }
+.clip-slot.dragging {
+  position: fixed; z-index: 45; margin: 0; cursor: grabbing; opacity: .97;
+  box-shadow: 0 18px 36px rgba(47, 58, 52, .2); transition: none;
+}
+/* 占位块：拖动时替它占住起始格，松手才结算 */
+.clip-slot-placeholder {
+  border: 1px solid var(--mint); background: var(--mint-wash); border-radius: 14px; opacity: .45;
+}
+/* 指针压着的那一格：告诉你松手会落在这里 */
+.clip-slot.drop-target, .clip-slot.is-blank.image-drop-target {
+  border-color: var(--mint); background: var(--mint-wash); box-shadow: 0 0 0 3px rgba(79, 143, 119, .13);
+}
+body.slot-dragging, body.slot-dragging * { cursor: grabbing; user-select: none; }
+.clip-slot-num {
+  flex: none; min-width: 16px; padding: 0 4px; line-height: 1.7; text-align: center;
+  font-size: 10.5px; color: var(--mint-deep); background: var(--mint-wash); border-radius: 99px;
+}
+.clip-slot.is-blank .clip-slot-num { background: transparent; color: #c8c1b2; }
+.clip-slot-stage {
+  flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden;
+  border-radius: 9px; color: var(--muted); font-size: 11.5px;
+}
+.clip-slot-stage img { max-width: 100%; max-height: 74px; object-fit: contain; border-radius: 7px; }
+.clip-slot-text {
+  margin: 0; width: 100%; font-size: 12px; line-height: 1.5; color: var(--ink); word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.clip-slot-foot { flex: none; display: flex; align-items: center; gap: 4px; }
+.clip-slot-kind { font-size: 10.5px; color: var(--muted); margin-right: auto; }
+/* 格脚的动作：铅笔与 × 同尺寸，颜色区分开 */
+.clip-slot-act {
+  width: 20px; height: 20px; display: grid; place-items: center; padding: 0; cursor: pointer;
+  border: none; background: transparent; color: var(--muted); border-radius: 6px; font-size: 13px; line-height: 1;
+}
+.clip-slot-act svg { width: 12px; height: 12px; }
+.clip-slot-act:hover { background: var(--mint-wash); color: var(--mint-deep); }
+.clip-slot-off:hover { background: var(--warning-wash); color: var(--warning); }
+.clip-slot-blank-row { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; }
+.clip-slot-blank-row button {
+  border: 0; border-radius: 6px; padding: 4px 6px; background: transparent;
+  color: var(--mint-deep); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer;
+}
+.clip-slot-blank-row button:hover { background: var(--mint-wash); }
+
 /* —— 底部 —— */
 .clip-foot {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -195,6 +264,8 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 }
 .clip-pager button:hover:not(:disabled) { background: var(--hover); }
 .clip-pager button:disabled { opacity: .35; cursor: default; }
+/* 面板视图不需要翻页：按钮类自带 display，隐藏得单独写一条才盖得住 */
+.clip-pager button[hidden] { display: none; }
 .clip-pick-info { font-size: 11.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip-selection { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .clip-selection[hidden] { display: none; }
@@ -254,6 +325,9 @@ button.danger:disabled { opacity: .4; cursor: default; }
 .clip-section { display: flex; flex-direction: column; gap: 7px; }
 .clip-section h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ink); letter-spacing: .02em; }
 .clip-section-hint { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+/* 设置里的一行勾选：.clip-section input 写了 100% 宽，必须把它按回去 */
+.clip-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); cursor: pointer; }
+.clip-check input[type="checkbox"] { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--mint); cursor: pointer; }
 .clip-section input, .clip-section textarea {
   width: 100%; font: inherit; font-size: 13px; color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; outline: none;
@@ -284,6 +358,15 @@ button.danger:disabled { opacity: .4; cursor: default; }
 }
 .clip-toast[hidden] { display: none; }
 .clip-toast[data-tone="warn"] { background: var(--warning); }
+
+/* —— 自绘提示：替掉系统那个方块气泡 —— */
+.clip-tip {
+  position: fixed; z-index: 60; max-width: 260px; padding: 5px 9px;
+  font-size: 11.5px; line-height: 1.5; color: var(--ink); white-space: pre-line;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(47, 58, 52, .14); pointer-events: none;
+}
+.clip-tip[hidden] { display: none; }
 
 /* —— 看大图 —— */
 .clip-lightbox {
