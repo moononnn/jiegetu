@@ -1,0 +1,41 @@
+{
+  "appId": "com.jiegechang.capture",
+  "productName": "截个图",
+  "electronVersion": "44.9.2",
+  "electronDist": "node_modules/electron/dist",
+  "asar": false,
+  "npmRebuild": false,
+  "directories": { "output": "dist-review" },
+  "files": [
+    "package.json",
+    "main/**/*",
+    "renderer/**/*",
+    "core/**/*",
+    "assets/app-icon.png",
+    "assets/app-icon.ico",
+    "assets/tray-scroll.png",
+    "native/wgc-capture.exe",
+    "native/wgc-record.exe",
+    "native/cursor-tracker.exe",
+    "native/gdi-capture.exe",
+    "native/gif-clipboard.exe",
+    "native/ocr-helper.exe",
+    "native/clipboard-helper.exe",
+    "companion/huapan/huapan.exe",
+    "companion/huapan/config.json",
+    "companion/huapan/paper/**/*.png",
+    "node_modules/gifenc/**/*"
+  ],
+  "extraResources": [{
+    "from": "node_modules/mediabunny",
+    "to": "app/node_modules/mediabunny",
+    "filter": ["LICENSE", "dist/bundles/mediabunny.mjs"]
+  }],
+  "win": {
+    "target": [{ "target": "portable", "arch": ["x64"] }],
+    "icon": "assets/app-icon.ico",
+    "artifactName": "截个图-审查试用版.exe",
+    "signAndEditExecutable": true
+  },
+  "portable": { "requestExecutionLevel": "user" }
+}
