@@ -73,6 +73,7 @@ static class CursorTracker {
     }
 
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
@@ -161,12 +162,17 @@ static class CursorTracker {
             var info = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
             if (!GetCursorInfo(ref info)) break;
             int showing = (info.flags & 1) != 0 ? 1 : 0;
+            // 位置单独向 GetCursorPos 要。输入框、编辑器这些地方会换成自绘的 I 形光标，
+            // 系统光标被藏起来，CURSORINFO.pt 就停在隐藏前的旧位置，轨迹会错位。
+            // GetCursorPos 不管藏着还是显着，给的都是真实位置。
+            POINT pt;
+            if (!GetCursorPos(out pt)) pt = info.pt;
             int left = (GetAsyncKeyState(0x01) & 0x8000) != 0 ? 1 : 0;
             int right = (GetAsyncKeyState(0x02) & 0x8000) != 0 ? 1 : 0;
             int middle = (GetAsyncKeyState(0x04) & 0x8000) != 0 ? 1 : 0;
             long keySeq;
             string keyHeld = Keys.Snapshot(out keySeq);
-            output.WriteLine(info.pt.X + " " + info.pt.Y + " " + left + " " + right + " " + middle + " " + showing
+            output.WriteLine(pt.X + " " + pt.Y + " " + left + " " + right + " " + middle + " " + showing
                 + " " + Wheel.Vertical + " " + Wheel.Horizontal + " " + keySeq + " " + keyHeld);
             output.Flush();
             Thread.Sleep(interval);

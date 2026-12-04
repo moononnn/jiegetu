@@ -1126,6 +1126,16 @@ class CursorPainter {
     const double TRAIL_LIFE_MS = 560;
     const double TRAIL_TAPER_PX = 120;     // 末端多远内收成尖（四次方，前半段几乎不减）
     const double TRAIL_RADIUS = 2.2;
+    // 拖动：按住左/右键时轨迹换成点击粒子那一族的颜色，半径同时乘 DRAG_WIDEN。
+    // 只换颜色不够：暖色壁纸（木纹、橘调）上朱砂会有点闷，粗细一起变才读得出来。
+    // 空手仍是原来那支淡青绿；左键紫、右键朱砂，三个色相基本三等分。
+    // 与 renderer/cursor-effects.mjs 的 TRAIL_DRAG / DRAG_WIDEN 对齐。
+    const double DRAG_WIDEN = 1.25;
+    // 轨迹头部补点：只画采样点的话，头会明显落在指针后面，看着就是慢半拍。
+    // 距离太远（甩鼠标、切窗口）就不补，宁愿断开也不要拉一条长直线。
+    // 与 renderer/cursor-effects.mjs 的 HEAD_GAP_MAX 对齐。
+    const double TRAIL_HEAD_GAP_MIN = 0.8;
+    const double TRAIL_HEAD_MAX = 220;
     const int TRAIL_SUBDIVIDE = 6;
     // 采样时先做一道 streamline 低通（0.25 = 新位置占 75%），把手的抖和拐角先抹一道。
     const double TRAIL_STREAMLINE = 0.25;
@@ -1155,7 +1165,9 @@ class CursorPainter {
     const double KEY_FADE_MS = 220;
     const int KEY_DX = 18, KEY_DY = 20;
     static readonly Stopwatch Clock = Stopwatch.StartNew();
-    struct Sample { public double X, Y, T; }
+    // Kind：-1 空手，0 左键，1 右键，2 中键（与 Pulse.Kind 同一套编号）。
+    // 每个点记住它生成时按住哪个键，画的时候按段取色，颜色的切换就落在按键发生的位置。
+    struct Sample { public double X, Y, T; public int Kind; }
     struct Pulse { public double X, Y, T; public int Kind; public int Seed; }
     // Axis 0=纵向 1=横向；Dir 正=向上/向右。Steps 是滚了几格（合并同方向的连续滚动）。
     // T 跟着每次滚动往后走（所以一直在滚就一直亮），Born 固定在第一次出现那一刻（只管尺寸回弹与张开）。
@@ -1170,6 +1182,7 @@ class CursorPainter {
     [StructLayout(LayoutKind.Sequential)] struct BitmapInfo { public BitmapHeader Header; public int Colors; }
 
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr flickerFree, int flags);
@@ -1230,9 +1243,13 @@ class CursorPainter {
         double now=Clock.Elapsed.TotalMilliseconds;
         lastTrackMs=now;
         bool showing=info.Handle!=IntPtr.Zero && (info.Flags & CURSOR_SHOWING)!=0;
-        bool changed=showing!=visible || info.Position.X!=position.X || info.Position.Y!=position.Y;
+        // 位置单独向 GetCursorPos 要：输入框、编辑器里会换成自绘的 I 形光标，系统光标被藏起来，
+        // CURSORINFO.Position 就停在隐藏前的旧位置，轨迹会错位。
+        Point actual;
+        if (!GetCursorPos(out actual)) actual=info.Position;
+        bool changed=showing!=visible || actual.X!=position.X || actual.Y!=position.Y;
         visible=showing;
-        position=info.Position;
+        position=actual;
         if (showing) {
             if (info.Handle!=loaded) {
                 loaded=info.Handle;
@@ -1241,15 +1258,18 @@ class CursorPainter {
                 if (pixels==null) loaded=IntPtr.Zero;
                 changed=true;
             }
+        }
+        // 采样不看 showing：光标藏起来时位置照样在变，轨迹得跟得上。
+        {
             // 采样：位置真的变了才记点，静止时不产生新样本（否则尾巴会原地堆成团）。
             bool first=trail.Count==0;
             Sample last=first ? new Sample() : trail[trail.Count-1];
-            double dx=info.Position.X-last.X, dy=info.Position.Y-last.Y;
+            double dx=position.X-last.X, dy=position.Y-last.Y;
             if (first || dx*dx+dy*dy>=1.2 || now-lastSampleMs>=45) {
                 // 新点往旧点靠一点再入列：急拐弯不会被原样记成硬角。
-                double sx=first ? info.Position.X : last.X+(info.Position.X-last.X)*(1-TRAIL_STREAMLINE);
-                double sy=first ? info.Position.Y : last.Y+(info.Position.Y-last.Y)*(1-TRAIL_STREAMLINE);
-                trail.Add(new Sample { X=sx, Y=sy, T=now });
+                double sx=first ? position.X : last.X+(position.X-last.X)*(1-TRAIL_STREAMLINE);
+                double sy=first ? position.Y : last.Y+(position.Y-last.Y)*(1-TRAIL_STREAMLINE);
+                trail.Add(new Sample { X=sx, Y=sy, T=now, Kind=ActiveKind() });
                 lastSampleMs=now;
                 changed=true;
             }
@@ -1317,12 +1337,40 @@ class CursorPainter {
 
     bool TrackButton(int key, ref bool down, int kind, double now) {
         bool pressed=(GetAsyncKeyState(key) & 0x8000)!=0;
-        if (!pressed) { down=false; return false; }
+        if (!pressed) {
+            // 松开也要补一个点，颜色从松手那一拍切回去。
+            if (down) { down=false; AddTrailMark(now); return true; }
+            return false;
+        }
         if (down) return false;
         down=true;
+        AddTrailMark(now);
         pulses.Add(new Pulse { X=position.X, Y=position.Y, T=now, Kind=kind,
             Seed=(int)((position.X*73856093) ^ (position.Y*19349663) ^ (long)now) });
         return true;
+    }
+
+    // 当前按住哪个键：-1 空手，0 左，1 右，2 中。左右同时按算左（左手主操作）。
+    int ActiveKind() {
+        if (leftDown) return 0;
+        if (rightDown) return 1;
+        if (middleDown) return 2;
+        return -1;
+    }
+
+    // 按下/松开那一拍补一个点：不带它的话，快拖时颜色要等到下一次采样才切，前面会留一截旧色。
+    void AddTrailMark(double now) {
+        if (!visible) return;
+        int kind=ActiveKind();
+        if (trail.Count>0 && trail[trail.Count-1].Kind==kind) return;
+        double sx=position.X, sy=position.Y;
+        if (trail.Count>0) {
+            Sample last=trail[trail.Count-1];
+            sx=last.X+(position.X-last.X)*(1-TRAIL_STREAMLINE);
+            sy=last.Y+(position.Y-last.Y)*(1-TRAIL_STREAMLINE);
+        }
+        trail.Add(new Sample { X=sx, Y=sy, T=now, Kind=kind });
+        lastSampleMs=now;
     }
 
     // 固定种子的伪随机：同一个脉冲每帧算出同一批粒子，不会逐帧跳。
@@ -1509,35 +1557,83 @@ class CursorPainter {
     }
 
     // 光带：中心线用中点二次贝塞尔细分；覆盖度取最大值（一笔自叠不发黑），末端四次方收尖。
+    // 一段轨迹一个颜色，所以按「按住哪个键」分遍画：同一颜色的段攒进同一张覆盖度，一遍刷一个色。
+    // 四遍最多把点集扫四回，轨迹点本来就少，GIF 与屏幕叠加层都扛得住。
     void DrawTrail(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
+        DrawTrailInto(rgba,fw,fh,ox,oy,now,false);
+    }
+
+    void DrawTrailInto(byte[] target, int fw, int fh, int ox, int oy, double now, bool layer) {
         int count=trail.Count;
         if (count<2) return;
         int size=fw*fh;
         if (coverage==null || coverage.Length!=size) coverage=new byte[size];
-        var cum=new double[count];
-        for (int i=1;i<count;i++) {
-            double dx=trail[i].X-trail[i-1].X, dy=trail[i].Y-trail[i-1].Y;
+        // 头部补一个「当前指针」点，轨迹才贴手。
+        bool head=false;
+        if (visible) {
+            Sample last=trail[count-1];
+            double gapX=position.X-last.X, gapY=position.Y-last.Y;
+            double gap=Math.Sqrt(gapX*gapX+gapY*gapY);
+            if (gap>TRAIL_HEAD_GAP_MIN && gap<TRAIL_HEAD_MAX) head=true;
+        }
+        int n=count+(head?1:0);
+        var pts=new Sample[n];
+        for (int i=0;i<count;i++) pts[i]=trail[i];
+        if (head) pts[count]=new Sample { X=position.X, Y=position.Y, T=now, Kind=ActiveKind() };
+        var cum=new double[n];
+        for (int i=1;i<n;i++) {
+            double dx=pts[i].X-pts[i-1].X, dy=pts[i].Y-pts[i-1].Y;
             cum[i]=cum[i-1]+Math.Sqrt(dx*dx+dy*dy);
         }
-        double total=cum[count-1];
+        double total=cum[n-1];
         if (total<0.5) return;
-        double startX=trail[0].X, startY=trail[0].Y;
-        for (int i=0;i<count-1;i++) {
-            double controlX=trail[i].X, controlY=trail[i].Y;
-            double endX=(trail[i].X+trail[i+1].X)*0.5, endY=(trail[i].Y+trail[i+1].Y)*0.5;
-            for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
-                double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
-                double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
-                double age0=now-SampleTime(i+t0,count), age1=now-SampleTime(i+t1,count);
-                double r0=TRAIL_RADIUS*TrailWidth(total-c0,age0), r1=TRAIL_RADIUS*TrailWidth(total-c1,age1);
-                if (r0<=0.05 && r1<=0.05) continue;
-                double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
-                double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
-                PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
+        // 时间插值改到 pts 上算：补的那个点是临时的，不在 trail 里。
+        Func<double,double> timeAt=index => {
+            if (n<2) return pts[0].T;
+            int i=(int)Math.Floor(index);
+            if (i<0) i=0;
+            if (i>n-1) i=n-1;
+            if (i>=n-1) return pts[n-1].T;
+            return pts[i].T+(pts[i+1].T-pts[i].T)*(index-i);
+        };
+        // pass 就是 Sample.Kind：先空手（-1），再左（0）、右（1）、中（2）。
+        for (int pass=-1;pass<3;pass++) {
+            bool drew=false;
+            double radius=TRAIL_RADIUS*(pass<0 ? 1.0 : DRAG_WIDEN);
+            double startX=pts[0].X, startY=pts[0].Y;
+            for (int i=0;i<n-1;i++) {
+                double endX=(pts[i].X+pts[i+1].X)*0.5, endY=(pts[i].Y+pts[i+1].Y)*0.5;
+                // 不属于这一遍的段也要把贝塞尔起点推过去，否则后面的段会接错地方。
+                if (pts[i].Kind!=pass) { startX=endX; startY=endY; continue; }
+                double controlX=pts[i].X, controlY=pts[i].Y;
+                for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
+                    double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
+                    double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
+                    double age0=now-timeAt(i+t0), age1=now-timeAt(i+t1);
+                    double r0=radius*TrailWidth(total-c0,age0), r1=radius*TrailWidth(total-c1,age1);
+                    if (r0<=0.05 && r1<=0.05) continue;
+                    double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
+                    double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
+                    PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
+                    drew=true;
+                }
+                startX=endX; startY=endY;
             }
-            startX=endX; startY=endY;
+            if (!drew) continue;
+            int cr,cg,cb;
+            TrailColour(pass,out cr,out cg,out cb);
+            if (layer) FlushCoverageLayer(target,fw,cr,cg,cb,0.95);
+            else FlushCoverage(target,fw,cr,cg,cb,0.95);
         }
-        FlushCoverage(rgba,fw,95,174,134,0.95);
+    }
+
+    // 轨迹配色：空手是原来那支淡青绿，-1；0/1/2 对应左/右/中，跟点击粒子同一族。
+    // 中键的米白在浅底上确实偏弱（中键拖动少见），宁可弱一点，也不额外再养一个色系。
+    static void TrailColour(int kind, out int cr, out int cg, out int cb) {
+        if (kind==0) { cr=139; cg=92; cb=246; return; }
+        if (kind==1) { cr=217; cg=62; cb=43; return; }
+        if (kind==2) { cr=237; cg=233; cb=220; return; }
+        cr=95; cg=174; cb=134;
     }
 
     // 宽度系数：时间衰减与「离末端多远」（四次方）取小，前半段几乎不变粗，末尾快速收尖。
@@ -1614,10 +1710,11 @@ class CursorPainter {
         touched.Clear();
     }
 
+    // 点击烟花：左紫、右朱砂、中米白，与 renderer 的 COLOURS 一致。
     static void PulseColours(int kind, out int cr, out int cg, out int cb, out int lr, out int lg, out int lb) {
-        if (kind==1) { cr=212; cg=118; cb=44; lr=246; lg=176; lb=112; return; }
+        if (kind==1) { cr=217; cg=62; cb=43; lr=255; lg=136; lb=115; return; }
         if (kind==2) { cr=232; cg=228; cb=216; lr=255; lg=255; lb=250; return; }
-        cr=24; cg=140; cb=132; lr=108; lg=202; lb=184;
+        cr=139; cg=92; cb=246; lr=199; lg=184; lb=255;
     }
 
     // 按下：很淡的一圈冲击波 + 一小团化开 + 几颗带短尾的小粒子。宁可少、小、淡，别做成一堆亮点。
@@ -1747,15 +1844,6 @@ class CursorPainter {
         rgba[i+2]=(byte)(b*a+rgba[i+2]*inv);
     }
 
-    double SampleTime(double index, int count) {
-        if (count<2) return trail[0].T;
-        int i=(int)Math.Floor(index);
-        if (i<0) i=0;
-        if (i>count-1) i=count-1;
-        if (i>=count-1) return trail[count-1].T;
-        return trail[i].T+(trail[i+1].T-trail[i].T)*(index-i);
-    }
-
     static double Quad(double p0, double p1, double p2, double t) {
         double u=1-t;
         return u*u*p0+2*u*t*p1+t*t*p2;
@@ -1845,34 +1933,7 @@ class CursorPainter {
     }
 
     void DrawTrailLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {
-        int count=trail.Count;
-        if (count<2) return;
-        int size=fw*fh;
-        if (coverage==null || coverage.Length!=size) coverage=new byte[size];
-        var cum=new double[count];
-        for (int i=1;i<count;i++) {
-            double dx=trail[i].X-trail[i-1].X, dy=trail[i].Y-trail[i-1].Y;
-            cum[i]=cum[i-1]+Math.Sqrt(dx*dx+dy*dy);
-        }
-        double total=cum[count-1];
-        if (total<0.5) return;
-        double startX=trail[0].X, startY=trail[0].Y;
-        for (int i=0;i<count-1;i++) {
-            double controlX=trail[i].X, controlY=trail[i].Y;
-            double endX=(trail[i].X+trail[i+1].X)*0.5, endY=(trail[i].Y+trail[i+1].Y)*0.5;
-            for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
-                double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
-                double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
-                double age0=now-SampleTime(i+t0,count), age1=now-SampleTime(i+t1,count);
-                double r0=TRAIL_RADIUS*TrailWidth(total-c0,age0), r1=TRAIL_RADIUS*TrailWidth(total-c1,age1);
-                if (r0<=0.05 && r1<=0.05) continue;
-                double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
-                double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
-                PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
-            }
-            startX=endX; startY=endY;
-        }
-        FlushCoverageLayer(buf,fw,95,174,134,0.95);
+        DrawTrailInto(buf,fw,fh,ox,oy,now,true);
     }
 
     void DrawPulsesLayer(byte[] buf, int fw, int fh, int ox, int oy, double now) {

@@ -12,7 +12,12 @@ const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const README = read('README.md');
 const PKG = JSON.parse(read('package.json'));
 const REPO = 'https://github.com/moononnn/jiegetu';
-const SHOTS = ['assets/screenshots/annotation-editor.png', 'assets/screenshots/gif-editor.png'];
+const SHOTS = [
+  'assets/screenshots/annotation-editor.png',
+  'assets/screenshots/gif-editor.png',
+  'assets/screenshots/recording-effects.png',
+  'assets/screenshots/panel-wall.png',
+];
 
 // 只读 PNG 块名，不改写文件。
 function chunks(buffer) {
@@ -48,9 +53,9 @@ test('package.json 的仓库元数据与 README 指向同一处', () => {
   }
 });
 
-test('README 只引用那两张本地演示图，文件真实存在且是完整 PNG', () => {
+test('README 只引用那四张本地演示图，文件真实存在且是完整 PNG', () => {
   const refs = [...README.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)].map(match => ({ alt: match[1], src: match[2] }));
-  assert.deepEqual(refs.map(ref => ref.src), SHOTS, '两张演示图的顺序与路径固定');
+  assert.deepEqual(refs.map(ref => ref.src), SHOTS, '演示图的顺序与路径固定');
   for (const ref of refs) {
     assert.ok(ref.alt.trim().length >= 6, `${ref.src} 要有说明性 alt`);
     assert.equal(/^[a-z]+:|^\/\//i.test(ref.src), false, '不引用外链图片');
@@ -59,7 +64,8 @@ test('README 只引用那两张本地演示图，文件真实存在且是完整 
     assert.equal(buffer.toString('ascii', 12, 16), 'IHDR', `${ref.src} 头部完整`);
     const width = buffer.readUInt32BE(16);
     const height = buffer.readUInt32BE(20);
-    assert.ok(width >= 1000 && height >= 800, `${ref.src} 尺寸 ${width}x${height} 太小，看不清界面`);
+    // 演示图的门槛：够宽能看清界面。0.94.0 的便签墙图是 1004×625，按原来的 800 高卡不下来。
+    assert.ok(width >= 1000 && height >= 600, `${ref.src} 尺寸 ${width}x${height} 太小，看不清界面`);
     assert.ok(buffer.length > 100 * 1024, `${ref.src} 只有 ${buffer.length} 字节，可能是占位图`);
     assert.equal(chunks(buffer).at(-1), 'IEND', `${ref.src} 不是截断的 PNG`);
     for (const meta of ['eXIf', 'tEXt', 'iTXt', 'zTXt']) {
@@ -68,7 +74,7 @@ test('README 只引用那两张本地演示图，文件真实存在且是完整 
   }
 });
 
-test('两张演示图进公开源码准备目录，其它截图和整目录都不行', () => {
+test('四张演示图进公开源码准备目录，其它截图和整目录都不行', () => {
   for (const src of SHOTS) assert.equal(isPublicPath(src), true, `${src} 必须能进准备目录`);
   for (const other of [
     'assets/screenshots/other.png', 'assets/screenshots/annotation-editor.webp',

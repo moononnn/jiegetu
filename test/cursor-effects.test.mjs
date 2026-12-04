@@ -55,6 +55,78 @@ const labelsOf = (fx, now) => {
 // 每支箭头只 rotate 一次（拖影与外光白芯都在同一坐标系里画），数 rotate 就是支数。
 const arrowsOf = (fx, now) => rotationsOf(fx, now).length;
 
+// 轨迹段：stroke 的样式就是取色的那个，线宽就是这一段的粗。
+const widthsOf = strokes => strokes.map(entry => entry[2]);
+
+// ---- 拖动变色 ----
+
+test('按住左键拖动换成紫色并加粗，松开回到淡青绿', async () => {
+  let now = 6000;
+  let state = { x: 100, y: 100, visible: true };
+  const fx = createCursorEffects({ pull: () => state, map: (x, y) => [x, y], deps: { clock: () => now } });
+  try {
+    // 空手先走一段：原来的淡青绿，粗细也保持原样。
+    await wait(45);
+    now += 40; state = { ...state, x: 140 };
+    await wait(45);
+    const bare = strokesOf(fx, now).filter(entry => /^rgba\(95,174,134,/.test(entry[1]));
+    assert.ok(bare.length > 0, '空手还是原来那支淡青绿');
+    const bareWidth = Math.max(...widthsOf(bare));
+
+    // 按下左键继续拖：颜色换成点击粒子那一族的饱和青绿，线宽一起乘上来。
+    now += 40; state = { ...state, x: 180, left: true };
+    await wait(45);
+    now += 40; state = { ...state, x: 220 };
+    await wait(45);
+    const dragging = strokesOf(fx, now).filter(entry => /^rgba\(139,92,246,/.test(entry[1]));
+    assert.ok(dragging.length > 0, '左键拖动要换成紫');
+    assert.ok(Math.max(...widthsOf(dragging)) > bareWidth * 1.15, '拖动要比游走粗一截才算读得出来');
+
+    // 松开：新生成的段回到淡青绿，旧的那截橙/绿段让它自己淡掉。
+    now += 40; state = { ...state, x: 260, left: false };
+    await wait(45);
+    now += 40; state = { ...state, x: 300 };
+    await wait(45);
+    assert.ok(strokesOf(fx, now).some(entry => /^rgba\(95,174,134,/.test(entry[1])), '松手后回到淡青绿');
+  } finally {
+    fx.stop();
+  }
+});
+
+test('右键拖动是朱砂，跟左键分得开；没有按键字段时不出拖动色', async () => {
+  let now = 7000;
+  let state = { x: 100, y: 100, visible: true };
+  const fx = createCursorEffects({ pull: () => state, map: (x, y) => [x, y], deps: { clock: () => now } });
+  try {
+    await wait(45);
+    now += 40; state = { ...state, x: 140, right: true };
+    await wait(45);
+    now += 40; state = { ...state, x: 180 };
+    await wait(45);
+    const strokes = strokesOf(fx, now);
+    assert.ok(strokes.some(entry => /^rgba\(217,62,43,/.test(entry[1])), '右键拖动是朱砂');
+    assert.ok(!strokes.some(entry => /^rgba\(139,92,246,/.test(entry[1])), '不能同时冒出左键色');
+  } finally {
+    fx.stop();
+  }
+  // 旧版追踪程序只给 x/y/visible：没有按键字段就不该凭空上色。
+  let plain = 8000;
+  const old = { x: 50, y: 50, visible: true };
+  const fx2 = createCursorEffects({ pull: () => old, map: (x, y) => [x, y], deps: { clock: () => plain } });
+  try {
+    await wait(45);
+    plain += 40; old.x = 90;
+    await wait(45);
+    plain += 40; old.x = 130;
+    await wait(45);
+    const strokes = strokesOf(fx2, plain);
+    assert.ok(strokes.length > 0, '轨迹还在');
+    assert.ok(!strokes.some(entry => /^rgba\(217,62,43,|^rgba\(139,92,246,/.test(entry[1])), '没有按键就不上拖动色');
+  } finally {
+    fx2.stop();
+  }
+});
+
 test('向下滚一格出一支朝下的箭头，连着再滚并成同一支', async () => {
   let now = 1000;
   let state = { x: 200, y: 200, visible: true, wheelV: 0, wheelH: 0 };

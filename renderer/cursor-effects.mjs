@@ -95,9 +95,21 @@ export function createCursorEffects({ pull, map, deps = {} }) {
   const ARROW_BEAT_MS = 200;
   const ARROW_EDGE = '12,74,58';
   const INK = '95,174,134';
+  // 拖动：按住左/右键时轨迹换成点击粒子那一族的颜色，线宽同时乘 DRAG_WIDEN。
+  // 只换颜色不够：暖色壁纸（木纹、橘调）上朱砂会有点闷，粗细一起变才读得出来。
+  // 空手仍是原来那支淡青绿；左键紫、右键朱砂，三个色相在色环上基本三等分，三键一起用也不会混。
+  const TRAIL_NONE = 'rgba(95,174,134,0.95)';
+  const TRAIL_DRAG = {
+    left: 'rgba(139,92,246,0.95)',
+    right: 'rgba(217,62,43,0.95)',
+    middle: 'rgba(237,233,220,0.95)',
+  };
+  const DRAG_WIDEN = 1.25;
   const clock = deps.clock || (() => performance.now());
   if (typeof pull !== 'function' || typeof map !== 'function') return { paint() {}, stop() {} };
   const trail = [], pulses = [], arrows = [];
+  // 最近一次采到的指针状态。绘制时拿它把轨迹头部补到指针当前位置。
+  let latest = null;
   const down = { left: false, right: false, middle: false };
   // 按键标签：位置钉在按下那一拍的指针处（不跟着手跑），按住期间一直亮，松手后再留 600ms。
   const label = { caps: [], x: 0, y: 0, until: 0 };
@@ -135,18 +147,41 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     arrows.push({ axis, dir, steps, x, y, t, born: t });
   }
 
+  // 这一拍按住的是哪个键；左右同时按算左（左手主操作），三键都不按就是空手。
+  function pressKind(state) {
+    if (state.left) return 'left';
+    if (state.right) return 'right';
+    if (state.middle) return 'middle';
+    return 'none';
+  }
+
   function sample() {
     let pending;
     try { pending = Promise.resolve(pull()); } catch { return; }
     pending.then(state => {
       if (!state || !Number.isFinite(state.x) || !Number.isFinite(state.y)) return;
+      latest = state;
       const t = clock();
-      if (state.visible) {
-        const last = trail[trail.length - 1];
+      // 采样不看 visible：输入框、编辑器里会把系统光标藏起来，换成自绘的 I 形光标，
+      // 那时 visible=0 但位置一直在变。以前这里拦了一下，结果轨迹留在光标隐藏前的位置，
+      // 跟指针分家了（2026-12-04 她录视频看到的「错位」）。
+      {
+        const active = pressKind(state);
+        let last = trail[trail.length - 1];
+        // 按下与松开那一拍先补一个点：颜色的切换就落在按键发生的位置，
+        // 不用等下一次采样（否则快拖时前面会留一小截旧颜色）。
+        if (last && last.kind !== active) {
+          trail.push({
+            x: last.x + (state.x - last.rx) * 0.75,
+            y: last.y + (state.y - last.ry) * 0.75,
+            rx: state.x, ry: state.y, t, kind: active,
+          });
+          last = trail[trail.length - 1];
+        }
         if (!last || Math.hypot(state.x - last.rx, state.y - last.ry) >= 1.2) {
           const sx = last ? last.x + (state.x - last.rx) * 0.75 : state.x;
           const sy = last ? last.y + (state.y - last.ry) * 0.75 : state.y;
-          trail.push({ x: sx, y: sy, rx: state.x, ry: state.y, t });
+          trail.push({ x: sx, y: sy, rx: state.x, ry: state.y, t, kind: active });
         }
       }
       for (const kind of ['left', 'right', 'middle']) {
@@ -288,28 +323,43 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     ctx2.closePath();
   }
 
-  const timer = setInterval(sample, 30);
+  const timer = setInterval(sample, 20);
   timer.unref?.();
 
+  // 轨迹的头部要贴着指针。只画采样点的话，隔着一次采样加一帧绘制，头会明显落在指针后面，
+  // 看起来就是慢半拍。所以最后一段临时补一个「当前指针」点（不入 trail）。
+  // 距离太远（甩鼠标、切窗口）就不补，宁愿断开也不要拉一条长直线。
+  const HEAD_GAP_MAX = 220;
   function paintTrail(ctx, now) {
     if (trail.length < 2) return;
+    const pts = trail.slice();
+    const tail = pts[pts.length - 1];
+    if (latest) {
+      const gap = Math.hypot(latest.x - tail.rx, latest.y - tail.ry);
+      if (gap > 0.8 && gap < HEAD_GAP_MAX) {
+        pts.push({ x: latest.x, y: latest.y, rx: latest.x, ry: latest.y, t: now, kind: pressKind(latest) });
+      }
+    }
     const cum = [0];
-    for (let i = 1; i < trail.length; i += 1) {
-      cum.push(cum[i - 1] + Math.hypot(trail[i].x - trail[i - 1].x, trail[i].y - trail[i - 1].y));
+    for (let i = 1; i < pts.length; i += 1) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
     }
     const total = cum[cum.length - 1];
     if (total < 0.5) return;
     ctx.save();
-    ctx.strokeStyle = 'rgba(95,174,134,0.95)';
     ctx.lineCap = 'round';
-    let sx = trail[0].x, sy = trail[0].y;
-    for (let i = 0; i < trail.length - 1; i += 1) {
-      const ax = trail[i].x, ay = trail[i].y;
-      const bx = (trail[i].x + trail[i + 1].x) / 2, by = (trail[i].y + trail[i + 1].y) / 2;
+    let sx = pts[0].x, sy = pts[0].y;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const kind = pts[i].kind || 'none';
+      // 段与段之间是硬接：按键那一下本来就是一个明确的分界，圆头收尾让接缝看着自然。
+      ctx.strokeStyle = kind === 'none' ? TRAIL_NONE : (TRAIL_DRAG[kind] || TRAIL_NONE);
+      const widen = kind === 'none' ? 1 : DRAG_WIDEN;
+      const ax = pts[i].x, ay = pts[i].y;
+      const bx = (pts[i].x + pts[i + 1].x) / 2, by = (pts[i].y + pts[i + 1].y) / 2;
       for (let k = 0; k < SUBDIV; k += 1) {
         const t0 = k / SUBDIV, t1 = (k + 1) / SUBDIV;
-        const tail = total - (cum[i] + (cum[i + 1] - cum[i]) * t1);
-        const width = 2 * RADIUS * widthAt(tail, now - trail[i].t);
+        const tailDistance = total - (cum[i] + (cum[i + 1] - cum[i]) * t1);
+        const width = 2 * RADIUS * widen * widthAt(tailDistance, now - pts[i].t);
         if (width < 0.5) continue;
         const a = map(quad(sx, ax, bx, t0), quad(sy, ay, by, t0));
         const b = map(quad(sx, ax, bx, t1), quad(sy, ay, by, t1));
@@ -324,9 +374,11 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     ctx.restore();
   }
 
+  // 点击烟花：左紫、右朱砂、中米白。左键的紫比候选图里那支提亮了一档（7C4DFF → 8B5CF6），
+  // 深色壁纸上不至于发闷，在奶油底上也仍然压得住。
   const COLOURS = {
-    left: ['rgba(24,140,132,', 'rgba(108,202,184,'],
-    right: ['rgba(212,118,44,', 'rgba(246,176,112,'],
+    left: ['rgba(139,92,246,', 'rgba(199,184,255,'],
+    right: ['rgba(217,62,43,', 'rgba(255,136,115,'],
     middle: ['rgba(232,228,216,', 'rgba(255,255,250,'],
   };
   function paintPulses(ctx, now) {
