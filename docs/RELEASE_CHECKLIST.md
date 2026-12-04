@@ -8,8 +8,8 @@
 
 - [x] 版本、package 与 lock 对齐 0.96.0，`npm run check` 退出码 0；完整测试 2470 项，2458 通过、0 失败、12 跳过（均为需外部 FFmpeg 的试用用例）。
 - [x] Setup 与 Portable 从同一源码构建，各 249 个运行文件、174 个应用载荷文件；`app-64.7z` 二次解包后与 win-unpacked 逐字节一致；七个 helper 均 x64。
-- [ ] 公开源码白名单导出（待填）。
-- [ ] 发布后回读 GitHub tag／Release／三附件（待填）。
+- [x] 公开源码白名单导出 338 个文件、8,868,975 字节，基线 `0b196ea`，逐文件对账与隐私扫描通过；本版起 `build/` 下的安装器图与自定义脚本一并导出。
+- [x] 发布后已回读 GitHub tag／Release／三附件：tag `v0.96.0` 指向公开提交 `ac3d9ce`，`draft=false`、`prerelease=false`，latest 为 v0.96.0，三附件均为 `uploaded`，草稿阶段全量回下载 SHA-256 与本地一致。
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
