@@ -9,8 +9,8 @@
 - [x] 版本、package 与 lock 对齐 0.95.0，`npm run check` 退出码 0；完整测试 2470 项，2458 通过、0 失败、12 跳过（均为需外部 FFmpeg 的试用用例）。
 - [x] `wgc-capture`、`wgc-record`、`cursor-tracker` 三个改到源码的 helper 在本树重编；`gdi-capture`、`gif-clipboard`、`ocr-helper`、`clipboard-helper` 本轮源码未动，沿用 0.94.0 已验收的构建产物。发布预检七个 helper 逐个核 x64 通过。
 - [x] Setup 与 Portable 从同一源码构建，各 244 个运行文件、169 个应用载荷文件；`app-64.7z` 二次解包后与 win-unpacked 逐字节一致；七个 helper 均 x64。
-- [ ] 公开源码白名单导出（待填）。
-- [ ] 发布后回读 GitHub tag／Release／三附件（待填）。
+- [x] 公开源码白名单导出 329 个文件、8,516,600 字节，基线 `4594dc9`，逐文件对账与隐私扫描通过；未导出原生 EXE、便签墙程序与皮肤、node_modules、备份、日志、实验与私仓历史。
+- [x] 发布后已回读 GitHub tag／Release／三附件：tag `v0.95.0` 指向公开提交 `47cddde`，`draft=false`、`prerelease=false`，latest 为 v0.95.0，三附件均为 `uploaded`，草稿阶段全量回下载 SHA-256 与本地一致。
 
 > 补记一条：0.94.0 那次报的「全量 2466 项 0 失败」里，`test/readme-preview.test.cjs` 其实是红的。它把 README 演示图写死成两张，而 0.94.0 的 README 已经引了四张；尺寸门槛还卡在宽 1000、高 800，而便签墙那张是 1004×625。本版把期望改成四张、高度下限降到 600 并写清理由，同时记下这条教训：发布前要真跑完整套，不能只跑相关目录。
 
