@@ -27,6 +27,14 @@ const ROOT_FILES = new Set([
   'THIRD-PARTY-NOTICES.md', 'LICENSE'
 ]);
 const DOC_FILES = new Set(['docs/BUILDING.md', 'docs/RELEASE_CHECKLIST.md']);
+// 安装器的图与自定义脚本：它们是构建安装包必需的东西，不导出的话
+// 别人从公开源码打出来的安装包就是默认那张白脸，卸载也不会清开机自启。
+const BUILD_FILES = new Set([
+  'build/installer.nsh',
+  'build/installerHeader.bmp',
+  'build/installerSidebar.bmp',
+  'build/uninstallerSidebar.bmp'
+]);
 // 开发机的诊断启动入口和只测这些入口的专用用例：本机保留，公开导出不带。
 // 不带入口就不该带它们对应的测试，否则公开目录里 npm test 会因缺被测文件而失败。
 // 逐个列确切路径，不用 diagnostic 这类词大面积过滤，免得误伤运行时排障模块。
@@ -78,6 +86,7 @@ function isPublicPath(rel) {
   if (CODE_DIRS.includes(top)) return true;
   if (NATIVE_SOURCE.test(rel)) return true;
   if (ASSET_FILES.has(rel)) return true;
+  if (BUILD_FILES.has(rel)) return true;
   if (ROOT_FILES.has(rel)) return true;
   if (DOC_FILES.has(rel)) return true;
   return false;

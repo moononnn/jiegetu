@@ -18,6 +18,7 @@ const { createFileDerive } = require('./clipboard-file-derive.cjs');
 const { installClipboardWindow } = require('./clipboard-window.cjs');
 const { installWorkspaceWindow } = require('./workspace-window.cjs');
 const { queryForegroundTarget } = require('./foreground.cjs');
+const { createWelcome } = require('./welcome.cjs');
 
 let control;
 let target;
@@ -285,6 +286,14 @@ if (ownsInstance && !backgroundQuit) app.on('second-instance', (_event, _argv, _
   if (!reason) app.quit();
 });
 if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
+  // —— 首次运行引导：安装后第一次启动问两件事（桌面图标、开机自启）——
+  // 放在最前面登记 IPC，晚点再开窗，别拖慢托盘与热键的启动。
+  const welcome = createWelcome({
+    app, BrowserWindow, ipcMain, shell, settings, userDataDirectory, uiFile, theme, lockWindow,
+    webPreferences: options,
+  });
+  try { welcome.register(); } catch { /* 重复注册不影响启动。 */ }
+  setTimeout(() => { try { welcome.maybeOpen(); } catch { /* 引导失败也不挡启动。 */ } }, 1400);
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const captureRequest = screenshot?.getCaptureRequest(request.frame);

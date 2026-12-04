@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+<title>截个图</title><link rel="stylesheet" href="welcome.css">
+<script src="welcome.js" defer></script>
+</head>
+<body>
+<header class="titlebar">
+  <h1><img class="app-icon" src="../assets/app-icon.png" alt="" draggable="false">截个图</h1>
+  <button id="close" class="window-button" type="button" aria-label="关闭">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+  </button>
+</header>
+
+<main class="body">
+  <img class="hero" src="../assets/app-icon.png" alt="" draggable="false">
+  <h2>装好了</h2>
+  <p class="lede">按 <kbd>F1</kbd> 框选就能截图。开始之前，还有两件小事。</p>
+
+  <div class="options">
+    <div class="option" id="row-desktop">
+      <div class="option-copy">
+        <span class="option-title">在桌面放一个图标</span>
+        <span class="option-note">不放也行，开始菜单里一直有。</span>
+      </div>
+      <button class="switch" id="desktop" type="button" role="switch" aria-checked="false" aria-labelledby="row-desktop">
+        <span class="knob"></span>
+      </button>
+    </div>
+
+    <div class="option">
+      <div class="option-copy">
+        <span class="option-title">开机时自动运行</span>
+        <span class="option-note">常驻托盘，随时按 F1。</span>
+      </div>
+      <button class="switch" id="autolaunch" type="button" role="switch" aria-checked="false" aria-labelledby="row-autolaunch">
+        <span class="knob"></span>
+      </button>
+    </div>
+  </div>
+
+  <p class="hint">两个都能在设置页里随时改。</p>
+</main>
+
+<footer class="foot">
+  <button id="done" class="primary" type="button">就这样开始</button>
+</footer>
+</body>
+</html>

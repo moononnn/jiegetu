@@ -234,7 +234,8 @@ test('发布配置：双 target 同源、向导/当前用户/可选目录、不�
   assert.equal(CONFIG.nsis.oneClick, false);
   assert.equal(CONFIG.nsis.perMachine, false);
   assert.equal(CONFIG.nsis.allowToChangeInstallationDirectory, true);
-  assert.equal(CONFIG.nsis.createDesktopShortcut, true);
+  // 桌面快捷方式不再由安装器无条件创建：装好以后第一次打开时问用户，见 main/welcome.cjs。
+  assert.equal(CONFIG.nsis.createDesktopShortcut, false);
   assert.equal(CONFIG.nsis.createStartMenuShortcut, true);
   assert.equal(CONFIG.nsis.deleteAppDataOnUninstall, false);
   assert.equal(CONFIG.nsis.runAfterFinish, false);

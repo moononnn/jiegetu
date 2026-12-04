@@ -5,7 +5,7 @@
   "electronDist": "node_modules/electron/dist",
   "asar": false,
   "npmRebuild": false,
-  "directories": { "output": "dist-release" },
+  "directories": { "output": "dist-release", "buildResources": "build" },
   "publish": [],
   "beforePack": "scripts/release-preflight.cjs",
   "files": [
@@ -54,7 +54,7 @@
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "createDesktopShortcut": true,
+    "createDesktopShortcut": false,
     "createStartMenuShortcut": true,
     "shortcutName": "截个图",
     "uninstallDisplayName": "截个图",
@@ -62,7 +62,10 @@
     "runAfterFinish": false,
     "installerIcon": "assets/app-icon.ico",
     "uninstallerIcon": "assets/app-icon.ico",
-    "installerHeaderIcon": "assets/app-icon.ico",
+    "installerHeader": "installerHeader.bmp",
+    "installerSidebar": "installerSidebar.bmp",
+    "uninstallerSidebar": "uninstallerSidebar.bmp",
+    "include": "build/installer.nsh",
     "artifactName": "Jiegetu-${version}-Setup-${arch}.${ext}"
   },
   "portable": {
