@@ -54,7 +54,7 @@
 - [x] 便签墙组件（huapan.exe、出厂空白 config.json、15 张纸底素材）进 release 白名单；发布预检与载荷核验都会拦缺失，huapan.exe 与七个 helper 一样核 x64。
 - [x] Setup 与 Portable 从同一源码构建，各 244 个运行文件、169 个应用载荷文件；解包后与 win-unpacked 逐字节一致；七个 helper 与便签墙小窗均 x64。
 - [x] 公开源码白名单导出 329 个文件、约 8.5 MB，逐文件对账与隐私扫描通过；不导出原生 EXE、便签墙程序与皮肤、node_modules、备份、日志、实验与私仓历史。
-- [ ] 发布后回读 GitHub tag／Release／三附件（待填）。
+- [x] 发布后已回读 GitHub tag／Release／三附件：tag `v0.97.0` 指向公开提交 `ad85c39`，`draft=false`、`prerelease=false`，latest 为 v0.97.0，三附件均为 `uploaded`，草稿阶段全量回下载 SHA-256 与本地一致。
 
 > 发布后已回读：tag `v0.94.0` 指向公开提交 `aefd143`，`draft=false`、`prerelease=false`，latest 为 v0.94.0，三附件均为 `uploaded`；草稿阶段全量回下载 SHA-256 与本地一致后才公开。
 
