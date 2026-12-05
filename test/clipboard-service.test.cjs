@@ -142,6 +142,40 @@ test('忽略标记与应用排除：都不入库，状态如实说被排除', as
   await service.stop();
 });
 
+test('内置排除不占用户名单：清空用户设置后话盘写入照样不记', async () => {
+  const spool = tempSpool();
+  const fake = fakeSpawn();
+  const events = [];
+  const statuses = [];
+  const service = createClipboardService({ spoolDir: spool, spawn: () => fake.proc,
+    builtinExcluded: ['huapan'], onEvent: event => events.push(event), onStatus: status => statuses.push(status) });
+  service.start(); fake.ready();
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  const emitText = (seq, name, text, sourceName) => {
+    fs.writeFileSync(path.join(spool, name), Buffer.from(text, 'utf8'));
+    fake.emit(`{"v":1,"event":"clip","seq":${seq},"excluded":false,"source":{"name":"${sourceName}","pid":77},"formats":[{"format":"text","file":"${name}","size":${Buffer.byteLength(text, 'utf8')}}]}`);
+  };
+
+  emitText(11, 'aaa-111.txt', '话盘发出去的一句', 'huapan');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(events.length, 0, '话盘写入不记');
+  assert.equal(fs.existsSync(path.join(spool, 'aaa-111.txt')), false, '被内置排除的来源也要收回 spool');
+  assert.ok(statuses.some(status => status.excluded === 'huapan'), '状态如实说被排除的是话盘');
+
+  // 用户把名单清空，内置项必须还在。
+  assert.equal(service.setExcludedApps([]), 1);
+  emitText(12, 'bbb-222.txt', '又一句', 'huapan');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(events.length, 0, '清空用户名单后话盘仍被排除');
+
+  // 别的程序照常入库。
+  emitText(13, 'ccc-333.txt', '正常复制', 'notepad');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(events.length, 1, '没被排除的程序照常进');
+  await service.stop();
+});
+
 test('正常外部复制不被自身写入抑制误吞', async () => {
   const spool = tempSpool();
   const fake = fakeSpawn();

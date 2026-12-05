@@ -40,7 +40,7 @@ contextBridge.exposeInMainWorld('selection', {
   },
   ready: () => ipcRenderer.invoke('shot:ready'),
   windowRegionsDetailed: () => ipcRenderer.invoke('shot:window-regions-detail'),
-  commit: (rect, action, longToken, edited) => ipcRenderer.invoke('shot:commit', rect, action, longToken, edited),
+  commit: (rect, action, longToken, edited, rounded) => ipcRenderer.invoke('shot:commit', rect, action, longToken, edited, rounded),
   // 编辑源只回元数据：真正的原图由主进程交给独立的编辑窗口，本页不再创建编辑器。
   editSource: (rect, longToken, warning) => ipcRenderer.invoke('shot:edit-source', rect, longToken, warning),
   editState: (token, action) => ipcRenderer.invoke('shot:edit-state', token, action),
@@ -60,7 +60,7 @@ contextBridge.exposeInMainWorld('selection', {
     return ipcRenderer.invoke('shot:scroll-begin', rect);
   },
   // 录制 GIF：只传本地选区矩形，区域归属与尺寸合法性全由主进程裁决。
-  beginRecord: rect => ipcRenderer.invoke('shot:record-begin', rect),
+  beginRecord: (rect, rounded) => ipcRenderer.invoke('shot:record-begin', rect, rounded === true),
   // 录制视频：本地选区矩形 + 两个音频开关（默认都是关的），归属与授权全由主进程裁决。
   beginVideo: payload => ipcRenderer.invoke('shot:video-begin', payload),
   scrollConfig: () => ipcRenderer.invoke('shot:scroll-config'),

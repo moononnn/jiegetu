@@ -30,7 +30,8 @@ function parseGif(bytes) {
       if (label === 0xf9) {
         assert.equal(buf[cursor], 4, 'GCE 块长固定 4');
         const flags = buf[cursor + 1];
-        pendingGce = { delayCs: buf.readUInt16LE(cursor + 2), disposal: (flags >> 2) & 7, transparent: Boolean(flags & 1) };
+        pendingGce = { delayCs: buf.readUInt16LE(cursor + 2), disposal: (flags >> 2) & 7, transparent: Boolean(flags & 1),
+          transparentIndex: buf[cursor + 4] };
         cursor += 5;              // 1 块长 + 4 数据
         assert.equal(buf[cursor++], 0, 'GCE 终止符');
         continue;
@@ -267,4 +268,26 @@ test('worker 自己独立校验：绕过宿主直接发坏 init/坏帧会被拒'
     const back = await workerOnce(worker, { type: 'frame', id: 6, elapsedMs: 50, buffer: new ArrayBuffer(16) });
     assert.equal(back.code, 'TIME_BACKWARDS', '线程自己挡回退的时间');
   } finally { await worker.terminate(); }
+});
+
+test('圆角：每帧打开透明标志，透明色占专用调色板槽位，其余结构与原来一致', async () => {
+  const gif = createGifEncoder({ width: 240, height: 240, rounded: true });
+  await gif.frame(rgba(240, 240, RED), 0);
+  await gif.frame(rgba(240, 240, BLUE), 100);
+  const parsed = parseGif(await gif.finish(300));
+  assert.equal(parsed.frames.length, 2, '两帧都写出来');
+  for (const frame of parsed.frames) {
+    assert.equal(frame.transparent, true, '圆角帧要开透明标志');
+    assert.equal(frame.disposal, 1, '仍是不处置，四角不会把上一帧拖进下一帧');
+    assert.ok(frame.transparentIndex >= 0 && frame.transparentIndex <= 255, '透明索引落在 256 色表内');
+    assert.equal(frame.width, 240, '画面尺寸不变');
+  }
+  assert.deepEqual(parsed.frames.map(frame => frame.delayCs), [10, 20], '时长分配不受圆角影响');
+});
+
+test('不传圆角时保持原来的不透明帧（默认关）', async () => {
+  const gif = createGifEncoder({ width: 240, height: 240 });
+  await gif.frame(rgba(240, 240, RED), 0);
+  const parsed = parseGif(await gif.finish(100));
+  assert.equal(parsed.frames[0].transparent, false, '默认不切角');
 });

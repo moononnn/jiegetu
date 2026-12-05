@@ -218,7 +218,7 @@ test('CLI 正例退出 0，且不回显暂存绝对路径', () => {
   } finally { f.cleanup(); }
 });
 
-test('发布配置：双 target 同源、向导/当前用户/可选目录、不自动运行、不删 AppData', () => {
+test('发布配置：双 target 同源、向导/当前用户/可选目录、完成页默认勾运行、不删 AppData', () => {
   assert.equal(CONFIG.electronVersion, '44.9.2');
   assert.equal(CONFIG.electronDist, 'node_modules/electron/dist');
   assert.equal(CONFIG.asar, false);
@@ -238,7 +238,8 @@ test('发布配置：双 target 同源、向导/当前用户/可选目录、不�
   assert.equal(CONFIG.nsis.createDesktopShortcut, false);
   assert.equal(CONFIG.nsis.createStartMenuShortcut, true);
   assert.equal(CONFIG.nsis.deleteAppDataOnUninstall, false);
-  assert.equal(CONFIG.nsis.runAfterFinish, false);
+  // 「完成页默认勾上运行」是 0.97.0 装机时她明确要的（第二版由 false 改 true），断言跟着定案改，不是放宽门禁。
+  assert.equal(CONFIG.nsis.runAfterFinish, true);
   assert.equal(CONFIG.nsis.installerIcon, 'assets/app-icon.ico');
   assert.equal(CONFIG.portable.requestExecutionLevel, 'user');
 });

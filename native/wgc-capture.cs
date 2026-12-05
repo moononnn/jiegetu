@@ -1122,23 +1122,18 @@ class CursorPainter {
     const int VK_LBUTTON = 0x01;
     const int VK_RBUTTON = 0x02;
     const int VK_MBUTTON = 0x04;
-    // 激光笔式的光带，参数对齐 Excalidraw / Snow Shot 那套：半径 2 左右、寿命 500ms、末端四次方收尖。
-    const double TRAIL_LIFE_MS = 560;
-    const double TRAIL_TAPER_PX = 120;     // 末端多远内收成尖（四次方，前半段几乎不减）
-    const double TRAIL_RADIUS = 2.2;
-    // 拖动：按住左/右键时轨迹换成点击粒子那一族的颜色，半径同时乘 DRAG_WIDEN。
-    // 只换颜色不够：暖色壁纸（木纹、橘调）上朱砂会有点闷，粗细一起变才读得出来。
-    // 空手仍是原来那支淡青绿；左键紫、右键朱砂，三个色相基本三等分。
-    // 与 renderer/cursor-effects.mjs 的 TRAIL_DRAG / DRAG_WIDEN 对齐。
-    const double DRAG_WIDEN = 1.25;
+    // 淡墨笔迹：寿命 340ms，最宽 3.55px（半径 1.775）。宽度与浓度都按 age 归一收，
+    // 尾端保留 47% 宽、浓度归零，像一笔淡墨慢慢淡掉。
+    const double TRAIL_LIFE_MS = 340;
+    const double TRAIL_RADIUS = 1.775;
+    const double TRAIL_WIDTH_MIN = 0.47;   // 尾端最窄保留 47%
+    const double TRAIL_ALPHA_MAX = 0.89;
     // 轨迹头部补点：只画采样点的话，头会明显落在指针后面，看着就是慢半拍。
     // 距离太远（甩鼠标、切窗口）就不补，宁愿断开也不要拉一条长直线。
     // 与 renderer/cursor-effects.mjs 的 HEAD_GAP_MAX 对齐。
     const double TRAIL_HEAD_GAP_MIN = 0.8;
     const double TRAIL_HEAD_MAX = 220;
-    const int TRAIL_SUBDIVIDE = 6;
-    // 采样时先做一道 streamline 低通（0.25 = 新位置占 75%），把手的抖和拐角先抹一道。
-    const double TRAIL_STREAMLINE = 0.25;
+    const int TRAIL_SUBDIVIDE = 6;    // 一段贝塞尔切几刀：采样已经 8ms 一个点，六刀就到 1 像素一级
     // 按下脉冲：520ms 内从指针位置爆开一圈小粒子（左青绿、右橙、中键米白）。
     const double PULSE_LIFE_MS = 620;
     const int PARTICLE_COUNT = 10;
@@ -1205,7 +1200,7 @@ class CursorPainter {
     long wheelBaseV, wheelBaseH;        // 上一帧读到的滚轮累计值；两次之差就是这段滚了多少
     bool wheelPrimed;
     bool leftDown, rightDown, middleDown;
-    double lastTrackMs, lastSampleMs;
+    double lastTrackMs;
     bool animating;
     // 按键标签：text 空 = 不显示；keyUntil 到点后 KEY_FADE_MS 内淡出。
     string keyText = "";       // 空串表示当前没有标签（只当开关用，内容在 keyLabel 里）
@@ -1215,6 +1210,12 @@ class CursorPainter {
     OverlayWindow overlay;
     byte[] coverage;                       // 一笔画在这一帧的覆盖度（取最大值，不叠深）
     readonly List<int> touched = new List<int>();
+
+    // 采样线程：GIF 录制取帧只有 10Hz，采样跟着它太稀（340ms 窗口里只剩三个点，曲线全靠插值猜）。
+    // 独立线程每 8ms 读一次光标位置，绘制时拿快照，轨迹才贴真实路径；帧率与编码负载不动。
+    readonly object trailLock = new object();
+    Thread sampler;
+    volatile bool samplerStop;
 
     // 轨迹或脉冲还没满寿：主循环据此继续补帧，否则桌面静止时动画会卡在最后一帧。
     public bool Animating { get { return animating; } }
@@ -1233,6 +1234,39 @@ class CursorPainter {
         dib=CreateDIBSection(dc,ref info,DIB_RGB_COLORS,out bits,IntPtr.Zero,0);
         if (dib==IntPtr.Zero) { bits=IntPtr.Zero; return; }
         previous=SelectObject(dc,dib);
+        StartSampler();
+    }
+
+    // 采样线程：只读光标位置，不碰画面、不写盘。轨迹点由它按 8ms 一记，
+    // 主线程只负责取快照画图；两边共用 trailLock。
+    void StartSampler() {
+        if (sampler!=null) return;
+        samplerStop=false;
+        sampler=new Thread(SampleLoop);
+        sampler.IsBackground=true;
+        sampler.Start();
+    }
+    void SampleLoop() {
+        while (!samplerStop) {
+            try {
+                Point p;
+                if (GetCursorPos(out p)) {
+                    double now=Clock.Elapsed.TotalMilliseconds;
+                    int kind=ActiveKind();
+                    lock (trailLock) {
+                        int count=trail.Count;
+                        Sample last=count==0 ? new Sample() : trail[count-1];
+                        double dx=p.X-last.X, dy=p.Y-last.Y;
+                        if (count==0 || dx*dx+dy*dy>=1.2) trail.Add(new Sample { X=p.X, Y=p.Y, T=now, Kind=kind });
+                        // 顺手清掉早就过期的点；窗口比绘制窗口宽一点，不抢主线程正要用的。
+                        int keep=0;
+                        for (int i=0;i<trail.Count;i++) if (now-trail[i].T<=TRAIL_LIFE_MS+400) { trail[keep++]=trail[i]; }
+                        if (keep!=trail.Count) trail.RemoveRange(keep,trail.Count-keep);
+                    }
+                }
+            } catch { /* 采样失败不打断录制。 */ }
+            Thread.Sleep(8);
+        }
     }
 
     // 读一次当前指针状态；返回 true 表示画面得重画（位置、形状、可见性、轨迹或脉冲变化）。
@@ -1260,17 +1294,13 @@ class CursorPainter {
             }
         }
         // 采样不看 showing：光标藏起来时位置照样在变，轨迹得跟得上。
-        {
-            // 采样：位置真的变了才记点，静止时不产生新样本（否则尾巴会原地堆成团）。
+        // 采样线程已经按 8ms 一记，这里只补它没盖住的那一拍（去重条件一样）。
+        lock (trailLock) {
             bool first=trail.Count==0;
             Sample last=first ? new Sample() : trail[trail.Count-1];
             double dx=position.X-last.X, dy=position.Y-last.Y;
-            if (first || dx*dx+dy*dy>=1.2 || now-lastSampleMs>=45) {
-                // 新点往旧点靠一点再入列：急拐弯不会被原样记成硬角。
-                double sx=first ? position.X : last.X+(position.X-last.X)*(1-TRAIL_STREAMLINE);
-                double sy=first ? position.Y : last.Y+(position.Y-last.Y)*(1-TRAIL_STREAMLINE);
-                trail.Add(new Sample { X=sx, Y=sy, T=now, Kind=ActiveKind() });
-                lastSampleMs=now;
+            if (first || dx*dx+dy*dy>=1.2) {
+                trail.Add(new Sample { X=position.X, Y=position.Y, T=now, Kind=ActiveKind() });
                 changed=true;
             }
         }
@@ -1308,16 +1338,18 @@ class CursorPainter {
             changed=true;      // 淡出那段也得一帧帧出，否则会卡在半透明
         }
         // 过期清理：最后一批点/脉冲消失那一拍也要报变化，好发一帧干净的收尾。
+        lock (trailLock) {
+            int trailKeep=0;
+            for (int i=0;i<trail.Count;i++) if (now-trail[i].T<=TRAIL_LIFE_MS) { trail[trailKeep++]=trail[i]; }
+            if (trailKeep!=trail.Count) { trail.RemoveRange(trailKeep,trail.Count-trailKeep); changed=true; }
+        }
         int keep=0;
-        for (int i=0;i<trail.Count;i++) if (now-trail[i].T<=TRAIL_LIFE_MS) { trail[keep++]=trail[i]; }
-        if (keep!=trail.Count) { trail.RemoveRange(keep,trail.Count-keep); changed=true; }
-        keep=0;
         for (int i=0;i<pulses.Count;i++) if (now-pulses[i].T<=PULSE_LIFE_MS) { pulses[keep++]=pulses[i]; }
         if (keep!=pulses.Count) { pulses.RemoveRange(keep,pulses.Count-keep); changed=true; }
         keep=0;
         for (int i=0;i<arrows.Count;i++) if (now-arrows[i].T<=ARROW_LIFE_MS) { arrows[keep++]=arrows[i]; }
         if (keep!=arrows.Count) { arrows.RemoveRange(keep,arrows.Count-keep); changed=true; }
-        animating=trail.Count>0 || pulses.Count>0 || arrows.Count>0 || keyText.Length!=0;
+        lock (trailLock) { animating=trail.Count>0 || pulses.Count>0 || arrows.Count>0 || keyText.Length!=0; }
         return changed;
     }
 
@@ -1359,18 +1391,13 @@ class CursorPainter {
     }
 
     // 按下/松开那一拍补一个点：不带它的话，快拖时颜色要等到下一次采样才切，前面会留一截旧色。
+    // 光标藏着时位置也在变，照样补点，颜色切换才落得准。
     void AddTrailMark(double now) {
-        if (!visible) return;
         int kind=ActiveKind();
-        if (trail.Count>0 && trail[trail.Count-1].Kind==kind) return;
-        double sx=position.X, sy=position.Y;
-        if (trail.Count>0) {
-            Sample last=trail[trail.Count-1];
-            sx=last.X+(position.X-last.X)*(1-TRAIL_STREAMLINE);
-            sy=last.Y+(position.Y-last.Y)*(1-TRAIL_STREAMLINE);
+        lock (trailLock) {
+            if (trail.Count>0 && trail[trail.Count-1].Kind==kind) return;
+            trail.Add(new Sample { X=position.X, Y=position.Y, T=now, Kind=kind });
         }
-        trail.Add(new Sample { X=sx, Y=sy, T=now, Kind=kind });
-        lastSampleMs=now;
     }
 
     // 固定种子的伪随机：同一个脉冲每帧算出同一批粒子，不会逐帧跳。
@@ -1556,7 +1583,8 @@ class CursorPainter {
         }
     }
 
-    // 光带：中心线用中点二次贝塞尔细分；覆盖度取最大值（一笔自叠不发黑），末端四次方收尖。
+    // 淡墨笔迹：中心线用中点二次贝塞尔细分；覆盖度取最大值（一笔自叠不发黑），
+    // 宽度与浓度都按 age 归一收，最后一对画到真实末点。
     // 一段轨迹一个颜色，所以按「按住哪个键」分遍画：同一颜色的段攒进同一张覆盖度，一遍刷一个色。
     // 四遍最多把点集扫四回，轨迹点本来就少，GIF 与屏幕叠加层都扛得住。
     void DrawTrail(byte[] rgba, int fw, int fh, int ox, int oy, double now) {
@@ -1564,29 +1592,42 @@ class CursorPainter {
     }
 
     void DrawTrailInto(byte[] target, int fw, int fh, int ox, int oy, double now, bool layer) {
-        int count=trail.Count;
+        // 采样线程可能在加新点：先拿一份快照，后面的下标就不会被中途挤走。
+        Sample[] snapshot;
+        lock (trailLock) { snapshot=trail.ToArray(); }
+        int count=snapshot.Length;
         if (count<2) return;
         int size=fw*fh;
         if (coverage==null || coverage.Length!=size) coverage=new byte[size];
+        // 尾端按时间窗口插值：起点每帧连续后退，不跟着采样点一格一格跳。
+        // 录制时取帧是 10Hz，不插值的话尾巴每 100ms 会突然缩掉一整段。
+        double from=now-TRAIL_LIFE_MS;
+        int startIdx=-1;
+        for (int i=0;i<count;i++) { if (snapshot[i].T>=from) { startIdx=i; break; } }
+        if (startIdx<0) return;
+        Sample startSample;
+        if (startIdx>0 && snapshot[startIdx].T>from) {
+            Sample a=snapshot[startIdx-1], b=snapshot[startIdx];
+            double span=b.T-a.T;
+            double k=span>0 ? (from-a.T)/span : 1;
+            if (k<0) k=0; else if (k>1) k=1;
+            startSample=new Sample { X=a.X+(b.X-a.X)*k, Y=a.Y+(b.Y-a.Y)*k, T=from, Kind=a.Kind };
+        } else startSample=snapshot[startIdx];
         // 头部补一个「当前指针」点，轨迹才贴手。
         bool head=false;
         if (visible) {
-            Sample last=trail[count-1];
+            Sample last=snapshot[count-1];
             double gapX=position.X-last.X, gapY=position.Y-last.Y;
             double gap=Math.Sqrt(gapX*gapX+gapY*gapY);
             if (gap>TRAIL_HEAD_GAP_MIN && gap<TRAIL_HEAD_MAX) head=true;
         }
-        int n=count+(head?1:0);
+        int body=count-startIdx;
+        int n=1+body+(head?1:0);
+        if (n<2) return;
         var pts=new Sample[n];
-        for (int i=0;i<count;i++) pts[i]=trail[i];
-        if (head) pts[count]=new Sample { X=position.X, Y=position.Y, T=now, Kind=ActiveKind() };
-        var cum=new double[n];
-        for (int i=1;i<n;i++) {
-            double dx=pts[i].X-pts[i-1].X, dy=pts[i].Y-pts[i-1].Y;
-            cum[i]=cum[i-1]+Math.Sqrt(dx*dx+dy*dy);
-        }
-        double total=cum[n-1];
-        if (total<0.5) return;
+        pts[0]=startSample;
+        for (int i=0;i<body;i++) pts[1+i]=snapshot[startIdx+i];
+        if (head) pts[n-1]=new Sample { X=position.X, Y=position.Y, T=now, Kind=ActiveKind() };
         // 时间插值改到 pts 上算：补的那个点是临时的，不在 trail 里。
         Func<double,double> timeAt=index => {
             if (n<2) return pts[0].T;
@@ -1599,22 +1640,23 @@ class CursorPainter {
         // pass 就是 Sample.Kind：先空手（-1），再左（0）、右（1）、中（2）。
         for (int pass=-1;pass<3;pass++) {
             bool drew=false;
-            double radius=TRAIL_RADIUS*(pass<0 ? 1.0 : DRAG_WIDEN);
             double startX=pts[0].X, startY=pts[0].Y;
             for (int i=0;i<n-1;i++) {
-                double endX=(pts[i].X+pts[i+1].X)*0.5, endY=(pts[i].Y+pts[i+1].Y)*0.5;
+                // 最后一对的终点用真实末点，不只画到中点：否则轨迹尖总差半截。
+                double endX=(i==n-2) ? pts[n-1].X : (pts[i].X+pts[i+1].X)*0.5;
+                double endY=(i==n-2) ? pts[n-1].Y : (pts[i].Y+pts[i+1].Y)*0.5;
                 // 不属于这一遍的段也要把贝塞尔起点推过去，否则后面的段会接错地方。
                 if (pts[i].Kind!=pass) { startX=endX; startY=endY; continue; }
                 double controlX=pts[i].X, controlY=pts[i].Y;
                 for (int k=0;k<TRAIL_SUBDIVIDE;k++) {
                     double t0=k/(double)TRAIL_SUBDIVIDE, t1=(k+1)/(double)TRAIL_SUBDIVIDE;
-                    double c0=cum[i]+(cum[i+1]-cum[i])*t0, c1=cum[i]+(cum[i+1]-cum[i])*t1;
                     double age0=now-timeAt(i+t0), age1=now-timeAt(i+t1);
-                    double r0=radius*TrailWidth(total-c0,age0), r1=radius*TrailWidth(total-c1,age1);
+                    double r0=TRAIL_RADIUS*InkWidth(age0), r1=TRAIL_RADIUS*InkWidth(age1);
                     if (r0<=0.05 && r1<=0.05) continue;
+                    double a0=InkAlpha(age0), a1=InkAlpha(age1);
                     double x0=Quad(startX,controlX,endX,t0)-ox, y0=Quad(startY,controlY,endY,t0)-oy;
                     double x1=Quad(startX,controlX,endX,t1)-ox, y1=Quad(startY,controlY,endY,t1)-oy;
-                    PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1);
+                    PlotCapsule(fw,fh,x0,y0,x1,y1,r0,r1,a0,a1);
                     drew=true;
                 }
                 startX=endX; startY=endY;
@@ -1622,33 +1664,37 @@ class CursorPainter {
             if (!drew) continue;
             int cr,cg,cb;
             TrailColour(pass,out cr,out cg,out cb);
-            if (layer) FlushCoverageLayer(target,fw,cr,cg,cb,0.95);
-            else FlushCoverage(target,fw,cr,cg,cb,0.95);
+            if (layer) FlushCoverageLayer(target,fw,cr,cg,cb,1.0);
+            else FlushCoverage(target,fw,cr,cg,cb,1.0);
         }
     }
 
-    // 轨迹配色：空手是原来那支淡青绿，-1；0/1/2 对应左/右/中，跟点击粒子同一族。
+    // 轨迹配色：空手 -1 是淡墨青绿；0/1/2 对应左/右/中。
     // 中键的米白在浅底上确实偏弱（中键拖动少见），宁可弱一点，也不额外再养一个色系。
     static void TrailColour(int kind, out int cr, out int cg, out int cb) {
-        if (kind==0) { cr=139; cg=92; cb=246; return; }
-        if (kind==1) { cr=217; cg=62; cb=43; return; }
+        if (kind==0) { cr=145; cg=116; cb=199; return; }
+        if (kind==1) { cr=199; cg=103; cb=85; return; }
         if (kind==2) { cr=237; cg=233; cb=220; return; }
-        cr=95; cg=174; cb=134;
+        cr=83; cg=155; cb=127;
     }
 
-    // 宽度系数：时间衰减与「离末端多远」（四次方）取小，前半段几乎不变粗，末尾快速收尖。
-    static double TrailWidth(double tailDistance, double ageMs) {
-        double k=ageMs/TRAIL_LIFE_MS;
-        if (k<0) k=0;
-        double timeWidth=k>=1 ? 0 : 1-k*k;
-        double length=Math.Min(1.0,tailDistance/TRAIL_TAPER_PX);
-        double lengthWidth=1-Math.Pow(1-length,4);
-        double w=Math.Min(timeWidth,lengthWidth);
-        return w<0 ? 0 : (w>1 ? 1 : w);
+    // 宽度系数：age 归一后 left=1-age/340，尾端保留 47%，前半段几乎不减。
+    static double InkWidth(double ageMs) {
+        double left=1-ageMs/TRAIL_LIFE_MS;
+        if (left<0) left=0; else if (left>1) left=1;
+        return TRAIL_WIDTH_MIN+(1-TRAIL_WIDTH_MIN)*Math.Pow(left,0.7);
+    }
+    // 浓度：同样按 left 走，1.25 次方让尾端更快淡掉。
+    static double InkAlpha(double ageMs) {
+        double left=1-ageMs/TRAIL_LIFE_MS;
+        if (left<0) left=0; else if (left>1) left=1;
+        return TRAIL_ALPHA_MAX*Math.Pow(left,1.25);
     }
 
     // 写覆盖度：内圈实心、外沿 1 像素线性抗锯齿，半径很小时整体变淡（细线不发虚）。
-    void PlotCapsule(int fw, int fh, double x0, double y0, double x1, double y1, double r0, double r1) {
+    // alpha0/alpha1 是两端的浓度（按投影 t 插值），默认 1：箭头那几处调用不受影响；
+    // 轨迹用它把「尾端淡掉」直接写进覆盖度，flush 时 opacity 给 1。
+    void PlotCapsule(int fw, int fh, double x0, double y0, double x1, double y1, double r0, double r1, double alpha0=1, double alpha1=1) {
         double rmax=Math.Max(r0,r1);
         if (rmax<=0) return;
         int minX=(int)Math.Floor(Math.Min(x0,x1)-rmax-0.5), maxX=(int)Math.Ceiling(Math.Max(x0,x1)+rmax+0.5);
@@ -1665,6 +1711,7 @@ class CursorPainter {
                     if (t<0) t=0; else if (t>1) t=1;
                 }
                 double radius=r0+(r1-r0)*t;
+                double alpha=alpha0+(alpha1-alpha0)*t;
                 double ex=px-(x0+dx*t), ey=py-(y0+dy*t);
                 double distSq=ex*ex+ey*ey;
                 double outer=radius+0.5;
@@ -1672,7 +1719,7 @@ class CursorPainter {
                 double cover;
                 if (radius>=0.5 && distSq<=(radius-0.5)*(radius-0.5)) cover=1.0;
                 else cover=Math.Min(1.0, radius+0.5-Math.Sqrt(distSq))*Math.Min(1.0, radius*2);
-                int value=(int)(cover*255+0.5);
+                int value=(int)(cover*alpha*255+0.5);
                 if (value<=0) continue;
                 int index=y*fw+x;
                 if (value>coverage[index]) {
@@ -2033,6 +2080,10 @@ class CursorPainter {
     }
 
     public void Dispose() {
+        samplerStop=true;
+        Thread pending=sampler;
+        sampler=null;
+        if (pending!=null) { try { pending.Join(300); } catch { } }
         DisableOverlay();
         if (dc!=IntPtr.Zero) {
             if (dib!=IntPtr.Zero) {

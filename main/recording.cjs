@@ -735,7 +735,7 @@ function installRecording(options = {}) {
     }
     assertSafe(rec);
     rec.capture = createCapture(rec.region);
-    rec.encoder = createEncoder({ width: rec.region.width, height: rec.region.height, maxBytes: MAX_GIF_BYTES });
+    rec.encoder = createEncoder({ width: rec.region.width, height: rec.region.height, maxBytes: MAX_GIF_BYTES, rounded: rec.rounded === true });
     registerShortcuts(current, rec);
     current.phase = 'recording';
     note('gif-record-start', { width: rec.region.width, height: rec.region.height, frozenVisible: false, border: true,
@@ -1019,9 +1019,10 @@ function installRecording(options = {}) {
     rec.preview = undefined;
   }
 
-  ipcMain.handle('shot:record-begin', async (event, rect) => {
+  ipcMain.handle('shot:record-begin', async (event, rect, rounded) => {
     const current = getActive();
     if (!current || !allowed(event)) throw new Error('无效选区窗口');
+    if (rounded !== undefined && typeof rounded !== 'boolean') throw new Error('圆角选项无效');
     if (current.phase !== 'selecting') throw new Error('当前不能开始录制，请先重新框选');
     if (current.recording) throw new Error('录制已在进行');
     // 长图、编辑文档、打开中的编辑器都不接受录制：入口只在普通选区可用。
@@ -1070,6 +1071,8 @@ function installRecording(options = {}) {
       throw new Error('录制范围超出显示器，请重新框选');
     }
     const rec = { token: randomUUID(), region, pixels: { ...pixels }, env,
+      // 圆角只影响最终 GIF 的四角，不影响采屏区域与尺寸。
+      rounded: rounded === true,
       roi: roiDip(env, pixels), elapsedMs: 0, message: '', closing: false, stopping: false };
     current.recording = rec;
     current.phase = 'record-ready';
@@ -1152,7 +1155,7 @@ function installRecording(options = {}) {
       try {
         // 现有 createGifEncoder 同步建 worker 并先发送 init，无独立 ready API；
         // 命令由同一消息队列保证 init 在 frame 前。微任务后复核归属，防迟到初始化复活。
-        job.encoder = createEncoder({ width, height, maxBytes: MAX_GIF_BYTES });
+        job.encoder = createEncoder({ width, height, maxBytes: MAX_GIF_BYTES, rounded: rec.rounded === true });
         await Promise.resolve();
         if (!ownsJob(job)) {
           if (rec.editJob === job) disposeEdit(rec);

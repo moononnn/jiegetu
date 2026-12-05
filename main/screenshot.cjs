@@ -5,6 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { toPixels } = require('../core/coordinates.cjs');
+const { roundScreenshotBitmap } = require('../core/rounded-screenshot.cjs');
 const { installScrolling } = require('./scrolling.cjs');
 const { createWinCapture, handleToDecimal, mergeWindowRegionDetails, createWindowRegionDetailPatch } = require('./win-capture.cjs');
 const { checkEditSize, decodeEditedImage, expectedClipboardSize, resolveEditCrop } = require('./edited-image.cjs');
@@ -77,6 +78,8 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
     // 分段导出的目标目录只能由主进程的系统目录选择器确定；页面拿不到任何写路径能力。
     showDirectory: (owner, options) => dialog.showOpenDialog(owner, options),
     onCopyText: text => clipboard.writeText(text),
+    // 编辑器里的圆角开关初始值跟设置里的截图默认值走；读失败就当没开。
+    getRoundedDefault: () => { try { return settings?.get?.().roundedOutput === true; } catch { return false; } },
     canInteract: doc => isExternalDoc(doc) || Boolean(active && active.phase === 'selecting' && active.editorOpen === true &&
       active.editorOpening !== true && active.editDocument && active.editDocument.token === doc?.token),
     onCommit: (action, edited, doc) => (isExternalDoc(doc) ? commitExternalFromEditor(action, edited, doc) : commitFromEditor(action, edited, doc)),
@@ -1718,6 +1721,8 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
       }
       const shared = { bmpBytes: current.bmpBytes, dataUrl: current.dataUrl,
         windowRegions: rendererWindowRegions(windowRegions ?? []), windowFrame: { ...(current.mode === 'desktop' ? current.desktop.frame : current.nativeBounds) },
+        // 设置里的圆角默认值：只决定选区页「输出带圆角」一开始是否勾上，不锁死按钮。
+        roundedDefault: (() => { try { return settings?.get?.().roundedOutput === true; } catch { return false; } })(),
         diagnosticEnabled: diagnostics?.state().recording === true };
       if (current.mode === 'desktop') {
         const frame = current.desktop.frame;
@@ -2055,9 +2060,10 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
   });
   // 共享提交：原选区页与独立编辑窗走同一份像素/尺寸/裁切校验与同一套写出/复制。
   // 调用方负责 sender/frame/token 授权；这里只核会话与文档，不再自己认窗口。
-  async function commitCapture(current, { rect, action, longToken, edited, via = 'overlay' }) {
+  async function commitCapture(current, { rect, action, longToken, edited, rounded = false, via = 'overlay' }) {
     const saving = action === 'save' || action === 'save-quick';
     if (!saving && action !== 'copy') throw new Error('请选择保存或复制');
+    if (typeof rounded !== 'boolean') throw new Error('圆角选项无效');
     if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width < 2 || rect.height < 2) {
       throw new Error('选区太小，请重新框选');
     }
@@ -2066,6 +2072,9 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
     const basis = verifyDisplay && current.mode === 'desktop' ? await refreshSelectionBasis(current)
       : selectionBasis(current, verifyDisplay);
     if (active !== current || current.phase !== 'selecting') throw new Error('选区会话已失效，请重新框选');
+    if (rounded && (via !== 'overlay' || longToken !== undefined || edited !== undefined || current.editDocument || current.longImage)) {
+      throw new Error('复制圆角只用于普通截图');
+    }
     const pixels = toPixels(rect, basis, current.image.getSize());
     if (pixels.width < 1 || pixels.height < 1) throw new Error('选区没有有效像素');
     // 跨屏模式下选框只压在屏幕之间的黑洞上时，合成图那块是不透明黑，没有真正内容可交。
@@ -2138,7 +2147,13 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
     const stillOurs = () => active === current && current.phase === 'saving';
     try {
       // 同一张成图只编码一次：写盘与发布都用它，两个出口内容逐字节相同。
-      finalPng = verifiedPng || cropped.toPNG();
+      if (rounded) {
+        const { width, height } = outputSize;
+        const bitmap = roundScreenshotBitmap(cropped.toBitmap(), width, height);
+        const shareImage = nativeImage.createFromBitmap(bitmap, { width, height, scaleFactor: 1 });
+        if (shareImage.isEmpty()) throw new Error('未生成圆角图片');
+        finalPng = shareImage.toPNG();
+      } else finalPng = verifiedPng || cropped.toPNG();
     } catch (error) {
       errors.push(`成图编码失败：${error.message}`);
       if (active === current) diagnostics?.record('worker-error', { phase: 'saving', errorName: error.name, errorMessage: error.message });
@@ -2259,9 +2274,10 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
       hostWin.focus();
     }
     const sizeText = `${outputSize.width} × ${outputSize.height}`;
-    const noteText = edited?.clipboardSize ? '，批注说明已随图附在下方' : '';
+    const noteText = rounded ? '圆角图' : (edited?.clipboardSize ? '，批注说明已随图附在下方' : '');
+    const copyText = rounded ? '已复制圆角图' : (edited?.clipboardSize ? '已复制，批注说明已随图附在下方，粘贴到其他应用即可' : '已复制');
     const message = ok
-      ? `${sizeText} · ${saving ? `已保存并复制${noteText}` : (edited?.clipboardSize ? '已复制，批注说明已随图附在下方，粘贴到其他应用即可' : '已复制')}`
+      ? `${sizeText} · ${saving ? `已保存并复制${noteText}` : copyText}`
       : saved && copyError ? `${sizeText} · 已保存到 ${file}，但复制失败：${copyError.replace(/^复制失败：/, '')}`
       : copied && saveError ? `${sizeText} · 已复制，但保存失败：${saveError.replace(/^保存失败：/, '')}`
       : stale ? `${sizeText} · ${saved ? `已保存到 ${file}，但这一轮已经结束，没有复制` : '这一轮已经结束，没有复制'}`
@@ -2270,11 +2286,11 @@ function installScreenshot({ getControl, isProbeBusy, directory, settings, theme
     return { ok, canceled: false, action, saved, file, copied, errors, message };
   }
   // 原选区页：只认原窗主 frame；带编辑文档时由主进程到隐藏的编辑宿主取导出结果。
-  ipcMain.handle('shot:commit', async (event, rect, action, longToken, edited) => {
+  ipcMain.handle('shot:commit', async (event, rect, action, longToken, edited, rounded) => {
     if (!allowed(event) || active.phase !== 'selecting') throw new Error('无效截图请求');
     const current = active;
     if (current.editorOpening === true) throw new Error('编辑页正在打开，请稍候');
-    return commitCapture(current, { rect, action, longToken, edited, via: 'overlay' });
+    return commitCapture(current, { rect, action, longToken, edited, rounded, via: 'overlay' });
   });
   // 独立编辑窗：只认它自己的主 frame/文档 token，像素与裁切仍由共享提交校验。
   // —— 剪贴板图的外部编辑会话 ——

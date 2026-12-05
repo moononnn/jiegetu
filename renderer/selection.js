@@ -12,6 +12,7 @@ const toolbar = document.querySelector('#actions');
 const save = document.querySelector('#save');
 const saveAs = document.querySelector('#save-as');
 const copy = document.querySelector('#copy');
+const copyRounded = document.querySelector('#copy-rounded');
 const editButton = document.querySelector('#edit');
 const recordGif = document.querySelector('#record-gif');
 const recordVideo = document.querySelector('#record-video');
@@ -46,7 +47,7 @@ async function openEditor() {
   if (!ready || committing || exitPending || editorLoading || origin || !rect || rect.width < 2 || rect.height < 2) return;
   closeViewer();
   editorLoading = true;
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   hint.textContent = '正在打开原图编辑…';
   try {
     if (editorDocument) {
@@ -68,19 +69,19 @@ async function openEditor() {
     hint.textContent = `编辑未能打开：${error.message} · 成图仍保留`;
   } finally {
     editorLoading = false;
-    save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
     updateActions();
   }
 }
 async function discardEditorAndClear(dismissSource) {
   editorLoading = true;
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   try {
     await window.selection.editState(editorDocument.token, 'discard');
     editorDocument = undefined;
     clearSelection(dismissSource);
   } catch (error) { hint.textContent = `未能重新框选：${error.message} · 编辑仍保留`; }
-  finally { editorLoading = false; save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false; }
+  finally { editorLoading = false; save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false; }
 }
 editButton.addEventListener('click', openEditor);
 // 编辑窗口交回预览时的缩略图/输出尺寸：只更新本页预览，不重建草稿。
@@ -407,6 +408,10 @@ let committing = false;
 let exitPending = false;
 // GIF 录制：只有用户点按钮后才让主进程开始实时采屏；本页不碰录制窗口，也不做直播预览。
 let recording = false;
+// 圆角复制开关：只对普通 raw 成图有效；长图/编辑文档隐藏且永不传 true。
+// 初始勾选状态跟设置里的「截图默认带圆角」走；用户当次改过就只影响当次。
+let roundedDefault = false;
+let rounded = false;
 // 跨屏普通截图：一扇窗盖住整组屏。屏幕矩形只用来把控件留在真实屏幕上，不参与取图坐标。
 let desktopMode = false;
 let desktopFrame;
@@ -444,6 +449,7 @@ function clearSelection(dismissSource) {
   dragRect = undefined;
   rect = undefined;
   longToken = undefined;
+  rounded = roundedDefault; syncRounded();
   longPreview.hidden = true;
   releasePointer();
   box.hidden = true;
@@ -510,7 +516,13 @@ function canRecordGif() {
 // 录制按钮只跟这套资格走，不改动保存/复制/编辑各自的分工。
 function updateActions() {
   if (recordGif) recordGif.disabled = !canRecordGif();
+  // 圆角开关只对普通 raw 成图开放；已有编辑文档或长图预览时收起。
+  if (copyRounded) copyRounded.hidden = Boolean(editorDocument || longToken);
 }
+function syncRounded() {
+  if (copyRounded) copyRounded.setAttribute('aria-pressed', rounded ? 'true' : 'false');
+}
+syncRounded();
 function overlapArea(area, screen) {
   const width = Math.min(area.x + area.width, screen.right) - Math.max(area.x, screen.x);
   const height = Math.min(area.y + area.height, screen.bottom) - Math.max(area.y, screen.y);
@@ -598,17 +610,21 @@ async function commit(action) {
   clearCandidates();
   stopViewerDrag();
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   updateActions();
   hint.textContent = action === 'copy' ? '正在复制…' : action === 'save' ? '正在另存并复制…' : '正在保存并复制…';
   // 看长图原图预览时按钮在预览上方，那里也要看到“正在复制…”，否则像点了没反应。
   if (!viewer.hidden) viewerStatus.textContent = hint.textContent;
   try {
     // 编辑文档的成图由主进程向隐藏的编辑窗口取导出结果（同一条合成出口），本页只提交选区与动作。
-    const result = await window.selection.commit({ ...rect }, action, longToken);
+    // 只在普通 raw 成图且开关打开时带圆角标记；长图/编辑文档永远不带。
+    const passRounded = rounded && !longToken && !editorDocument;
+    const result = passRounded
+      ? await window.selection.commit({ ...rect }, action, longToken, undefined, true)
+      : await window.selection.commit({ ...rect }, action, longToken);
     if (result?.canceled) {
       committing = false;
-      save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+      save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
       updateActions();
       hint.textContent = result.message || '已取消保存 · 成图保留，可重新保存或复制';
       if (!viewer.hidden) viewerStatus.textContent = hint.textContent;
@@ -616,7 +632,7 @@ async function commit(action) {
     }
     if (!result?.ok) {
       committing = false;
-      save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+      save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
       updateActions();
       // 部分成功也要说清楚：主进程给的消息里已带“已保存到…／已复制…”，不笼统说失败。
       hint.textContent = `${result?.message || result?.errors?.join('；') || '操作未完成，请重试'} · 可重试`;
@@ -625,7 +641,7 @@ async function commit(action) {
     }
   } catch (error) {
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
     updateActions();
     hint.textContent = `未完成：${error.message} · 可重试保存或复制`;
     if (!viewer.hidden) viewerStatus.textContent = hint.textContent;
@@ -641,7 +657,7 @@ async function requestExit(source) {
   const token = editorDocument?.token ?? longToken;
   if (!token) return false;
   exitPending = true;
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   updateActions();
   try {
     const exited = await window.selection.requestExit(token, source);
@@ -653,7 +669,7 @@ async function requestExit(source) {
   } finally {
     exitPending = false;
     // 退出成功时窗口已销毁，这里重写按钮无副作用；提交中则留给 commit 自己收尾。
-    if (!committing) { save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false; }
+    if (!committing) { save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false; }
     updateActions();
   }
 }
@@ -672,6 +688,9 @@ async function requestExit(source) {
       await image.decode();
     }
     windowFrame = payload.windowFrame;
+    roundedDefault = payload.roundedDefault === true;
+    rounded = roundedDefault;
+    syncRounded();
     windowRegions = Array.isArray(payload.windowRegions) ? payload.windowRegions : [];
     if (windowRegions.length) { initialHint = '点击选窗口 · 拖动框选 · Shift 手动 · Esc 退出'; hint.textContent = initialHint; }
     errorCode = 'selection-ready';
@@ -727,6 +746,7 @@ document.addEventListener('pointerdown', event => {
   hoverCandidate = undefined;
   dragMode = hitTest(origin);
   dragRect = rect ? { ...rect } : undefined;
+  if (dragMode === 'new') { rounded = roundedDefault; syncRounded(); }
   longToken = undefined;
   longPreview.hidden = true;
   document.body.style.cursor = cursors[dragMode];
@@ -806,7 +826,7 @@ window.addEventListener?.('focus', () => {
   if (!recording) return;
   recording = false;
   committing = false;
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
   updateActions();
   hint.textContent = '已退出录制，可以重新选择或再录一次';
 });
@@ -869,8 +889,16 @@ document.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.repeat || viewer.contains(event.target) || event.target === retake) return;
   // 焦点在保存按钮时，保留原生回车激活保存；其余位置默认复制。
   if (event.target === save || event.target === saveAs) return;
+  // 焦点在「圆角」开关上：普通回车只切换，修饰键不做副作用。
+  if (event.target === copyRounded) {
+    event.preventDefault();
+    if (!copyRounded.disabled && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      rounded = !rounded; syncRounded();
+    }
+    return;
+  }
   // 带修饰键的回车不是“确认复制”：Ctrl/⌘+Enter 是聊天里发消息的手势，Shift+Enter 是换行，
-  // Alt+Enter 也常被别的程序占用。这里连按钮自己的默认激活一起挡掉，免得焦点刚好落在复制上。
+  // Alt+Enter 也常被别的程序占用。这里连复制按钮自己的默认激活也一起挡掉。
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) { event.preventDefault(); return; }
   event.preventDefault();
   commit('copy');
@@ -878,6 +906,7 @@ document.addEventListener('keydown', event => {
 save.addEventListener('click', () => commit('save-quick'));
 saveAs.addEventListener('click', () => commit('save'));
 copy.addEventListener('click', () => commit('copy'));
+copyRounded.addEventListener('click', () => { rounded = !rounded; syncRounded(); });
 recordGif.addEventListener('click', startRecording);
 recordVideo?.addEventListener('click', startVideoRecording);
 
@@ -916,12 +945,12 @@ async function startRecording(event) {
   recording = true;
   committing = true;
   document.body.style.cursor = 'default';
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   updateActions();
   hint.textContent = '正在开启 GIF 录制…';
   try {
-    // 只交选区：主进程隐藏本窗、开独立录制浮条，本页不操纵录制窗口。
-    const result = await window.selection.beginRecord({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    // 只交选区与圆角意图：主进程隐藏本窗、开独立录制浮条，本页不操纵录制窗口。
+    const result = await window.selection.beginRecord({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, rounded);
     // 两段式：主进程先建窗、亮出录制浮条，等用户在浮条上点「开始」才真正采屏。
     if (result?.ready !== true && result?.started !== true) throw new Error('录制没有开始，请重试');
     // 进入录制准备：把本页的工具条和提示收掉，屏上只留选区框与录制浮条。
@@ -931,7 +960,7 @@ async function startRecording(event) {
     recording = false;
     committing = false;
     document.body.style.cursor = event ? cursors[hitTest(point(event))] : 'default';
-    save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
     updateActions();
     hint.textContent = `GIF 录制未开始：${error.message}`;
   }
@@ -950,7 +979,7 @@ async function startVideoRecording(event) {
   recording = true;
   committing = true;
   document.body.style.cursor = 'default';
-  save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
   updateActions();
   hint.textContent = '正在开启视频录制…';
   try {
@@ -963,7 +992,7 @@ async function startVideoRecording(event) {
     recording = false;
     committing = false;
     document.body.style.cursor = event ? cursors[hitTest(point(event))] : 'default';
-    save.disabled = saveAs.disabled = copy.disabled = editButton.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
     updateActions();
     const message = String(error?.message || '请重试').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
     hint.textContent = `视频录制未开始：${message}`;
@@ -977,13 +1006,13 @@ async function startScrolling(p) {
   const epoch = ++scrollEpoch;
   document.body.style.cursor = 'default';
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = true;
   updateActions();
   hint.textContent = '正在开启长截图，等选区界面收起后，鼠标放正文内用滚轮或 ↑↓ 滚动；用浮条或托盘完成。';
   try {
     const result = await window.selection.beginScroll({ ...rect });
     if(result?.canceled&&epoch===scrollEpoch){
-      committing=false;document.body.style.cursor=cursors[hitTest(p)];save.disabled=saveAs.disabled=copy.disabled=false;updateActions();
+      committing=false;document.body.style.cursor=cursors[hitTest(p)];save.disabled=saveAs.disabled=copy.disabled=copyRounded.disabled=false;updateActions();
       hint.textContent='已返回框选 · 可再试长截图';return;
     }
     if (!result?.started && epoch === scrollEpoch) throw new Error('长截图没有开始，请重试');
@@ -991,7 +1020,7 @@ async function startScrolling(p) {
     if (epoch !== scrollEpoch) return;
     committing = false;
     document.body.style.cursor = cursors[hitTest(p)];
-    save.disabled = saveAs.disabled = copy.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
     updateActions();
     diagnostic('worker-error', { errorName: error.name, errorMessage: error.message });
     hint.textContent = `长截图未开始：${error.message}`;
@@ -1009,13 +1038,13 @@ window.selection.onScrollComplete(async result => {
   const epoch = ++scrollEpoch;
   if (!result.ok) {
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
     updateActions();
     hint.textContent = result.message;
     return;
   }
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = true;
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = true;
   updateActions();
   let errorCode = 'preview-layout';
   try {
@@ -1050,7 +1079,7 @@ window.selection.onScrollComplete(async result => {
     if (!await window.selection.previewReady(result.token)) throw new Error('预览事务已失效');
     if (epoch !== scrollEpoch) return;
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = false;
+    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
     retake.hidden = false;
     updateActions();
     hint.textContent = `${result.width} × ${result.height} 像素 · ${result.warning ? `仅保留已接部分：${result.warning} · ` : ''}${thumbnailFailed ? '缩略图未能显示，点击查看原图；仍可保存或复制' : '长图已完成 · 点击图片放大查看'} · 尚未保存`;

@@ -381,6 +381,17 @@ test('FIX-01 超过内联阈值的文本 blob 计入配额回收与预检', () =
   } finally { core.close(); }
 });
 
+test('来源聚合：按条数降序，空来源不进清单', () => {
+  const root = tempRoot();
+  const core = createStoreCore({ root });
+  try {
+    const add = (source, text) => core.addEntry({ entries: [{ key: 'text', bytes: textBytes(text) }], source });
+    add('msedge', 'a'); add('msedge', 'b'); add('QQ', 'c'); add('', 'd');
+    const list = core.sources();
+    assert.deepEqual(list.map(item => [item.source, item.count]), [['msedge', 2], ['QQ', 1]]);
+  } finally { core.close(); }
+});
+
 test('FIX-01 共享 blob 在最后一个引用删除后才回收，不误删', () => {
   const root = tempRoot();
   const old = Date.now() - 40 * DAY;

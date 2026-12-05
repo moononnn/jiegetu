@@ -747,6 +747,14 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
     return { history: historyCount(), contents, blobs: storedBytes(), dbBytes: dbBytes(), groups: groupsCount, pins: pins.size };
   }
 
+  // 按来源聚合，给筛选下拉用。不跟随当前类型筛选，免得切了类型菜单里的数字
+  // 跟着变，看起来像条目丢了；空来源不入菜单，它们仍能在“全部来源”里看到。
+  function sources() {
+    return db.prepare(`SELECT source, COUNT(*) AS n FROM history WHERE source != ''
+      GROUP BY source ORDER BY n DESC, source COLLATE NOCASE`).all()
+      .map(row => ({ source: String(row.source), count: Number(row.n) || 0 }));
+  }
+
   // 单条内容实际占用的 blob 字节：它的每个 content_part 若引用 blob，按真实 blob 记录计一次。
   // 覆盖图片（asset_hash 也是某个 part 的 blob_key）和超过内联阈值的文本/富文本。
   function contentBlobBytes(contentKey) {
@@ -946,7 +954,7 @@ function createStoreCore({ root, now = () => Date.now(), fsImpl = fs } = {}) {
   return {
     root, addEntry, list, get, contentOf, setFavorite, setPinned, setNote, setText, setTags, touch,
     setPanel, applyLayout, createPanelText, createPanelImage, panelRows, panelCount, exportPanel,
-    pin, release, cleanup, stats, saveGroup, getGroup, listGroups, deleteGroup, groupAssetHashes,
+    pin, release, cleanup, stats, sources, saveGroup, getGroup, listGroups, deleteGroup, groupAssetHashes,
     assetSize, assetSizes, removeHistory, readBlob, writeBlob, pngSize, close,
     // 配额上限可由调用方注入（测试用），避免为触发配额造 3GiB 文件。
     setQuota(maxStorageBytes) { if (!Number.isSafeInteger(maxStorageBytes) || maxStorageBytes < 1) fail('配额上限无效'); quotaLimit = maxStorageBytes; },

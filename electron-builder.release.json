@@ -59,7 +59,7 @@
     "shortcutName": "截个图",
     "uninstallDisplayName": "截个图",
     "deleteAppDataOnUninstall": false,
-    "runAfterFinish": false,
+    "runAfterFinish": true,
     "installerIcon": "assets/app-icon.ico",
     "uninstallerIcon": "assets/app-icon.ico",
     "installerHeader": "installerHeader.bmp",

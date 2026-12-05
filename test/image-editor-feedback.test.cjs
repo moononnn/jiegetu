@@ -1466,7 +1466,7 @@ test('不再有外传路由：没有外传按钮，也没有 onFeedback / export
   assert.equal(h.window.Feedback, undefined, '旧的 window.Feedback 兼容壳已删');
   assert.equal(typeof h.window.Annotations.prepare, 'function', '换成通用的 window.Annotations');
   assert.deepEqual([...h.q('.ie-exports').children].map(node => node.dataset.action),
-    ['segments', 'save-as', 'save', 'copy'], '页头输出统一为分段导出/另存/保存/复制，无外传入口');
+    ['rounded', 'segments', 'save-as', 'save', 'copy'], '页头输出统一为圆角勾选/分段导出/另存/保存/复制，无外传入口');
   assert.equal(h.q('[data-action="frame-done"]'), null, '不再有中间确认的「完成调框」按钮');
   h.tool('point');
   h.drag(at(80, 80));
@@ -4057,7 +4057,9 @@ test('停靠：绘图工具是根 grid 的直属行，缩放控件真实进底�
   assert.equal(h.q('.ie-panel'), null, '没有常驻说明侧栏');
   assert.equal(h.q('.ie-note-layer').parentNode, workspace, '便签层贴在画布上，不另占一列');
   // 工具、撤销重做、缩放按钮都还在且可键盘到达。
-  assert.equal(h.qa('[data-tool]').length, 12, '工具一个不少：点/框/连线相邻，绘图与遮盖照旧');
+  // 四个分组：查看 2 + 批注 3 + 画标记 5 + 处理图片 3 = 13。
+  // 数字随 TOOL_GROUPS 走；这里跟分组清单一并核，不写死旧值（曾长期停在 12，工具改动时没人跟这行）。
+  assert.equal(h.qa('[data-tool]').length, 13, '工具一个不少：点/框/连线相邻，绘图与遮盖照旧');
   assert.equal(h.q('[data-tool="connect"]') !== null, true, '连线是独立工具，不混像素直线');
   assert.equal(h.q('[data-tool="connect"]').disabled, false, '连线随时可用，不因批注条数置灰');
   assert.match(h.q('[data-tool="connect"]').title, /空白|任意一处/);

@@ -10,6 +10,7 @@ const hotkeySave = document.querySelector('#hotkey-save');
 const hotkeyCancel = document.querySelector('#hotkey-cancel');
 const autoLaunch = document.querySelector('#auto-launch');
 const pauseFullscreen = document.querySelector('#pause-fullscreen');
+const roundedOutput = document.querySelector('#rounded-output');
 // 剪贴板行：记录开关、打开历史、独立的改键编辑器。
 const clipboardEnabled = document.querySelector('#clipboard-enabled');
 const clipboardPhase = document.querySelector('#clipboard-phase');
@@ -207,6 +208,7 @@ function showState(state) {
   shotStatus.classList.toggle('warning', Boolean(state.error));
   autoLaunch.setAttribute('aria-checked', state.autoLaunch ? 'true' : 'false');
   if (pauseFullscreen) pauseFullscreen.setAttribute('aria-checked', state.clipboard?.pauseFullscreen !== false ? 'true' : 'false');
+  if (roundedOutput) roundedOutput.setAttribute('aria-checked', state.roundedOutput === true ? 'true' : 'false');
   // 只在没有主题请求在飞时回填：否则别的状态回包会把用户刚点的选择抢回去。
   if (!themePending && state.theme) paintTheme(state.theme.source);
   saveFolder.textContent = state.saveFolder || '（还没设置）';
@@ -611,6 +613,15 @@ if (pauseFullscreen) {
       showState(await window.shot.setPauseFullscreen(want));
     } catch (error) { reportError(error); }
     finally { pauseFullscreen.disabled = false; }
+  };
+}
+
+if (roundedOutput) {
+  roundedOutput.onclick = async () => {
+    roundedOutput.disabled = true;
+    try { showState(await window.shot.setRoundedOutput(lastState?.roundedOutput !== true)); }
+    catch (error) { reportError(error); }
+    finally { roundedOutput.disabled = false; }
   };
 }
 

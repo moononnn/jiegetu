@@ -14,8 +14,8 @@ const FORMAT_TO_KEY = { text: 'text', html: 'html', rtf: 'rtf', png: 'png', dib:
 const MAX_PARTS = 8;
 
 function createClipboardService({ helperPath = path.join(__dirname, '../native/clipboard-helper.exe'), spoolDir,
-  spawn = defaultSpawn, fs = fsModule, excludedApps = [], timeoutMs = 8000, now = () => Date.now(),
-  onEvent, onStatus } = {}) {
+  spawn = defaultSpawn, fs = fsModule, excludedApps = [], builtinExcluded = [], timeoutMs = 8000,
+  now = () => Date.now(), onEvent, onStatus } = {}) {
   if (typeof spoolDir !== 'string' || !path.isAbsolute(spoolDir)) throw new Error('剪贴板 spool 目录必须是主进程私有绝对路径');
   let child;
   let phase = 'stopped';
@@ -25,8 +25,15 @@ function createClipboardService({ helperPath = path.join(__dirname, '../native/c
   let starting;
   let disposed = false;
   const pending = new Map();
-  const excluded = new Set((Array.isArray(excludedApps) ? excludedApps : [])
+  // 内置排除：伙伴程序把内容贴到别的窗口时也会先写一次系统剪贴板，那是“用出去”，
+  // 不该再被历史记一条。它不占用户那份名单，用户清空设置也依然生效。
+  const builtin = new Set((Array.isArray(builtinExcluded) ? builtinExcluded : [])
     .map(normalizeProcessName).filter(Boolean));
+  const excluded = new Set(builtin);
+  for (const item of Array.isArray(excludedApps) ? excludedApps : []) {
+    const name = normalizeProcessName(item);
+    if (name) excluded.add(name);
+  }
   const published = new Set();
 
   function normalizeProcessName(value) {
@@ -487,6 +494,8 @@ function createClipboardService({ helperPath = path.join(__dirname, '../native/c
     isAlive: () => Boolean(child),
     setExcludedApps(list) {
       excluded.clear();
+      // 内置那几条无论如何都保留：它们是程序自己在写剪贴板，不是用户在复制。
+      for (const name of builtin) excluded.add(name);
       for (const item of Array.isArray(list) ? list : []) {
         const name = normalizeProcessName(item);
         if (name) excluded.add(name);

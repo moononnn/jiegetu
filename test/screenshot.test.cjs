@@ -146,7 +146,7 @@ function harness({ queryWindowRegions = async () => [], queryWindowRegionDetails
   // 每块屏有自己的底图尺寸：缩略图路径按请求尺寸，原生路径按物理矩形。
   const mockImage = size => ({ isEmpty: () => false, getScaleFactors: () => scaleFactors, toPNG: () => { mockToPNGCalls += 1; return Buffer.from('png'); },
     getSize: () => ({ width: size.width + (mismatch ? 1 : 0), height: size.height }),
-    toDataURL: () => 'data:image/png;base64,test', crop: rect => { crops.push(rect); return { getSize: () => ({ width: rect.width, height: rect.height }), toPNG: () => { mockToPNGCalls += 1; return Buffer.from('png'); }, toDataURL: () => `data:image/png;base64,crop-${rect.width}x${rect.height}` }; } });
+    toDataURL: () => 'data:image/png;base64,test', crop: rect => { crops.push(rect); return { getSize: () => ({ width: rect.width, height: rect.height }), toBitmap: () => Buffer.alloc(rect.width * rect.height * 4, 255), toPNG: () => { mockToPNGCalls += 1; return Buffer.from('png'); }, toDataURL: () => `data:image/png;base64,crop-${rect.width}x${rect.height}` }; } });
   let image = mockImage(frameSize);
   class Window extends EventEmitter {
     constructor(options) {
@@ -1539,6 +1539,46 @@ for(const options of [{cancelSave:true},{saveFails:true},{copyFails:true}])test(
   await assert.rejects(pending,/合成失败/);
   assert.equal(h.copied.length,copiesBefore,'导出失败不写剪贴板');
   h.api.cancel();
+});
+
+for (const action of ['copy', 'save', 'save-quick']) test(`圆角开关：${action} 使用同一份透明圆角 PNG`, async () => {
+  const h = harness({ publish: 'true' });
+  await h.api.start(); await h.invoke('shot:ready');
+  const result = await h.invoke('shot:commit', { x: 6, y: 8, width: 180, height: 120 }, action, undefined, undefined, true);
+  assert.equal(result.ok, true);
+  assert.match(result.message, action === 'copy' ? /已复制圆角图/ : /已保存并复制圆角图/);
+  assert.equal(h.writes.length, action === 'copy' ? 0 : 1);
+  if (action !== 'copy') assert.deepEqual(Buffer.from(h.writes[0].bytes), h.publishCalls[0]);
+  assert.equal(h.publishCalls.length, 1);
+  assert.equal(h.bitmapInputs.length, 1);
+  const { options, pixels } = h.bitmapInputs[0];
+  assert.deepEqual({ width: options.width, height: options.height }, { width: h.crops[0].width, height: h.crops[0].height });
+  const { width, height } = options;
+  const alpha = (x, y) => pixels[(y * width + x) * 4 + 3];
+  for (const [x, y] of [[0,0],[width-1,0],[0,height-1],[width-1,height-1]]) assert.equal(alpha(x, y), 0);
+  assert.ok(Array.from({ length: 24 }, (_, x) => alpha(x, 0)).some(a => a > 0 && a < 255), '边缘有抗锯齿');
+  assert.equal(alpha(width >> 1, height >> 1), 255);
+});
+
+test('圆角开关不能绕过长图与编辑成图的原输出边界', async () => {
+  const h = harness({ publish: 'true' });
+  await h.api.start(); await h.invoke('shot:ready');
+  const rect = { x: 6, y: 8, width: 180, height: 120 };
+  await assert.rejects(h.invoke('shot:commit', rect, 'save', 'long-token', undefined, true), /只用于普通截图/);
+  await assert.rejects(h.invoke('shot:commit', rect, 'copy', undefined, { png: Buffer.from('edited') }, true), /只用于普通截图/);
+  await assert.rejects(h.invoke('shot:commit', rect, 'copy', undefined, undefined, 'true'), /圆角选项无效/);
+  assert.equal(h.publishCalls.length, 0);
+  assert.equal(h.api.isActive(), true);
+});
+test('圆角另存取消后不写盘也不复制', async () => {
+  const h = harness({ publish: 'true', cancelSave: true });
+  await h.api.start(); await h.invoke('shot:ready');
+  const rect = { x: 6, y: 8, width: 180, height: 120 };
+  const result = await h.invoke('shot:commit', rect, 'save', undefined, undefined, true);
+  assert.equal(result.canceled, true);
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.publishCalls.length, 0);
+  assert.equal(h.api.isActive(), true);
 });
 
 // —— 保存并复制：同一张完整成图，写盘与剪贴板逐字节相同，部分成功如实回报 ——

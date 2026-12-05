@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('shot', {
   setClipboardEnabled: enabled => ipcRenderer.invoke('shot:set-clipboard-enabled', enabled),
   setWallHotkey: value => ipcRenderer.invoke('shot:set-wall-hotkey', value),
   setPauseFullscreen: enabled => ipcRenderer.invoke('shot:set-pause-fullscreen', enabled),
+  setRoundedOutput: enabled => ipcRenderer.invoke('shot:set-rounded-output', enabled),
   openClipboard: () => ipcRenderer.invoke('shot:open-clipboard'),
   openLast: () => ipcRenderer.invoke('shot:open-last'),
   openDiagnostic: () => ipcRenderer.invoke('shot:diagnostic-open'),

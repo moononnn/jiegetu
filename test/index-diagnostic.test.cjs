@@ -218,11 +218,18 @@ for (const [packaged, portableExe] of [[false, undefined], [true, undefined], [t
     const expected = !packaged ? { path: '/fixture/electron.exe', args: ['/fixture/app'] }
       : portableExe ? { path: portableExe, args: [] } : {};
     // FIX-02：先读原状态（写盘失败时用它回滚），再改系统设置，最后读回真实状态。
-    assert.deepEqual(JSON.parse(JSON.stringify(h.loginCalls)), [
-      { method: 'get', value: expected },
-      { method: 'set', value: { ...expected, openAtLogin: true } },
-      { method: 'get', value: expected }
-    ]);
+    // 0.97.0 起启动时还会按配置对一次注册表（reconcileAutoLaunch），状态页也读真实值，
+    // 所以调用次数不再固定为三次；这里钉的是顺序与目标，而不是总数。
+    const calls = JSON.parse(JSON.stringify(h.loginCalls));
+    const setIndex = calls.findIndex(call => call.method === 'set');
+    assert.ok(setIndex > 0, '写之前先读过原状态');
+    assert.equal(calls.filter(call => call.method === 'set').length, 1, '只写一次');
+    assert.deepEqual(calls[setIndex], { method: 'set', value: { ...expected, openAtLogin: true } });
+    assert.ok(calls.slice(0, setIndex).some(call => call.method === 'get'), '写前读到原状态，写盘失败时用它回滚');
+    assert.ok(calls.slice(setIndex + 1).some(call => call.method === 'get'), '写完读回真实状态');
+    for (const call of calls.filter(call => call.method === 'get')) {
+      assert.deepEqual(call.value, expected, '每次读都按当前启动形态定位自启目标');
+    }
   });
 }
 

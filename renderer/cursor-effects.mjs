@@ -77,7 +77,7 @@ export function keyCombo(held) {
 }
 
 export function createCursorEffects({ pull, map, deps = {} }) {
-  const LIFE = 560, TAPER_PX = 120, RADIUS = 2.2, SUBDIV = 6;
+  const LIFE = 340, TRAIL_WIDTH = 3.55, SUBDIV = 6;
   const PULSE_LIFE = 620, SPREAD = 44;
   // 滚轮箭头：同一支青绿、圆头、跟光带一样细。存在感靠五样东西撑着：
   // ① 尺寸比光带粗一档，出现时先大 42% 再 200ms 弹回；
@@ -95,21 +95,13 @@ export function createCursorEffects({ pull, map, deps = {} }) {
   const ARROW_BEAT_MS = 200;
   const ARROW_EDGE = '12,74,58';
   const INK = '95,174,134';
-  // 拖动：按住左/右键时轨迹换成点击粒子那一族的颜色，线宽同时乘 DRAG_WIDEN。
-  // 只换颜色不够：暖色壁纸（木纹、橘调）上朱砂会有点闷，粗细一起变才读得出来。
-  // 空手仍是原来那支淡青绿；左键紫、右键朱砂，三个色相在色环上基本三等分，三键一起用也不会混。
-  const TRAIL_NONE = 'rgba(95,174,134,0.95)';
-  const TRAIL_DRAG = {
-    left: 'rgba(139,92,246,0.95)',
-    right: 'rgba(217,62,43,0.95)',
-    middle: 'rgba(237,233,220,0.95)',
+  // 淡墨笔迹：按键只改变轨迹色。寿命、宽度、透明度曲线与原生 GIF 同步。
+  const TRAIL_INK = {
+    none: '83,155,127', left: '145,116,199', right: '199,103,85', middle: '237,233,220',
   };
-  const DRAG_WIDEN = 1.25;
   const clock = deps.clock || (() => performance.now());
   if (typeof pull !== 'function' || typeof map !== 'function') return { paint() {}, stop() {} };
   const trail = [], pulses = [], arrows = [];
-  // 最近一次采到的指针状态。绘制时拿它把轨迹头部补到指针当前位置。
-  let latest = null;
   const down = { left: false, right: false, middle: false };
   // 按键标签：位置钉在按下那一拍的指针处（不跟着手跑），按住期间一直亮，松手后再留 600ms。
   const label = { caps: [], x: 0, y: 0, until: 0 };
@@ -120,12 +112,6 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     let h = Math.imul(seed ^ Math.imul(index, 374761393), 668265263);
     h = Math.imul(h ^ (h >>> 13), 1274126177);
     return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-  };
-  const widthAt = (tail, age) => {
-    if (age >= LIFE) return 0;
-    const time = 1 - (age / LIFE) ** 2;
-    const length = Math.min(1, Math.max(0, tail) / TAPER_PX);
-    return Math.max(0, Math.min(time, 1 - (1 - length) ** 4));
   };
   const quad = (a, b, c, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * c;
   // 滚轮：没有“按住”状态，只能从累计值看增量。同方向连着滚就并成一支，不刷一排。
@@ -155,46 +141,52 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     return 'none';
   }
 
+  // 采样：以前 setInterval 20ms 发一次，不管上一次回来没有。渲染线程被 drawImage 和编码
+  // 占住时请求会排队，回来的位置越来越旧，时间戳却是「回来那一刻」，轨迹头就落在几十上百
+  // 毫秒前的位置上，看着跟指针分家。现在一次没回来就不发下一次，延迟只剩一次 IPC 往返。
+  // 2026-12-04 实测：那个往返要 15ms（3ms 一轮也只能攒到 15ms 一个点），所以主路径改成
+  // 主进程主动推（见 push），这里的 pull 只当追踪程序不支持推送时的退路。
+  let sampling = false, stopped = false;
+  // 诊断用：采样次数与轨迹数组的最大长度。只给录制结束时报一次，不参与画面。
+  let statSamples = 0, statTrailMax = 0;
+  // 主进程的 Date.now() 与本页 performance.now() 不同基准，用首次收到的时间差对一次，
+  // 之后不再动：录制只有几十秒，两个时钟的漂移可以忽略。
+  let clockOffset = null;
+  function apply(state, atMs) {
+    if (stopped || !state || !Number.isFinite(state.x) || !Number.isFinite(state.y)) return;
+    let t;
+    if (Number.isFinite(atMs)) {
+      if (clockOffset === null) clockOffset = clock() - atMs;
+      t = atMs + clockOffset;
+    } else {
+      t = clock();
+    }
+    const kind = pressKind(state);
+    const last = trail[trail.length - 1];
+    // 保存真实位置；每段位移都只走 75% 会把整条轨迹压短。按键变化时即使没移动也留点。
+    if (!last || last.kind !== kind || Math.hypot(state.x - last.x, state.y - last.y) >= 0.6) {
+      trail.push({ x: state.x, y: state.y, t, kind });
+    }
+    for (const button of ['left', 'right', 'middle']) {
+      if (state[button] && !down[button]) pulses.push({ x: state.x, y: state.y, t, kind: button, seed: (Math.random() * 1e9) | 0 });
+      down[button] = Boolean(state[button]);
+    }
+    readWheel('y', state.wheelV, state.x, state.y, t);
+    readWheel('x', state.wheelH, state.x, state.y, t);
+    readKeys(state, t);
+    while (trail.length && t - trail[0].t > LIFE + 120) trail.shift();
+    for (let i = pulses.length - 1; i >= 0; i -= 1) if (t - pulses[i].t > PULSE_LIFE) pulses.splice(i, 1);
+    for (let i = arrows.length - 1; i >= 0; i -= 1) if (t - arrows[i].t > ARROW_LIFE) arrows.splice(i, 1);
+    statSamples += 1;
+    if (trail.length > statTrailMax) statTrailMax = trail.length;
+  }
+  // 退路：追踪程序不支持推送时（旧 helper、或者没接推送的地方）还是一次拉一次。
   function sample() {
+    if (sampling) return;
+    sampling = true;
     let pending;
-    try { pending = Promise.resolve(pull()); } catch { return; }
-    pending.then(state => {
-      if (!state || !Number.isFinite(state.x) || !Number.isFinite(state.y)) return;
-      latest = state;
-      const t = clock();
-      // 采样不看 visible：输入框、编辑器里会把系统光标藏起来，换成自绘的 I 形光标，
-      // 那时 visible=0 但位置一直在变。以前这里拦了一下，结果轨迹留在光标隐藏前的位置，
-      // 跟指针分家了（2026-12-04 她录视频看到的「错位」）。
-      {
-        const active = pressKind(state);
-        let last = trail[trail.length - 1];
-        // 按下与松开那一拍先补一个点：颜色的切换就落在按键发生的位置，
-        // 不用等下一次采样（否则快拖时前面会留一小截旧颜色）。
-        if (last && last.kind !== active) {
-          trail.push({
-            x: last.x + (state.x - last.rx) * 0.75,
-            y: last.y + (state.y - last.ry) * 0.75,
-            rx: state.x, ry: state.y, t, kind: active,
-          });
-          last = trail[trail.length - 1];
-        }
-        if (!last || Math.hypot(state.x - last.rx, state.y - last.ry) >= 1.2) {
-          const sx = last ? last.x + (state.x - last.rx) * 0.75 : state.x;
-          const sy = last ? last.y + (state.y - last.ry) * 0.75 : state.y;
-          trail.push({ x: sx, y: sy, rx: state.x, ry: state.y, t, kind: active });
-        }
-      }
-      for (const kind of ['left', 'right', 'middle']) {
-        if (state[kind] && !down[kind]) pulses.push({ x: state.x, y: state.y, t, kind, seed: (Math.random() * 1e9) | 0 });
-        down[kind] = Boolean(state[kind]);
-      }
-      readWheel('y', state.wheelV, state.x, state.y, t);
-      readWheel('x', state.wheelH, state.x, state.y, t);
-      readKeys(state, t);
-      while (trail.length && t - trail[0].t > LIFE) trail.shift();
-      for (let i = pulses.length - 1; i >= 0; i -= 1) if (t - pulses[i].t > PULSE_LIFE) pulses.splice(i, 1);
-      for (let i = arrows.length - 1; i >= 0; i -= 1) if (t - arrows[i].t > ARROW_LIFE) arrows.splice(i, 1);
-    }).catch(() => {});
+    try { pending = Promise.resolve(pull()); } catch { sampling = false; return; }
+    pending.then(state => { sampling = false; apply(state, undefined); }).catch(() => { sampling = false; });
   }
   // 按键：序号变了才算换了一组键，换组时把标签挪到当前指针处。
   function readKeys(state, t) {
@@ -323,47 +315,70 @@ export function createCursorEffects({ pull, map, deps = {} }) {
     ctx2.closePath();
   }
 
-  const timer = setInterval(sample, 20);
-  timer.unref?.();
+  const SAMPLE_GAP = 3;
+  let timer = null;
+  const pump = () => {
+    if (stopped) return;
+    sample();
+    timer = setTimeout(pump, SAMPLE_GAP);
+    timer.unref?.();
+  };
+  // 接得上主动推送的地方（视频录制）就不再拉：两路同时跑只是白算一遍。
+  if (!deps.manual) { timer = setTimeout(pump, 0); timer.unref?.(); }
 
-  // 轨迹的头部要贴着指针。只画采样点的话，隔着一次采样加一帧绘制，头会明显落在指针后面，
-  // 看起来就是慢半拍。所以最后一段临时补一个「当前指针」点（不入 trail）。
-  // 距离太远（甩鼠标、切窗口）就不补，宁愿断开也不要拉一条长直线。
   const HEAD_GAP_MAX = 220;
-  function paintTrail(ctx, now) {
-    if (trail.length < 2) return;
-    const pts = trail.slice();
-    const tail = pts[pts.length - 1];
-    if (latest) {
-      const gap = Math.hypot(latest.x - tail.rx, latest.y - tail.ry);
-      if (gap > 0.8 && gap < HEAD_GAP_MAX) {
-        pts.push({ x: latest.x, y: latest.y, rx: latest.x, ry: latest.y, t: now, kind: pressKind(latest) });
-      }
+  function between(a, b, t) {
+    const k = (t - a.t) / (b.t - a.t);
+    return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, t, kind: a.kind };
+  }
+  function paintTrail(ctx, cut) {
+    const n = trail.length;
+    if (n < 2) return;
+    // 尾巴不再在「某个采样点」上直接截断：每来一个新点，最老的点就换人，
+    // 尾巴的起点每几毫秒跳一下，看着就是开头在抖（末尾有补头插值，所以不抖）。
+    // 改成按窗口起点插值：每帧的起点是「当前时刻减生命周期」那个时刻的位置，连续往后退。
+    const from = cut - LIFE;
+    let startIdx = -1;
+    for (let i = 0; i < n; i += 1) { if (trail[i].t >= from) { startIdx = i; break; } }
+    if (startIdx < 0) return;
+    const pts = [];
+    if (startIdx > 0 && trail[startIdx].t > from) {
+      pts.push(between(trail[startIdx - 1], trail[startIdx], from));
     }
-    const cum = [0];
-    for (let i = 1; i < pts.length; i += 1) {
-      cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    let i = startIdx;
+    for (; i < n && trail[i].t <= cut; i += 1) pts.push(trail[i]);
+    const previous = trail[i - 1], next = trail[i];
+    // 只在相邻实测点之间插值；急停或缺采样时，不能按旧速度把头甩到鼠标前面。
+    if (previous && next && previous.t < cut && next.t - previous.t <= 40 &&
+        Math.hypot(next.x - previous.x, next.y - previous.y) < HEAD_GAP_MAX) {
+      pts.push(between(previous, next, cut));
     }
-    const total = cum[cum.length - 1];
-    if (total < 0.5) return;
+    if (pts.length < 2) return;
     ctx.save();
     ctx.lineCap = 'round';
     let sx = pts[0].x, sy = pts[0].y;
     for (let i = 0; i < pts.length - 1; i += 1) {
-      const kind = pts[i].kind || 'none';
-      // 段与段之间是硬接：按键那一下本来就是一个明确的分界，圆头收尾让接缝看着自然。
-      ctx.strokeStyle = kind === 'none' ? TRAIL_NONE : (TRAIL_DRAG[kind] || TRAIL_NONE);
-      const widen = kind === 'none' ? 1 : DRAG_WIDEN;
-      const ax = pts[i].x, ay = pts[i].y;
-      const bx = (pts[i].x + pts[i + 1].x) / 2, by = (pts[i].y + pts[i + 1].y) / 2;
-      for (let k = 0; k < SUBDIV; k += 1) {
-        const t0 = k / SUBDIV, t1 = (k + 1) / SUBDIV;
-        const tailDistance = total - (cum[i] + (cum[i + 1] - cum[i]) * t1);
-        const width = 2 * RADIUS * widen * widthAt(tailDistance, now - pts[i].t);
-        if (width < 0.5) continue;
+      const point = pts[i];
+      const color = TRAIL_INK[point.kind] || TRAIL_INK.none;
+      const ax = point.x, ay = point.y;
+      const next = pts[i + 1];
+      const isLast = i === pts.length - 2;
+      // 中间用中点接圆弧，最后一段必须画到实测（或插值）的轨迹头。
+      const bx = isLast ? next.x : (ax + next.x) / 2;
+      const by = isLast ? next.y : (ay + next.y) / 2;
+      // 短曲线少切几刀，避免淡尾巴上多个半透明圆头叠出亮疙瘩。
+      const length = Math.hypot(ax - sx, ay - sy) + Math.hypot(bx - ax, by - ay);
+      const steps = Math.min(SUBDIV, Math.ceil(length / 4));
+      for (let k = 0; k < steps; k += 1) {
+        const t0 = k / steps, t1 = (k + 1) / steps;
+        const age = cut - (point.t + (next.t - point.t) * t1);
+        const left = Math.max(0, Math.min(1, 1 - age / LIFE));
+        const opacity = 0.89 * left ** 1.25;
+        if (opacity < 0.02) continue;
         const a = map(quad(sx, ax, bx, t0), quad(sy, ay, by, t0));
         const b = map(quad(sx, ax, bx, t1), quad(sy, ay, by, t1));
-        ctx.lineWidth = width;
+        ctx.strokeStyle = `rgba(${color},${opacity.toFixed(3)})`;
+        ctx.lineWidth = TRAIL_WIDTH * (0.47 + 0.53 * left ** 0.7);
         ctx.beginPath();
         ctx.moveTo(a[0], a[1]);
         ctx.lineTo(b[0], b[1]);
@@ -485,13 +500,23 @@ export function createCursorEffects({ pull, map, deps = {} }) {
   }
 
   return {
-    paint(ctx, frameNow) {
+    paint(ctx, frameNow, frameAt) {
       const now = frameNow ?? clock();
-      try { paintTrail(ctx, now); paintArrows(ctx, now); paintPulses(ctx, now); paintKeys(ctx, now); }
+      // 画面那一帧的拍摄时刻才决定观众看到什么：轨迹、烟花、键帽一律按它算，
+      // 画面停住时它们也停住，不会各走各的。拿不到就退回 now；
+      // 落后超过 60ms 就不用它：要么是卡顿（画面真停了），要么是那个时刻不准。
+      // 这两种情况下继续拿旧时刻当基准，轨迹会僵在原地不动，看起来像被冻住。
+      const cut = Number.isFinite(frameAt) && frameAt > 0 && now - frameAt < 60 ? frameAt : now;
+      try { paintTrail(ctx, cut); paintArrows(ctx, cut); paintPulses(ctx, cut); paintKeys(ctx, cut); }
       catch { /* 叠加失败不影响画面本身。 */ }
     },
+    stats() { return { samples: statSamples, trailMax: statTrailMax }; },
+    // 主进程推进来的采样：at 是它在主进程侧测得的时刻（毫秒时间戳），
+    // 用它重建时间轴，渲染线程卡一下也不会把几个点挤在同一时刻。
+    push(state, at) { apply(state, at); },
     stop() {
-      clearInterval(timer);
+      stopped = true;
+      clearTimeout(timer);
       trail.length = 0; pulses.length = 0; arrows.length = 0;
       label.caps = []; label.until = 0; seenKeys.seq = null;
     },

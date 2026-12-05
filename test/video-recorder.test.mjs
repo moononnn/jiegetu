@@ -51,7 +51,7 @@ function harness({ plan = { wantSystem: false, wantMicrophone: false, mix: false
     },
   };
   const canvasTrack = fakeTrack('video');
-  const canvas = { width: 0, height: 0, getContext: () => ({ drawImage() {} }), captureStream: () => fakeStream([canvasTrack]) };
+  const canvas = { width: 0, height: 0, getContext: () => ({ drawImage() {} }), captureStream: fps => { calls.canvasFps = fps; return fakeStream([canvasTrack]); } };
   const bridge = {
     config: async () => ({
       selection: { x: 100, y: 50, width: 400, height: 200 },
@@ -112,6 +112,15 @@ test('没有打开任何音频开关时：不申请麦克风，也不混音', as
   assert.equal(calls.display[0].audio, false, '不要系统声音就不要向屏幕流要音频');
   assert.equal(calls.user.length, 0, '没打开麦克风就不申请麦克风');
   await run.finish();
+});
+
+test('视频采屏和成片输出统一使用 30fps 目标，不把成片锁在 15fps', async () => {
+  const { deps, calls } = harness();
+  const run = await runVideoRecording(deps);
+  try {
+    assert.deepEqual(calls.display[0].video.frameRate, { ideal: 30, max: 30 });
+    assert.equal(calls.canvasFps, 30);
+  } finally { await run.finish(); }
 });
 
 test('只开电脑声音：向屏幕流要音频，不申请麦克风', async () => {

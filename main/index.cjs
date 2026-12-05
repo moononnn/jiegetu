@@ -293,7 +293,15 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
     webPreferences: options,
   });
   try { welcome.register(); } catch { /* 重复注册不影响启动。 */ }
-  setTimeout(() => { try { welcome.maybeOpen(); } catch { /* 引导失败也不挡启动。 */ } }, 1400);
+  setTimeout(() => {
+    // 引导该不该开、开没开成，都留一行日志：它不弹时只有这里能说清楚原因。
+    try {
+      const opened = welcome.maybeOpen();
+      logLifecycle('welcome-check', { opened, packaged: app.isPackaged === true });
+    } catch (error) {
+      logLifecycle('welcome-failed', { message: String(error?.message || error) });
+    }
+  }, 1400);
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const captureRequest = screenshot?.getCaptureRequest(request.frame);
@@ -453,9 +461,33 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
       hotkeyEditing: hotkeyLease?.target === 'clipboard',
       phase: clipboardService?.status?.().phase || 'stopped' };
   };
+  // —— 开机自启的真实状态 ——
+  // 配置里存的是“上次设成了什么”，注册表里才是“现在到底开不开”。
+  // 卸载器会清掉 Run 项，但 userData 不删，重装后两边就会各说各话。
+  function loginItemTarget() {
+    // 便携版启动器会解压到临时目录，自启必须指向外层那个稳定的 EXE。
+    const portableExe = app.isPackaged && process.env?.PORTABLE_EXECUTABLE_FILE;
+    if (!app.isPackaged) return { path: process.execPath, args: [app.getAppPath()] };
+    return portableExe ? { path: portableExe, args: [] } : {};
+  }
+  function actualAutoLaunch() {
+    try { return app.getLoginItemSettings(loginItemTarget()).openAtLogin === true; } catch { return false; }
+  }
+  // 配置说要，系统里却没有（典型是卸载重装修了一下）：按配置补写一次。
+  // 补不上就把配置改成 false，不让界面继续骗人。
+  function reconcileAutoLaunch() {
+    if (settings.get().autoLaunch !== true) return;
+    if (actualAutoLaunch()) return;
+    try { app.setLoginItemSettings({ ...loginItemTarget(), openAtLogin: true }); } catch { /* 系统不让写。 */ }
+    const actual = actualAutoLaunch();
+    if (!actual) { try { settings.update({ autoLaunch: false }, { strict: true }); } catch { /* 写不动就下次再对。 */ } }
+    try { logLifecycle('auto-launch-reconcile', { result: actual ? 'rewritten' : 'failed' }); } catch { /* 日志失败不影响。 */ }
+  }
+
   const shotState = () => ({ ...shotStatus, hotkeyRegistered, hotkey: currentHotkey, hotkeyLabel: hotkeyLabel(currentHotkey),
     hotkeyEditing: Boolean(hotkeyLease),
-    autoLaunch: settings.get().autoLaunch, saveFolder: settings.resolveSaveFolder(defaultFolder()),
+    autoLaunch: actualAutoLaunch(), saveFolder: settings.resolveSaveFolder(defaultFolder()),
+    roundedOutput: settings.get().roundedOutput === true,
     directory: currentSaveDirectory(), theme: theme?.state() ?? { source: 'system', dark: false },
     diagnostic: diagnostics?.state(), clipboard: clipboardSummary() });
   const publishState = () => {
@@ -679,6 +711,9 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
     helperPath: path.join(__dirname, '..', 'native', 'clipboard-helper.exe'),
     spoolDir: path.join(app.getPath('userData'), 'clipboard', 'spool'),
     excludedApps: settings.getClipboard().excludedApps,
+    // 便签墙（话盘）发快捷短语或图片时也会先写一次系统剪贴板，那是“用出去”的，
+    // 不该在历史里再冒一条。它是内置组件，不占用户那份排除名单。
+    builtinExcluded: ['huapan'],
     onEvent: parts => {
       logLifecycle('clipboard-ingest', { formats: (parts?.entries || []).map(entry => entry.key).join(','),
         source: parts?.source || '' });
@@ -1102,6 +1137,13 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
     }
     return shotState();
   });
+  // 圆角默认值：只存偏好，真正是否勾上由每次框选的选区页决定。
+  handle('shot:set-rounded-output', enabled => {
+    const want = enabled === true;
+    settings.update({ roundedOutput: want }, { strict: true });
+    notifyStatus({ message: want ? '以后框选时默认勾上「输出带圆角」。' : '以后框选时不再默认勾圆角。' });
+    return shotState();
+  });
   handle('shot:choose-save-folder', async () => {
     const result = await dialog.showOpenDialog(control, { title: '选择直接保存的文件夹', buttonLabel: '用这个文件夹',
       defaultPath: settings.resolveSaveFolder(defaultFolder()), properties: ['openDirectory', 'createDirectory'] });
@@ -1118,10 +1160,7 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
   });
   handle('shot:set-auto-launch', enabled => {
     const wanted = enabled === true;
-    // portable启动器会解压到临时目录，自启必须指向外层稳定的EXE。
-    const portableExe = app.isPackaged && process.env?.PORTABLE_EXECUTABLE_FILE;
-    const target = app.isPackaged ? (portableExe ? { path: portableExe, args: [] } : {})
-      : { path: process.execPath, args: [app.getAppPath()] };
+    const target = loginItemTarget();
     let before = false;
     try { before = app.getLoginItemSettings(target).openAtLogin === true; } catch { before = false; }
     try { app.setLoginItemSettings({ ...target, openAtLogin: wanted }); } catch (error) { throw new Error(`开机自启没设置成功：${error.message}`); }
@@ -1141,6 +1180,8 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
   handle('shot:diagnostic-open', openDiagnostic);
   handle('shot:quit', () => { app.quit(); });
   registerHotkey();
+  // 启动时对一遍自启状态：卸载重装会把 Run 项掉了，配置还写着开着。
+  try { reconcileAutoLaunch(); } catch { /* 对不上也不挡启动。 */ }
   handle('probe:displays', () => screen.getAllDisplays().map(display => ({
     id: display.id, label: display.label || `显示器 ${display.id}`, bounds: display.bounds,
     scaleFactor: display.scaleFactor, primary: display.id === screen.getPrimaryDisplay().id

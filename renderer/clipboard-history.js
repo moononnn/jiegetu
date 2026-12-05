@@ -12,16 +12,21 @@
   const gate = el('gate');
   const search = el('search');
   const kinds = el('kinds');
+  const sourceFilter = el('sourceFilter');
+  const sourceTrigger = el('sourceTrigger');
+  const sourceLabel = el('sourceLabel');
+  const sourceMenu = el('sourceMenu');
   const prev = el('prev');
   const next = el('next');
   const pageInfo = el('pageInfo');
   const selectionBar = el('selectionBar');
-  const selectionInfo = el('selectionInfo');
   const noteButton = el('note');
   const pinButton = el('pin');
+  const pickedBar = el('pickedBar');
   const annotateButton = el('annotate');
   const copyManyButton = el('copyMany');
   const sendManyButton = el('sendMany');
+  const clearPickButton = el('clearPick');
   const pickInfo = el('pickInfo');
   const panel = el('panel');
   const panelBoard = el('panelBoard');
@@ -33,6 +38,12 @@
   let imageDropCell;
   const settingsModal = el('settingsModal');
   const textModal = el('textModal');
+  const confirmModal = el('confirmModal');
+  const confirmTitle = el('confirmTitle');
+  const confirmMessage = el('confirmMessage');
+  const confirmDetail = el('confirmDetail');
+  const confirmOk = el('confirmOk');
+  let confirmResolve = null;
   const textInput = el('textInput');
   const textHint = el('textHint');
   const staleRefresh = el('staleRefresh');
@@ -50,6 +61,9 @@
     tab: 'history',
     query: '',
     kind: '',
+    // 按来源筛：空字符串是“全部来源”。sources 是菜单用的清单，只在开窗/刷新时拉。
+    source: '',
+    sources: [],
     page: 1,
     rows: [],
     total: 0,
@@ -179,6 +193,52 @@
     return { text: '正在准备监听…', tone: '' };
   }
 
+  // —— 来源下拉 ——
+  // 选项只在打开菜单那一刻按最新数据画：切类型/删条目都会改掉各来源的条数，
+  // 平时只存一份缓存，不每次刷新都重建 DOM。
+  function sourceText(name) { return String(name || '').replace(/\.exe$/i, ''); }
+
+  async function loadSources() {
+    try {
+      const list = await host.sources();
+      state.sources = Array.isArray(list) ? list : [];
+      // 选中的来源一条都不剩了，就回到全部，免得卡在一个空筛里。
+      if (state.source && !state.sources.some(item => item.source === state.source)) {
+        state.source = '';
+        syncChrome();
+      }
+    } catch { /* 读不到来源清单不影响列表本身 */ }
+  }
+
+  function renderSourceMenu() {
+    sourceMenu.textContent = '';
+    const make = (value, name, count) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'clip-source-item';
+      item.dataset.source = value;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', state.source === value ? 'true' : 'false');
+      const label = document.createElement('span');
+      label.className = 'clip-source-name';
+      label.textContent = name;
+      const num = document.createElement('span');
+      num.className = 'clip-source-count';
+      num.textContent = String(count);
+      item.append(label, num);
+      return item;
+    };
+    const total = state.sources.reduce((sum, item) => sum + (item.count || 0), 0);
+    sourceMenu.append(make('', '全部来源', total));
+    for (const item of state.sources) sourceMenu.append(make(item.source, sourceText(item.source), item.count || 0));
+  }
+
+  function setSourceMenu(open) {
+    if (open) renderSourceMenu();
+    sourceMenu.hidden = !open;
+    sourceTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
   function syncChrome() {
     const clipboard = state.clipboard;
     const enabled = Boolean(clipboard && clipboard.enabled);
@@ -190,9 +250,10 @@
     const isGroups = state.tab === 'groups';
     // 面板和批注组都不是“一页历史”：不翻页、不勾选、不筛选。
     const noRowsView = isGroups || state.tab === 'panel';
-    selectionBar.hidden = !selected || noRowsView;
+    const pickedCount = state.picked.size;
+    // 单条动作与批量动作不并列：一开始勾选，底栏就整套换成批量工具条。
+    selectionBar.hidden = !selected || noRowsView || pickedCount > 0;
     if (selected) {
-      selectionInfo.textContent = `第 ${state.rows.findIndex(row => row.id === selected.id) + 1} 条`;
       pinButton.textContent = selected.pinned ? '取消置顶' : '置顶';
       pinButton.hidden = false;
       noteButton.hidden = false;
@@ -209,18 +270,20 @@
     // 只有历史/收藏吃列表数据，其它页面上那个“有新复制”按了也没用。
     if (noRowsView) staleRefresh.hidden = true;
     const pickedImages = state.rows.filter(row => state.picked.has(row.id) && row.kind === 'image').length;
-    annotateButton.disabled = state.busy || noRowsView || pickedImages < 2;
-    annotateButton.textContent = pickedImages ? `一起批注（${pickedImages}）` : '一起批注';
-    // 面板页没法批注，灰按钮摆在那里只会占地方。
-    annotateButton.hidden = state.tab === 'panel';
-    copyManyButton.hidden = noRowsView || state.picked.size === 0;
+    pickedBar.hidden = noRowsView || pickedCount === 0;
+    annotateButton.disabled = state.busy || pickedImages < 2;
+    annotateButton.dataset.tip = pickedImages >= 2
+      ? '把勾选的图片放进一个批注组'
+      : '至少勾两张图才能一起批注';
     copyManyButton.disabled = state.busy;
-    copyManyButton.textContent = state.picked.size ? `复制所选（${state.picked.size}）` : '复制所选';
-    sendManyButton.hidden = noRowsView || state.picked.size === 0;
     sendManyButton.disabled = state.busy;
-    sendManyButton.textContent = state.picked.size ? `发送所选（${state.picked.size}）` : '发送所选';
-    pickInfo.textContent = state.picked.size ? `已勾 ${state.picked.size} 条` : '';
+    clearPickButton.disabled = state.busy;
+    pickInfo.textContent = pickedCount ? `已勾 ${pickedCount} 条` : '';
     kinds.hidden = noRowsView;
+    // 批注组和便签墙不是“一页历史”，来源筛选在这里没意义。
+    sourceFilter.hidden = noRowsView;
+    sourceFilter.classList.toggle('is-filtered', Boolean(state.source));
+    sourceLabel.textContent = state.source ? sourceText(state.source) : '来源';
   }
 
   function clearSelection() {
@@ -261,7 +324,8 @@
         return;
       }
       const result = await host.list({
-        query: state.query, kind: state.kind, favorite: state.tab === 'favorite', page: state.page
+        query: state.query, kind: state.kind, source: state.source || undefined,
+        favorite: state.tab === 'favorite', page: state.page
       });
       if (seq !== state.requestSeq) return; // 旧查询结果直接丢弃
       state.rows = Array.isArray(result.rows) ? result.rows : [];
@@ -269,6 +333,7 @@
       state.pages = result.pages || 1;
       state.page = result.page || 1;
       render();
+      loadSources();
       if (keepScroll) list.scrollTop = scrollTop;
       if (state.tab === 'history' || state.tab === 'favorite') staleRefresh.hidden = true;
     } catch (error) {
@@ -473,7 +538,7 @@
     for (const id of [...state.objectUrls.keys()]) revokeFor(id);
     if (!state.rows.length) {
       empty.hidden = false;
-      empty.textContent = state.query || state.kind || state.tab === 'favorite'
+      empty.textContent = state.query || state.kind || state.source || state.tab === 'favorite'
         ? '这个筛选下还没有记录。'
         : (state.clipboard && state.clipboard.enabled ? '还没有记录。复制点什么，它会自己出现在这里。' : '记录未开启，所以这里还是空的。');
     } else empty.hidden = true;
@@ -641,6 +706,14 @@
 
   function togglePick(id, on) {
     if (on) state.picked.add(id); else state.picked.delete(id);
+    syncChrome();
+  }
+
+  // 底栏的“取消勾选”：一次清空整组选择，勾选框跟着归位，列表不重拉也不跳位。
+  function clearPicked() {
+    if (!state.picked.size) return;
+    state.picked.clear();
+    for (const box of list.querySelectorAll('.clip-pick')) box.checked = false;
     syncChrome();
   }
 
@@ -1220,14 +1293,46 @@
 
   async function removeById(id) {
     const row = state.rows.find(entry => entry.id === id);
-    const hint = row?.favorite || row?.pinned ? '这条已经收藏或置顶，删了也一起没。' : '它不会删你磁盘上的原文件。';
-    if (!window.confirm(`删掉这条历史？${hint}`)) return;
+    const locked = Boolean(row?.favorite || row?.pinned);
+    const ok = await askConfirm({
+      title: '删除这条历史？',
+      message: locked ? '这条已经收藏或置顶，删了也一起没。' : '删了就从历史里拿不回来了。',
+      detail: '它不会删你磁盘上的原文件。'
+    });
+    if (!ok) return;
     try {
       await host.remove(id);
       if (state.selectedId === id) clearSelection();
       await refresh();
       setResult('已删除这条历史。', 'ok');
     } catch (error) { setResult(`删除失败：${error?.message || error}`, 'warn'); }
+  }
+
+  // —— 确认卡：删历史、清旧记录这类不可撤销的动作 ——
+  // 返回 Promise：点确认 resolve(true)，取消、Esc、点遮罩都 resolve(false)。
+  function askConfirm({ title, message, detail = '', okText = '删除' }) {
+    if (confirmResolve) settleConfirm(false);
+    confirmTitle.textContent = title;
+    confirmMessage.textContent = message;
+    confirmDetail.textContent = detail;
+    confirmDetail.hidden = !detail;
+    confirmOk.textContent = okText;
+    // 叠在别的模态上时去掉自己那层遮罩，不然两层一叠就发灰。
+    const stacked = !settingsModal.hidden || !panel.hidden || !textModal.hidden || !lightbox.hidden;
+    confirmModal.classList.toggle('over-modal', stacked);
+    // 焦点先落在“取消”：框后面跟着的事不可撤销，不能一回车就删。
+    confirmModal.hidden = false;
+    el('confirmCancel').focus();
+    return new Promise(resolve => { confirmResolve = resolve; });
+  }
+
+  function settleConfirm(answer) {
+    if (!confirmResolve) return false;
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    confirmModal.hidden = true;
+    resolve(answer);
+    return true;
   }
 
   // —— 备注/标签模态 ——
@@ -1396,7 +1501,13 @@
     } catch (error) { el('usageInfo').textContent = `清理预检出错了：${error?.message || error}`; }
   }
   async function cleanupRun() {
-    if (!window.confirm('清理后这些旧记录找不回来了；收藏、置顶和被批注组引用的不会删。继续吗？')) return;
+    const ok = await askConfirm({
+      title: '清理旧记录？',
+      message: '按现在的范围清掉的旧记录，找不回来了。',
+      detail: '收藏、置顶和被批注组引用的不会删。',
+      okText: '清理'
+    });
+    if (!ok) return;
     try {
       const result = await host.cleanup();
       setResult(`已清理 ${result?.removed || 0} 条旧记录。`, 'ok');
@@ -1429,6 +1540,29 @@
     clearSelection();
     refresh();
   });
+  // 来源下拉：点开时按最新清单重画，选完全部刷新；点空白、Esc 都收起。
+  sourceTrigger.addEventListener('click', event => {
+    event.stopPropagation();
+    setSourceMenu(sourceMenu.hidden);
+  });
+  sourceMenu.addEventListener('click', event => {
+    const item = event.target instanceof Element ? event.target.closest('.clip-source-item') : null;
+    if (!item) return;
+    event.stopPropagation();
+    setSourceMenu(false);
+    const next = item.dataset.source || '';
+    if (next === state.source) return;
+    state.source = next;
+    state.page = 1;
+    clearSelection();
+    syncChrome();
+    refresh();
+  });
+  document.addEventListener('click', event => {
+    if (sourceMenu.hidden) return;
+    if (event.target instanceof Element && event.target.closest('#sourceFilter')) return;
+    setSourceMenu(false);
+  });
   search.addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -1453,6 +1587,7 @@
   annotateButton.addEventListener('click', annotatePicked);
   copyManyButton.addEventListener('click', () => copyPicked(false));
   sendManyButton.addEventListener('click', () => copyPicked(true));
+  clearPickButton.addEventListener('click', clearPicked);
   el('enable').addEventListener('click', async () => {
     try { await host.setEnabled(true); setResult('记录已开启；从现在开始的复制会存进本机历史。', 'ok'); await refresh(); }
     catch (error) { setResult(`开启失败：${error?.message || error}`, 'warn'); }
@@ -1538,9 +1673,16 @@
   for (const modal of [settingsModal, panel, textModal]) {
     modal.addEventListener('click', event => { if (event.target === modal) modal.hidden = true; });
   }
+  // 确认卡不能直接 hidden：要先把这个决定交回去，否则等它结果的代码会一直挂着。
+  confirmModal.addEventListener('click', event => { if (event.target === confirmModal) settleConfirm(false); });
+  confirmOk.addEventListener('click', () => settleConfirm(true));
+  el('confirmCancel').addEventListener('click', () => settleConfirm(false));
+  el('confirmClose').addEventListener('click', () => settleConfirm(false));
 
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
+      if (settleConfirm(false)) { event.preventDefault(); return; }
+      if (!sourceMenu.hidden) { setSourceMenu(false); event.preventDefault(); return; }
       if (closeLightbox()) { event.preventDefault(); return; }
       if (!panel.hidden) { closePanel(); event.preventDefault(); return; }
       if (!textModal.hidden) { closeTextEditor(); event.preventDefault(); return; }
@@ -1551,6 +1693,7 @@
     }
     if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
     if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden) return;
+    if (!confirmModal.hidden || !sourceMenu.hidden) return;
     if (event.key === 'ArrowDown') { moveSelection(1); event.preventDefault(); }
     else if (event.key === 'ArrowUp') { moveSelection(-1); event.preventDefault(); }
     else if (event.key === 'Enter') { pasteSelected(); event.preventDefault(); }
@@ -1562,7 +1705,7 @@
   let autoRefreshTimer;
   function interactiveBusy() {
     return Boolean(state.query) || !lightbox.hidden || !textModal.hidden || !settingsModal.hidden
-      || !panel.hidden || Boolean(state.slotDrag) || state.busy;
+      || !panel.hidden || !confirmModal.hidden || Boolean(state.slotDrag) || state.busy;
   }
   function scheduleAutoRefresh() {
     clearTimeout(autoRefreshTimer);

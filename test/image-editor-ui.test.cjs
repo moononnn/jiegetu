@@ -108,8 +108,8 @@ test('顶栏三段输出按另存并复制 / 保存并复制 / 复制排列，�
   const h = harness();
   await h.open();
   const exports = [...h.q('.ie-exports').children];
-  assert.deepEqual(exports.map(node => node.dataset.action), ['segments', 'save-as', 'save', 'copy'], '分段导出在最前，三个原有输出次序与映射不变');
-  assert.deepEqual(exports.map(node => node.textContent), ['分段导出', '另存并复制…', '保存并复制', '复制图片']);
+  assert.deepEqual(exports.map(node => node.dataset.action), ['rounded', 'segments', 'save-as', 'save', 'copy'], '圆角勾选在最前，分段导出紧随，三个原有输出次序与映射不变');
+  assert.deepEqual(exports.map(node => node.textContent), ['输出带圆角', '分段导出', '另存并复制…', '保存并复制', '复制图片']);
   const byAction = action => exports.find(node => node.dataset.action === action);
   assert.equal(byAction('copy').classList.contains('ie-primary'), true, '复制是主按钮');
   // 另存与保存同一层：细边纸白，不再是没轮廓的透明按钮；复制仍唯一主按钮。
@@ -145,8 +145,8 @@ test('移进输出组的「编辑图片」照样吃通用忙碌禁用，位置�
   assert.equal(edit.disabled, true, '保存/复制进行中，编辑入口一起禁用');
   h.editor.setBusy(false);
   assert.equal(edit.disabled, false);
-  // 输出四按钮的顺序与主次不受影响（分段导出在最前，其余三个不动）。
-  assert.deepEqual([...group.children].filter(node => node.dataset.action).map(node => node.dataset.action), ['segments', 'save-as', 'save', 'copy']);
+  // 输出按钮的顺序与主次不受影响（圆角勾选在最前，分段导出紧随，其余三个不动）。
+  assert.deepEqual([...group.children].filter(node => node.dataset.action).map(node => node.dataset.action), ['rounded', 'segments', 'save-as', 'save', 'copy']);
 });
 
 test('动画模式没有任何截图输出：只剩「应用编辑」一个动作', async () => {
@@ -170,7 +170,7 @@ test('横排工具按四组排，撤销/重做只在顶栏；属性只跟当前�
   const toolsOf = index => [...groups[index].querySelectorAll('[data-tool]')].map(node => node.dataset.tool);
   assert.deepEqual(toolsOf(0), ['browse', 'select'], '查看组：抓手 + 选择');
   assert.deepEqual(toolsOf(1), ['point', 'region', 'connect'], '批注三件：点、框、连线相邻');
-  assert.deepEqual(toolsOf(2), ['pen', 'arrow', 'line', 'rect']);
+  assert.deepEqual(toolsOf(2), ['pen', 'marker', 'arrow', 'line', 'rect'], '画标记：画笔、马克笔、箭头、直线、矩形');
   assert.deepEqual(toolsOf(3), ['mosaic', 'crop', 'ocr']);
   // 撤销/重做只有一套，固定在不滚动的顶栏：工具区窄到要滚也不会把按钮折行裁掉。
   const history = h.q('.ie-header .ie-history');
@@ -183,7 +183,7 @@ test('横排工具按四组排，撤销/重做只在顶栏；属性只跟当前�
   assert.deepEqual([...h.q('.ie-header').children].map(node => node.className), ['ie-document', 'ie-history', 'ie-exports'],
     '历史组夹在文档标题与导出区之间');
   // 文字按原型：画笔 / 点批注，不再叫自由笔 / 批注。
-  assert.deepEqual([...groups[2].querySelectorAll('[data-tool] span')].map(node => node.textContent), ['画笔', '箭头', '直线', '矩形']);
+  assert.deepEqual([...groups[2].querySelectorAll('[data-tool] span')].map(node => node.textContent), ['画笔', '马克笔', '箭头', '直线', '矩形']);
   assert.deepEqual([...groups[1].querySelectorAll('[data-tool] span')].map(node => node.textContent), ['点批注', '框批注', '连线']);
   assert.equal(groups[1].querySelector('[data-action="comment"]').textContent, '补充说明', '补充说明跟在批注组');
 
@@ -369,7 +369,7 @@ test('最小化按钮只在宿主传了 onMinimize 时出现；失败只报状�
   await h.open();
   const button = h.q('[data-action="minimize"]');
   assert.equal(button.hidden, false, '有 hook 就显示');
-  assert.deepEqual([...h.q('.ie-exports').children].map(node => node.dataset.action), ['segments', 'save-as', 'save', 'copy'], '输出顺序与映射不变');
+  assert.deepEqual([...h.q('.ie-exports').children].map(node => node.dataset.action), ['rounded', 'segments', 'save-as', 'save', 'copy'], '输出顺序：圆角勾选在最前，其余不变');
   h.click(button);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['min']);

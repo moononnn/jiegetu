@@ -82,18 +82,18 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   const recognizePayloads = [];
   const scrolls = [], traces = [], cancelReasons = [], editSources = [], editStates = [], records = [], videos = [], exits = [], previews = [];
   let emitEditorPreview = () => {}, detailPulls = 0;
-  const nodes = Object.fromEntries(['desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
-    hidden: ['box', 'actions', 'image-viewer', 'retake'].includes(id), style: {}, textContent: '', disabled: false,
+  const nodes = Object.fromEntries(['desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
+    hidden: ['box', 'actions', 'image-viewer', 'retake', 'copy-rounded'].includes(id), style: {}, textContent: '', disabled: false,
     clientWidth: 900, clientHeight: 600, scrollLeft: 0, scrollTop: 0, focus() { this.focused = true; },
     offsetWidth: 236, offsetHeight: 54, naturalWidth: 2000, naturalHeight: 1600,
     setPointerCapture: id => captures.add(id), hasPointerCapture: id => captures.has(id), releasePointerCapture: id => captures.delete(id),
-    setAttribute(key,value) { this[key] = value; }, classList: { toggle() {} },
+    setAttribute(key,value) { this[key] = value; }, getAttribute(key) { return this[key]; }, classList: { toggle() {} },
     decode: async () => {}, addEventListener(type, fn) { this[type] = fn; }
   }]));
   nodes['long-preview'].decode = async () => { if (previewGate) await previewGate; if (previewDecodeFails) throw new Error('SECRET_PREVIEW_ERROR'); };
   const previewTokens = [], fullRequests = [];
   if (decodeFails) nodes.desktop.decode = async () => { throw new Error('SECRET_IMAGE_ERROR'); };
-  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
+  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes['copy-rounded'], nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
   nodes['image-viewer'].contains = target => ['image-viewer','viewer-scroll','viewer-image','viewer-close','zoom-in','zoom-out','zoom-fit','zoom-original'].some(id => target === nodes[id]);
   const document = { querySelector: selector => nodes[selector.slice(1)], title: '截个图 · 框选截图',
     addEventListener(type, fn) { listeners.set(type, fn); },
@@ -119,8 +119,8 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     editState: async (token, action) => { editStates.push({token,action}); if (editStateGate && action === 'close') await editStateGate; if (editStateFails === action) throw new Error('窗口形态切换失败'); return true; },
     onEditorPreview: callback => { emitEditorPreview = callback; },
     requestExit: async (token, source) => { exits.push({ token, source }); if (exitGate) await exitGate; if (exitFails) throw new Error('退出确认失败'); return !exitKept; },
-    commit: async (rect, action, longToken, edited) => {
-      commits.push({ rect: JSON.parse(JSON.stringify(rect)), action, ...(longToken ? { longToken } : {}), ...(edited?{edited}: {}) });
+    commit: async (rect, action, longToken, edited, rounded) => {
+      commits.push({ rect: JSON.parse(JSON.stringify(rect)), action, ...(longToken ? { longToken } : {}), ...(edited?{edited}: {}), ...(rounded?{rounded}: {}) });
       if (commitGate) await commitGate;
       if (commitResult) return commitResult;
       if (cancelOnce && commits.length === 1) return { ok: false, canceled: true, errors: [] };
@@ -992,6 +992,107 @@ test('P0按钮说明明确复制保存后果、重新框选丢弃和预览缩放
   assert.match(tag('save'), /title="[^"]*复制到剪贴板[^"]*"/, '保存标题写明也复制到剪贴板');
   assert.match(tag('save-as'), /title="[^"]*复制到剪贴板[^"]*"/, '另存标题写明也复制到剪贴板');
 });
+test('圆角开关：普通 raw 默认关，只切换不提交，开启态明显', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../renderer/selection.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/selection.css'), 'utf8');
+  const tag = id => html.match(new RegExp(`<button\\b[^>]*\\bid="${id}"[^>]*>`))[0];
+  assert.match(tag('copy-rounded'), /aria-pressed="false"/);
+  assert.match(tag('copy-rounded'), /title="勾选后，保存或复制的图片和录的 GIF 四角都透明（视频录制不带圆角）"/);
+  assert.match(html, /aria-label="输出"><button id="copy-rounded"[^>]*><span class="round-check" aria-hidden="true"><\/span>输出带圆角<\/button><button id="save-as"/, '勾选在输出组最前，说明不靠悬停');
+  assert.match(css, /#actions #copy-rounded\[aria-pressed="true"\] \.round-check::after\{[^}]*rotate\(-45deg\)/);
+
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  assert.equal(h.nodes['copy-rounded'].hidden, false, '普通 raw 选区可见');
+  assert.equal(h.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false', '默认关');
+  await h.nodes['copy-rounded'].click();
+  assert.equal(h.nodes['copy-rounded'].getAttribute('aria-pressed'), 'true', '点击只切换');
+  assert.equal(h.commits.length, 0, '开关不立即提交');
+  await h.nodes['copy-rounded'].click();
+  assert.equal(h.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false');
+});
+test('圆角开关：开时复制带 true，关时旧三参；取消/失败保持，清框与重截复位', async () => {
+  // 开 → 复制带 true。
+  const on = await harness();
+  on.drag(10, 20, 300, 200);
+  await on.nodes['copy-rounded'].click();
+  await on.nodes.copy.click();
+  assert.equal(on.commits[0].action, 'copy');
+  assert.equal(on.commits[0].rounded, true, '开时带圆角标记');
+  // 关 → 旧三参。
+  const off = await harness();
+  off.drag(10, 20, 300, 200);
+  await off.nodes.copy.click();
+  assert.equal(off.commits[0].action, 'copy');
+  assert.equal('rounded' in off.commits[0], false, '关时保持旧三参');
+  // 重截复位：拖一个新选区回到关。
+  const re = await harness();
+  re.drag(10, 20, 300, 200);
+  await re.nodes['copy-rounded'].click();
+  re.drag(400, 300, 600, 500);
+  assert.equal(re.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false', '重截复位');
+  // 清框复位。
+  const clear = await harness();
+  clear.drag(10, 20, 300, 200);
+  await clear.nodes['copy-rounded'].click();
+  clear.emit('contextmenu');
+  assert.equal(clear.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false', '清框复位');
+
+  // 失败保持：开 → 复制失败 → 仍开且可重试。
+  const f = await harness({ failOnce: true });
+  f.drag(10, 20, 300, 200);
+  await f.nodes['copy-rounded'].click();
+  await f.nodes.copy.click();
+  assert.equal(f.commits[0].rounded, true);
+  assert.equal(f.nodes['copy-rounded'].getAttribute('aria-pressed'), 'true', '失败后保持');
+  assert.equal(f.nodes['copy-rounded'].disabled, false, '失败后恢复');
+  // 取消保持。
+  const c = await harness({ cancelOnce: true });
+  c.drag(10, 20, 300, 200);
+  await c.nodes['copy-rounded'].click();
+  await c.nodes['save-as'].click();
+  assert.equal(c.commits[0].action, 'save');
+  assert.equal(c.nodes['copy-rounded'].getAttribute('aria-pressed'), 'true', '取消后保持');
+});
+test('圆角开关：默认回车跟随开关，焦点在开关上只切换，修饰键无副作用', async () => {
+  // 默认回车跟随开关。
+  const enter = await harness();
+  enter.drag(10, 20, 300, 200);
+  await enter.nodes['copy-rounded'].click();
+  enter.emit('keydown', { key: 'Enter' });
+  await tick();
+  assert.equal(enter.commits[0].action, 'copy');
+  assert.equal(enter.commits[0].rounded, true, '默认回车跟随开关');
+  // 焦点在开关上：普通回车只切换，不提交；修饰键无副作用。
+  const focus = await harness();
+  focus.drag(10, 20, 300, 200);
+  await focus.nodes['copy-rounded'].click();
+  focus.emit('keydown', { key: 'Enter', target: focus.nodes['copy-rounded'] });
+  assert.equal(focus.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false');
+  assert.equal(focus.commits.length, 0, '开关回车不提交');
+  focus.emit('keydown', { key: 'Enter', ctrlKey: true, target: focus.nodes['copy-rounded'] });
+  assert.equal(focus.nodes['copy-rounded'].getAttribute('aria-pressed'), 'false');
+  assert.equal(focus.commits.length, 0, '修饰键无副作用');
+});
+test('圆角开关：长图与编辑文档隐藏且永不传 true', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes['copy-rounded'].click();
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'data:test' });
+  assert.equal(h.nodes['copy-rounded'].hidden, true, '长图预览时收起');
+  await h.nodes.copy.click();
+  assert.equal(h.commits[0].action, 'copy');
+  assert.equal('rounded' in h.commits[0], false, '长图复制不带圆角标记');
+
+  const e = await harness();
+  e.drag(10, 20, 300, 200);
+  await e.nodes['copy-rounded'].click();
+  await e.nodes.edit.click();
+  e.editorPreview({ token: 'edit-owned', thumbnail: 'data:image/png;base64,edited-thumbnail', outputSize: { width: 300, height: 200 } });
+  assert.equal(e.nodes['copy-rounded'].hidden, true, '编辑文档时收起');
+  await e.nodes.copy.click();
+  assert.equal('rounded' in e.commits[0], false, '编辑文档复制不带圆角标记');
+});
 test('选框页：部分成功如实显示主进程的消息（已保存但复制失败）', async () => {
   const h = await harness({ commitResult: { ok: false, saved: true, copied: false, file: 'C:/shots/x.png',
     errors: ['复制失败：剪贴板忙'], message: '10 × 10 · 已保存到 C:/shots/x.png，但复制失败：剪贴板忙' } });
@@ -1545,6 +1646,6 @@ test('录制按钮文案与说明写明实时画面和 Esc，且不进 PNG 动�
   assert.match(button[0], /Esc/);
   const script = fs.readFileSync(path.join(__dirname, '../renderer/selection.js'), 'utf8');
   assert.doesNotMatch(script, /commit\('(record|gif)/i);
-  assert.match(script, /beginRecord\(\{ x: rect\.x, y: rect\.y, width: rect\.width, height: rect\.height \}\)/);
+  assert.match(script, /beginRecord\(\{ x: rect\.x, y: rect\.y, width: rect\.width, height: rect\.height \}, rounded\)/);
   assert.doesNotMatch(script, /innerHTML/, '录制链路不拼 HTML');
 });

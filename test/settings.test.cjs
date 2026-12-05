@@ -52,6 +52,7 @@ test('设置写进文件，重启后还在；非法值一律拒绝且不落盘',
   settings.update({ hotkey: 'Ctrl+Alt+9', saveFolder: folder, lastSaveFolder: folder, autoLaunch: true, theme: 'dark' });
   const reopened = createSettings({ file });
   assert.deepEqual(reopened.get(), { hotkey: 'Ctrl+Alt+9', autoLaunch: true, saveFolder: folder, lastSaveFolder: folder, theme: 'dark',
+    roundedOutput: false,
     clipboard: { enabled: false, paused: false, hotkey: 'Ctrl+Alt+V', wallHotkey: 'Ctrl', pauseFullscreen: true, retentionDays: 30, maxHistoryItems: 1000,
       maxStorageBytes: 2147483648, excludedApps: [] } });
 

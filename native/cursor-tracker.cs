@@ -73,6 +73,10 @@ static class CursorTracker {
     }
 
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+    // Windows 默认定时器精度是 15.6ms：Thread.Sleep(8) 实际睡 16ms，采样率被硬卡在每秒 64 个点，
+    // 一条 560ms 的轨迹尾巴只有 38 个点，快甩时两帧之间隔七十多像素，画出来就是折线。
+    // 录制期间申请 1ms 精度，进程退出时系统自己回收。
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] static extern uint TimeBeginPeriod(uint period);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -151,6 +155,7 @@ static class CursorTracker {
 
     static void Main(string[] args) {
         SetThreadDpiAwarenessContext(new IntPtr(-4));
+        TimeBeginPeriod(1);
         int interval = 15;
         if (args.Length > 0) int.TryParse(args[0], out interval);
         if (interval < 5) interval = 5;
@@ -158,6 +163,10 @@ static class CursorTracker {
         Wheel.Start();
         Keys.Start();
         var output = Console.Out;
+        // 定时靠绝对时刻排：Thread.Sleep 本身不准，每个误差都累到下一条上，三秒就跑成 12ms 一行。
+        // 每条都按「应该在什么时候轮到」睡，误差不累积。
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        long nextAt = 0;
         while (true) {
             var info = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
             if (!GetCursorInfo(ref info)) break;
@@ -175,7 +184,10 @@ static class CursorTracker {
             output.WriteLine(pt.X + " " + pt.Y + " " + left + " " + right + " " + middle + " " + showing
                 + " " + Wheel.Vertical + " " + Wheel.Horizontal + " " + keySeq + " " + keyHeld);
             output.Flush();
-            Thread.Sleep(interval);
+            nextAt += interval;
+            int wait = (int)(nextAt - watch.ElapsedMilliseconds);
+            if (wait > 0) Thread.Sleep(wait);
+            else nextAt = watch.ElapsedMilliseconds;
         }
     }
 }

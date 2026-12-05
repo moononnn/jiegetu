@@ -17,7 +17,7 @@ const RECOVERABLE_CODES = new Set(['BAD_FRAME', 'BAD_ELAPSED', 'TIME_BACKWARDS',
 function coded(code, message) { return Object.assign(new Error(message), { code }); }
 
 function createGifEncoder(options = {}) {
-  const { width, height, maxBytes = DEFAULT_MAX_BYTES } = options || {};
+  const { width, height, maxBytes = DEFAULT_MAX_BYTES, rounded = false } = options || {};
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
       width > MAX_EDGE || height > MAX_EDGE || width * height > MAX_PIXELS) {
     throw coded('BAD_SIZE', `GIF 尺寸无效：宽高须为 1..${MAX_EDGE} 的安全整数，且总像素不超过 ${MAX_PIXELS}`);
@@ -95,7 +95,7 @@ function createGifEncoder(options = {}) {
     if (closed) return;
     fail(coded('WORKER_EXIT', `GIF 编码线程已退出（code ${code}）`), { kill: false });
   });
-  worker.postMessage({ type: 'init', id: 0, width, height, maxBytes });
+  worker.postMessage({ type: 'init', id: 0, width, height, maxBytes, rounded: rounded === true });
 
   function checkElapsed(value, limit) {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw coded('BAD_ELAPSED', '帧时间必须是有限数值');

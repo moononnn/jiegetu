@@ -714,6 +714,8 @@ function installClipboardWindow({ BrowserWindow, ipcMain, rendererFile, preloadF
     return result;
   });
   wrap('clip:stats', () => store.stats());
+  // 来源下拉的选项：只回名称与条数，不带路径、不带内容。
+  wrap('clip:sources', () => store.sources());
   wrap('clip:cleanup-preview', async () => {
     const clipboard = settings.getClipboard();
     try { return await store.cleanup({ retentionDays: clipboard.retentionDays, maxHistoryItems: clipboard.maxHistoryItems,

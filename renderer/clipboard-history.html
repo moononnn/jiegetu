@@ -40,11 +40,22 @@
         <button type="button" role="tab" data-tab="panel" aria-selected="false">便签墙</button>
         <button type="button" role="tab" data-tab="groups" aria-selected="false">批注组</button>
       </nav>
-      <div class="clip-kinds" id="kinds" role="group" aria-label="只看某一类">
-        <button type="button" data-kind="" aria-selected="true">全部</button>
-        <button type="button" data-kind="text" aria-selected="false">文字</button>
-        <button type="button" data-kind="image" aria-selected="false">图片</button>
-        <button type="button" data-kind="files" aria-selected="false">文件</button>
+      <div class="clip-filters">
+        <div class="clip-kinds" id="kinds" role="group" aria-label="只看某一类">
+          <button type="button" data-kind="" aria-selected="true">全部</button>
+          <button type="button" data-kind="text" aria-selected="false" data-tip="整条是普通文字，网址单独归到右边">文字</button>
+          <button type="button" data-kind="link" aria-selected="false" data-tip="整条就是一个 http、https 或 ftp 地址">网址</button>
+          <button type="button" data-kind="image" aria-selected="false">图片</button>
+          <button type="button" data-kind="files" aria-selected="false">文件</button>
+        </div>
+        <!-- 来源：自绘下拉，不用原生 select；选项带条数，选完立刻筛。 -->
+        <div class="clip-source" id="sourceFilter">
+          <button type="button" class="clip-source-trigger" id="sourceTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="按来源筛选">
+            <span class="clip-source-label" id="sourceLabel">来源</span>
+            <svg class="clip-source-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 8.5 10 12l3.5-3.5"/></svg>
+          </button>
+          <div class="clip-source-menu" id="sourceMenu" role="listbox" aria-label="来源清单" hidden></div>
+        </div>
       </div>
     </div>
 
@@ -75,23 +86,24 @@
   <div class="clip-toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <footer class="clip-foot">
-    <div class="clip-foot-left">
-      <div class="clip-pager">
-        <button type="button" id="prev" aria-label="上一页">‹</button>
-        <span id="pageInfo">第 1 / 1 页</span>
-        <button type="button" id="next" aria-label="下一页">›</button>
-      </div>
+    <div class="clip-pager">
+      <button type="button" id="prev" aria-label="上一页">‹</button>
+      <span id="pageInfo">第 1 / 1 页</span>
+      <button type="button" id="next" aria-label="下一页">›</button>
+    </div>
+    <div class="clip-foot-right">
+      <!-- 单条选中时的动作；一旦开始勾选，这一组让位给批量工具条，不两套并排。 -->
       <div class="clip-selection" id="selectionBar" hidden>
-        <span id="selectionInfo"></span>
         <button type="button" class="ghost" id="note">备注</button>
         <button type="button" class="ghost" id="pin">置顶</button>
       </div>
-    </div>
-    <div class="clip-foot-right">
-      <span id="pickInfo" class="clip-pick-info"></span>
-      <button type="button" class="primary small" id="copyMany" hidden>复制所选</button>
-      <button type="button" class="ghost" id="sendMany" hidden>发送所选</button>
-      <button type="button" class="ghost" id="annotate">一起批注</button>
+      <div class="clip-picked" id="pickedBar" hidden>
+        <span class="clip-pick-info" id="pickInfo"></span>
+        <button type="button" class="primary small" id="copyMany">复制所选</button>
+        <button type="button" class="ghost" id="sendMany">发送所选</button>
+        <button type="button" class="ghost" id="annotate">一起批注</button>
+        <button type="button" class="ghost clip-clear-pick" id="clearPick">取消勾选</button>
+      </div>
     </div>
   </footer>
 
@@ -158,7 +170,7 @@
         <div class="clip-section">
           <h3>不记录这些应用</h3>
           <textarea id="excluded" rows="3" placeholder="chrome&#10;wechat"></textarea>
-          <p class="clip-section-hint">每行一个进程名，从这些程序复制的内容不会存进来。</p>
+          <p class="clip-section-hint">每行一个进程名，从这些程序复制的内容不会存进来。便签墙和话盘发出去的东西也不会记。</p>
         </div>
         <div class="clip-section clip-cleanup">
           <h3>清理</h3>
@@ -215,6 +227,24 @@
       <footer class="clip-modal-foot">
         <button type="button" class="primary" id="textSave">保存修改</button>
         <button type="button" class="ghost" id="textCancel">取消</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 删历史 / 清旧记录这类要点一下头的动作，走自家确认卡，不再弹系统框。 -->
+  <div class="clip-modal" id="confirmModal" hidden>
+    <section class="clip-modal-card clip-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+      <header class="clip-modal-head">
+        <h2 id="confirmTitle">确认一下</h2>
+        <button type="button" class="clip-modal-close" id="confirmClose" aria-label="关闭">×</button>
+      </header>
+      <div class="clip-modal-body">
+        <p class="clip-confirm-message" id="confirmMessage"></p>
+        <p class="clip-confirm-detail" id="confirmDetail" hidden></p>
+      </div>
+      <footer class="clip-modal-foot">
+        <button type="button" class="danger strong" id="confirmOk">删除</button>
+        <button type="button" class="ghost" id="confirmCancel">取消</button>
       </footer>
     </section>
   </div>

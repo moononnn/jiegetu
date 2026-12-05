@@ -17,6 +17,8 @@ const CLIPBOARD_DEFAULTS = Object.freeze({
   retentionDays: 30, maxHistoryItems: 1000, maxStorageBytes: 2 * 1024 * 1024 * 1024, excludedApps: []
 });
 const DEFAULTS = { hotkey: 'F1', autoLaunch: false, saveFolder: '', lastSaveFolder: '', theme: 'system',
+  // 截图输出的四角默认是否带圆角：只影响框选时「输出带圆角」的初始勾选状态，不锁死按钮。
+  roundedOutput: false,
   clipboard: { ...CLIPBOARD_DEFAULTS, excludedApps: [] } };
 // 界面主题三态：跟随系统 / 浅色 / 深色。
 const THEME_SOURCES = ['system', 'light', 'dark'];
@@ -166,6 +168,8 @@ function createSettings({ file }) {
       state.lastSaveFolder = absoluteDirectory(raw.lastSaveFolder) || '';
       // 旧设置没有 theme、或磁盘上写了认不得的值，一律回到跟随系统。
       state.theme = THEME_SOURCES.includes(raw.theme) ? raw.theme : DEFAULTS.theme;
+      // 旧设置没有这个字段就保持默认关：不替使用者改掉原来的输出样子。
+      state.roundedOutput = raw.roundedOutput === true;
       // 旧设置没有 clipboard 字段时默认全部关闭，也绝不替使用者开启。
       state.clipboard = normalizeClipboard(raw.clipboard);
     }
@@ -206,6 +210,10 @@ function createSettings({ file }) {
       if ('theme' in patch) {
         if (!THEME_SOURCES.includes(patch.theme)) throw new Error('主题设置无效');
         next.theme = patch.theme;
+      }
+      if ('roundedOutput' in patch) {
+        if (typeof patch.roundedOutput !== 'boolean') throw new Error('圆角默认值只接受真假值');
+        next.roundedOutput = patch.roundedOutput;
       }
       if ('clipboard' in patch) next.clipboard = mergeClipboard(next.clipboard, patch.clipboard);
       if (strict) {

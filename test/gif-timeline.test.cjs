@@ -14,6 +14,14 @@ test('解析自家非均匀时间线且保留首尾交集',()=> {
   assert.deepEqual(trim(t,500,1500),[{index:1,elapsedMs:0,durationMs:1000}]);
   assert.equal(trim(t,0,1800).reduce((sum,f)=>sum+f.durationMs,0),1800);
 });
+test('圆角 GIF 的透明帧：透明位可以开，时间线不变',()=>{
+  const bytes=fixture([500,1000]);
+  bytes[22]=5;   // 第一帧 GCE flags：透明位开、dispose 仍为 1
+  bytes[25]=255; // 透明色索引
+  const t=parse(bytes);
+  assert.equal(t.durationMs,1500);
+  assert.deepEqual(t.frames.map(f=>f.durationMs),[500,1000]);
+});
 test('单帧与同帧内 partial trim',()=> {
   assert.deepEqual(trim(parse(fixture([1000])),200,700),[{index:0,elapsedMs:0,durationMs:500}]);
   assert.deepEqual(trim(parse(fixture([10])),0,10),[{index:0,elapsedMs:0,durationMs:10}]);
@@ -25,7 +33,7 @@ test('拒绝所有截断、无 trailer、trailing bytes、0 帧',()=> {
   assert.throws(()=>parse(fixture([])));
 });
 test('拒绝不透明/处置/子帧/无效代码与超限资源',()=> {
-  for(const [offset,value] of [[0,0],[22,5],[22,8],[23,0],[24,0],[29,1],[38,1]]) {
+  for(const [offset,value] of [[0,0],[22,8],[23,0],[24,0],[29,1],[38,1]]) {
     const b=fixture([500]);b[offset]=value;
     // The zero high-delay byte is already zero; pair below explicitly tests zero delay.
     if(offset===24) b[23]=0;

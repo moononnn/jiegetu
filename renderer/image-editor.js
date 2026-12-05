@@ -50,6 +50,8 @@
       ocr: '<path d="M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M8 8h8m-4 0v8m-3 0h6"/>',
       mosaic: '<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/>',
       pen: '<path d="m5.5 15 9.5-9.5 3.5 3.5L9 18.5 4.5 19.5l1-4.5ZM13.5 7l3.5 3.5"/>',
+      // 马克笔：一道半透明色带 + 一支粗笔，和细尖的画笔区分开。
+      marker: '<rect x="3.5" y="14.5" width="17" height="5.4" rx="2.7" fill="currentColor" stroke="none" opacity=".45"/><path d="m8.8 12.2 6.6-6.6 2.8 2.8-6.6 6.6z"/>',
       line: '<path d="M5 19 19 5"/>',
       rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
       arrow: '<path d="m5 19 14-14M9 5h10v10"/>',
@@ -69,12 +71,12 @@
       ['查看', [['browse', '抓手'], ['select', '选择/调整']]],
       // 连线是批注之间的关系，和像素「直线」分开：三个相邻工具就是点、框、连线。
       ['批注', [['point', '点批注'], ['region', '框批注'], ['connect', '连线']]],
-      ['画标记', [['pen', '画笔'], ['arrow', '箭头'], ['line', '直线'], ['rect', '矩形']]],
+      ['画标记', [['pen', '画笔'], ['marker', '马克笔'], ['arrow', '箭头'], ['line', '直线'], ['rect', '矩形']]],
       ['处理图片', [['mosaic', '马赛克'], ['crop', '裁切'], ['ocr', '提取文字']]]
     ];
     // 唯一一套撤销/重做放在不滚动的顶栏（文档标题与导出区之间）：工具区窄到要滚时它们也随手可点。
     const historyHtml = `<div class="ie-history" role="group" aria-label="编辑历史"><button type="button" class="ie-tool" data-action="undo" title="撤销最近一次标注 · Ctrl+Z">${icon('undo')}<span>撤销</span></button><button type="button" class="ie-tool" data-action="redo" title="恢复刚撤销的标注 · Ctrl+Y 或 Ctrl+Shift+Z">${icon('redo')}<span>重做</span></button></div>`;
-    const headerHtml = `<header class="ie-header"><div class="ie-document"><button type="button" class="ie-back" data-action="close">‹ 返回预览</button><strong class="ie-doc-title">图片编辑</strong><small class="ie-doc-size"></small><button type="button" class="ie-minimize" data-action="minimize" title="最小化到任务栏：编辑页不置顶，可以切到别的窗口" aria-label="最小化" hidden>${icon('minimize')}</button></div>${historyHtml}<div class="ie-exports" role="group" aria-label="输出"><button type="button" class="ie-outline" data-action="segments" title="按原分辨率把这张图切成几张 PNG（带已保存的批注与说明），原图不动；自己选文件夹">分段导出</button><button type="button" class="ie-outline" data-action="save-as" title="另存到指定位置，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹">另存并复制…</button><button type="button" class="ie-outline" data-action="save" title="保存到设置的文件夹，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹，并带上批注标记（框、编号、连线）">保存并复制</button><button type="button" class="ie-primary" data-action="copy" title="复制图片（保留所有遮盖和笔迹，并带上批注标记：框、编号、连线）并在下方附上批注说明；复制后可粘贴到其他应用">复制图片</button></div></header>`;
+    const headerHtml = `<header class="ie-header"><div class="ie-document"><button type="button" class="ie-back" data-action="close">‹ 返回预览</button><strong class="ie-doc-title">图片编辑</strong><small class="ie-doc-size"></small><button type="button" class="ie-minimize" data-action="minimize" title="最小化到任务栏：编辑页不置顶，可以切到别的窗口" aria-label="最小化" hidden>${icon('minimize')}</button></div>${historyHtml}<div class="ie-exports" role="group" aria-label="输出"><button type="button" class="ie-outline ie-rounded" data-action="rounded" aria-pressed="false" title="勾上后，保存或复制的图片四角透明；分段导出不受影响"><span class="ie-round-check" aria-hidden="true"></span>输出带圆角</button><button type="button" class="ie-outline" data-action="segments" title="按原分辨率把这张图切成几张 PNG（带已保存的批注与说明），原图不动；自己选文件夹">分段导出</button><button type="button" class="ie-outline" data-action="save-as" title="另存到指定位置，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹">另存并复制…</button><button type="button" class="ie-outline" data-action="save" title="保存到设置的文件夹，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹，并带上批注标记（框、编号、连线）">保存并复制</button><button type="button" class="ie-primary" data-action="copy" title="复制图片（保留所有遮盖和笔迹，并带上批注标记：框、编号、连线）并在下方附上批注说明；复制后可粘贴到其他应用">复制图片</button></div></header>`;
     const optionsHtml = `<div class="ie-options" role="group" aria-label="当前工具设置"><strong class="ie-tool-name"></strong>
       <span data-tools="browse">左键拖动画面 · 空格或中键临时拖动</span>
       <span data-tools="point">点一下就落一个可编辑标记，旁边的便签直接写；写完点便签底部的「完成」收起</span>
@@ -87,10 +89,12 @@
       <span data-tools="ocr">拖框提取文字，核对后点「复制文字」；不添加批注，也不改变图片</span>
       <button type="button" data-tools="crop" data-action="crop-apply" class="ie-primary" title="把框选范围应用为新的画面；可用撤销恢复">应用裁切</button>
       <button type="button" data-tools="crop" data-action="crop-cancel" title="放弃这次未应用的裁切框">取消裁切</button>
-      <div class="ie-colors" data-tools="pen line rect arrow select" role="group" aria-label="标注颜色"><span>颜色</span><div class="ie-swatches" role="group" aria-label="常用颜色">${colors.map(([name,color])=>`<button type="button" class="ie-swatch" data-color="${color}" aria-label="${name}" title="${name}" aria-pressed="false"><span aria-hidden="true"></span></button>`).join('')}</div><label title="自选其他颜色"><input data-setting="color" type="color" value="#e05278" aria-label="自选标注颜色"></label></div>
-      <label data-tools="pen line rect arrow select" title="粗细按原图像素计算">粗细 <input data-range="width" type="range" min="1" max="128" value="6" aria-label="笔画粗细滑块"><input data-setting="width" type="number" min="1" max="128" value="6" aria-label="原图像素线宽"><span>px</span></label>
-      <label data-tools="mosaic" title="调整涂抹范围，不改变马赛克颗粒">笔刷大小 <input data-range="diameter" type="range" min="4" max="128" value="20" aria-label="马赛克笔刷大小滑块"><input data-setting="diameter" type="number" min="4" max="128" value="20" aria-label="马赛克原像素笔径"><span>px</span></label>
-      <label data-tools="mosaic" title="颗粒越大，细节越少；敏感信息优先使用矩形纯色遮盖">颗粒大小 <input data-setting="grain" type="number" min="4" max="128" value="12" aria-label="马赛克原像素颗粒"><span>px</span></label>
+      <div class="ie-colors" data-tools="pen marker line rect arrow select" role="group" aria-label="标注颜色"><span>颜色</span><div class="ie-swatches" role="group" aria-label="常用颜色">${colors.map(([name,color])=>`<button type="button" class="ie-swatch" data-color="${color}" aria-label="${name}" title="${name}" aria-pressed="false"><span aria-hidden="true"></span></button>`).join('')}</div><label title="自选其他颜色"><input data-setting="color" type="color" value="#e05278" aria-label="自选标注颜色"></label></div>
+      <label data-tools="pen line rect arrow select" title="粗细按原图像素计算">粗细 <input data-range="width" type="range" min="0" max="1000" value="0" aria-label="笔画粗细滑块"><input data-setting="width" type="number" min="1" max="48" value="6" aria-label="原图像素线宽"><span>px</span></label>
+      <label data-tools="marker" title="马克笔自己的粗细，按原图像素算">笔宽 <input data-range="markerWidth" type="range" min="0" max="1000" value="0" aria-label="马克笔笔宽滑块"><input data-setting="markerWidth" type="number" min="8" max="96" value="34" aria-label="马克笔原像素笔宽"><span>px</span></label>
+      <div class="ie-shapes" data-tools="marker" role="group" aria-label="笔头形状"><span>笔头</span><button type="button" class="ie-shape" data-marker-shape="round" aria-pressed="true" title="圆头：前后一样宽，一笔划过去">圆头</button><button type="button" class="ie-shape" data-marker-shape="flat" aria-pressed="false" title="扁头：像真马克笔，横躺的方口，笔划有宽有窄">扁头</button></div>
+      <label data-tools="mosaic" title="调整涂抹范围，不改变马赛克颗粒">笔刷大小 <input data-range="diameter" type="range" min="0" max="1000" value="0" aria-label="马赛克笔刷大小滑块"><input data-setting="diameter" type="number" min="4" max="96" value="20" aria-label="马赛克原像素笔径"><span>px</span></label>
+      <label data-tools="mosaic" title="颗粒越大，细节越少；敏感信息优先使用矩形纯色遮盖">颗粒大小 <input data-range="grain" type="range" min="0" max="1000" value="0" aria-label="马赛克颗粒大小滑块"><input data-setting="grain" type="number" min="4" max="64" value="12" aria-label="马赛克原像素颗粒"><span>px</span></label>
       <label data-tools="rect"><input data-setting="fill" type="checkbox">纯色填充</label>
       </div>`;
     const TOOL_TITLES = { select: '选择/调整：单击点、框或连线选中，拖动移动、手柄缩放；Delete 删除' };
@@ -121,7 +125,7 @@
           <textarea class="ie-comment" rows="3" placeholder="想一起说的话，可以只写这一段" aria-label="这张图的总体说明"></textarea>
         </section>
       </div>`;
-    const helpHtml = `<div class="ie-help" role="note" hidden><strong>快捷键与工具说明</strong><ul><li>滚轮上下查看 · Shift＋滚轮横移 · Ctrl＋滚轮缩放</li><li>空格或中键拖动画面；Esc 先退出当前编辑的说明，再收起裁切，最后关编辑器</li><li>批注：点或框选一处就成为可编辑标记，旁边的便签直接写；写完点便签底部的「完成」收起，不点也照样记着</li><li>连线：随时可用——从已有点或框起手就接上它，点在空白处会落一个新点；按住拖过去或点两下都行；线旁便签只写这一条共同说明，删线只删这根线，新落的点会留下可继续编辑</li><li>连线时按 Esc、切工具、图外松手都会取消这次手势；手势没完成前不会多出任何批注</li><li>要目标文字/局部放大/再加一处位置，展开该批注的「更多」</li><li>框批注：选中位置后可直接在框内拖动、拖 8 个手柄缩放</li><li>裁切：拖动边角调整范围，Enter 或「应用裁切」生效，Esc 取消</li><li>保存并复制 / 另存并复制 / 复制图片 用的是同一张完整成图：遮盖与笔迹都在，批注的框、编号与连线也画在图上，图上的编号与下方说明里的意见编号一一对应；存下来的文件与剪贴板内容一致；缩略图与 GIF 不附说明区</li><li>分段导出按原分辨率把这张长截图切成几张 PNG（带批注与说明），原图不动</li></ul></div>`;
+    const helpHtml = `<div class="ie-help" role="note" hidden><strong>快捷键与工具说明</strong><ul><li>滚轮上下查看 · Shift＋滚轮横移 · Ctrl＋滚轮缩放</li><li>空格或中键拖动画面；Esc 先退出当前编辑的说明，再收起裁切，最后关编辑器</li><li>批注：点或框选一处就成为可编辑标记，旁边的便签直接写；写完点便签底部的「完成」收起，不点也照样记着</li><li>连线：随时可用——从已有点或框起手就接上它，点在空白处会落一个新点；按住拖过去或点两下都行；线旁便签只写这一条共同说明，删线只删这根线，新落的点会留下可继续编辑</li><li>连线时按 Esc、切工具、图外松手都会取消这次手势；手势没完成前不会多出任何批注</li><li>要目标文字/局部放大/再加一处位置，展开该批注的「更多」</li><li>框批注：选中位置后可直接在框内拖动、拖 8 个手柄缩放</li><li>马克笔：半透明，一笔划过去不会因为自己交叉而加深；按住 Shift 拖画直线；笔头分圆头和扁头，笔宽在「笔宽」里单独调</li><li>裁切：拖动边角调整范围，Enter 或「应用裁切」生效，Esc 取消</li><li>保存并复制 / 另存并复制 / 复制图片 用的是同一张完整成图：遮盖与笔迹都在，批注的框、编号与连线也画在图上，图上的编号与下方说明里的意见编号一一对应；存下来的文件与剪贴板内容一致；缩略图与 GIF 不附说明区</li><li>分段导出按原分辨率把这张长截图切成几张 PNG（带批注与说明），原图不动</li></ul></div>`;
     const footerHtml = `<footer class="ie-footer"><div class="ie-footer-info"><span class="ie-status" role="status" aria-live="polite"></span></div><div class="ie-view-actions" role="group" aria-label="预览缩放与预览标记"><button type="button" data-action="notes-toggle" aria-pressed="true" aria-label="显示或隐藏预览标记" title="只切换编辑器里的预览标记；保存并复制、复制图片与分段导出的成图都会带上批注标记（框、编号、连线），批注说明在下方">预览标记</button><button type="button" data-action="zoom-out" aria-label="缩小预览">−</button><output class="ie-zoom">100%</output><button type="button" data-action="zoom-in" aria-label="放大预览">＋</button><button type="button" data-action="fit">适合宽度</button><button type="button" data-action="fit-image" title="双维度适应整张图，四边留出可抓手柄的边距">适合整图</button><button type="button" data-action="actual">原尺寸</button></div></footer>`;
     root.innerHTML = `${headerHtml}
       ${toolbarHtml}
@@ -204,6 +208,8 @@
     let ocrSelection = null, ocrResultRevision = null, ocrCopying = false;
     // 预览里是否显示批注（编号/引线/空心圈/框）：只影响屏幕预览和命中，任何导出的图片都不带批注标记。
     let notesVisible = true;
+    // 输出圆角：只影响保存/复制出去的 PNG（四角透明），不改画布像素、不进撤销历史；分段导出不受影响。
+    let roundedOutput = false;
     // 分段导出：同一时刻只允许一条；导出中按钮变成「停止」，不改像素、不丢草稿。
     let segmentBusy = false, segmentCanceled = false, segmentSession = null;
     // —— 裁切 ——
@@ -2225,6 +2231,8 @@
       syncPanel();
       const notesToggle = $('[data-action="notes-toggle"]');
       if (notesToggle) notesToggle.setAttribute('aria-pressed', String(notesVisible));
+      const roundedButton = $('[data-action="rounded"]');
+      if (roundedButton) roundedButton.setAttribute('aria-pressed', String(roundedOutput));
       root.querySelectorAll('[data-tool]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.tool === tool)));
       // 连线入口随时可用：起手可以选已有点/框，也可以落在空白处（成功后才变成空文字点）。
       const connectButton = $('[data-tool="connect"]');
@@ -2236,7 +2244,7 @@
       if (connect && !image) dropConnect('图片不在了，这次连线取消了');
       root.querySelectorAll('[data-tools]').forEach(el => { el.hidden=!el.dataset.tools.split(' ').includes(tool); });
       $('.ie-tool-name').textContent = `${$(`[data-tool="${tool}"]`).textContent}设置`;
-      root.querySelectorAll('[data-range]').forEach(el => { el.value=setting(el.dataset.range).value; });
+      root.querySelectorAll('[data-range]').forEach(el => syncRange(el.dataset.range));
       syncColors();updateCursor();renderMarkers();syncBubbleExtras();
       const segmentButton = $('[data-action="segments"]');
       if (segmentButton) {
@@ -2307,6 +2315,8 @@
       small.getContext('2d').drawImage(image, 0, 0, width / grain, height / grain);
       mosaics.set(grain, small); return small;
     }
+    // 马克笔的不透明度：固定值，不摆滑块。0.34 在白底上看得清、又不遮住原文。
+    const MARKER_ALPHA = 0.34;
     function path(ctx, points) {
       for (let i = 0; i < points.length; i++) {
         const p = points[i];
@@ -2315,6 +2325,53 @@
           if (i === points.length - 1 || points[i + 1].move) ctx.lineTo(p.x + 0.001, p.y);
         } else ctx.lineTo(p.x, p.y);
       }
+    }
+    // 扁头马克笔：把笔迹当成一条有厚度的带子，沿路径算出左右两侧边界再填多边形。
+    // 拐角用 miter（两边延长相交），所以既不留缺口也不会鼓出一块；断笔处拆成独立的子路径，
+    // 所有子路径一次 fill：重叠区只合成一次，自交和拐弯都不会叠深。
+    function flatMarker(ctx, points, width) {
+      const half = Math.max(1, width * 0.38) / 2;
+      const runs = [];
+      let run = [];
+      for (const p of points) {
+        if (p.move && run.length) { runs.push(run); run = []; }
+        run.push(p);
+      }
+      if (run.length) runs.push(run);
+      for (const pts of runs) {
+        if (pts.length === 1) {
+          const p = pts[0];
+          ctx.moveTo(p.x + half, p.y);
+          ctx.arc(p.x, p.y, half, 0, Math.PI * 2);
+          continue;
+        }
+        const normals = [];
+        for (let i = 0; i < pts.length; i++) {
+          if (i > 0 && i < pts.length - 1) {
+            const p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+            let ax = p1.x - p0.x, ay = p1.y - p0.y; const al = Math.hypot(ax, ay) || 1; ax /= al; ay /= al;
+            let bx = p2.x - p1.x, by = p2.y - p1.y; const bl = Math.hypot(bx, by) || 1; bx /= bl; by /= bl;
+            let mx = -ay - by, my = ax + bx;
+            const ml = Math.hypot(mx, my);
+            if (ml > 0.001) {
+              mx /= ml; my /= ml;
+              // 夹角越尖，miter 伸得越长；限制在 2.8 倍半厚，避免细尖角拉出一根针。
+              const scale = Math.min(2.8, 1 / Math.max(0.3, mx * -ay + my * ax));
+              normals.push({ x: mx * scale, y: my * scale });
+              continue;
+            }
+          }
+          const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
+          let dx = next.x - prev.x, dy = next.y - prev.y;
+          const len = Math.hypot(dx, dy) || 1;
+          normals.push({ x: -dy / len, y: dx / len });
+        }
+        ctx.moveTo(pts[0].x + normals[0].x * half, pts[0].y + normals[0].y * half);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x + normals[i].x * half, pts[i].y + normals[i].y * half);
+        for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(pts[i].x - normals[i].x * half, pts[i].y - normals[i].y * half);
+        ctx.closePath();
+      }
+      ctx.fill();
     }
     function paint(ctx, op) {
       // 只有带点位的笔迹/形状能画；shape-update/delete 这类元数据记录即便被误传也不进绘制。
@@ -2334,6 +2391,13 @@
         }
         ctx.clip('nonzero'); ctx.imageSmoothingEnabled = false;
         ctx.drawImage(small, 0, 0, small.width * op.grain, small.height * op.grain);
+      } else if (op.tool === 'marker') {
+        // 马克笔：半透明。整条笔迹只 stroke / fill 一次，所以自己交叉不会叠深。
+        ctx.globalAlpha = MARKER_ALPHA;
+        if (op.shape === 'flat') flatMarker(ctx, op.points, op.width);
+        else if (op.points.length === 1) {
+          ctx.beginPath(); ctx.arc(op.points[0].x, op.points[0].y, op.width / 2, 0, Math.PI * 2); ctx.fill();
+        } else { path(ctx, op.points); ctx.stroke(); }
       } else if (op.tool === 'rect') {
         const x = Math.min(a.x,b.x), y = Math.min(a.y,b.y), w = Math.abs(b.x-a.x), h = Math.abs(b.y-a.y);
         if (op.fill) ctx.fillRect(x,y,w,h); else ctx.strokeRect(x,y,w,h);
@@ -2593,10 +2657,44 @@
     }
     function allowsOutsideStart() {
       if (linkPick) return linkPick.kind === 'region';
-      return tool === 'region' || tool === 'rect' || tool === 'ocr' || tool === 'pen' || tool === 'mosaic';
+      return tool === 'region' || tool === 'rect' || tool === 'ocr' || tool === 'pen' || tool === 'mosaic' || tool === 'marker';
     }
     function setting(name) { return $(`[data-setting="${name}"]`); }
-    function number(name, fallback, min, max) { return Math.max(min,Math.min(max,Number(setting(name).value)||fallback)); }
+    // 马克笔笔头：圆头 / 扁头。状态只活在按钮上，切工具回来也还在。
+    function markerShape() {
+      const pressed = $('[data-marker-shape][aria-pressed="true"]');
+      return pressed ? pressed.dataset.markerShape : 'round';
+    }
+    function number(name, fallback, min, max) {
+      // 真实边界以数字框的 min/max 为准，改上限只改 HTML 一处。
+      const el = setting(name);
+      const lo = Number(el.min) || min, hi = Number(el.max) || max;
+      return Math.max(lo, Math.min(hi, Number(el.value) || fallback));
+    }
+    // 数值滑块走平方曲线：前约三分之一行程就把小值段走完，后段才跨到大值。
+    // 滑块固定 0–1000 步，真实范围取数字框的 min/max。
+    const RANGE_STEPS = 1000, RANGE_CURVE = 2;
+    const rangeOf = name => root.querySelector(`[data-range="${name}"]`);
+    function valueToStep(value, min, max) {
+      if (!(max > min)) return 0;
+      const t = Math.min(1, Math.max(0, (value - min) / (max - min)));
+      return Math.round(Math.pow(t, 1 / RANGE_CURVE) * RANGE_STEPS);
+    }
+    function stepToValue(step, min, max) {
+      if (!(max > min)) return min;
+      const t = Math.pow(Math.min(1, Math.max(0, step / RANGE_STEPS)), RANGE_CURVE);
+      return Math.round(min + (max - min) * t);
+    }
+    function syncRange(name) {
+      const num = setting(name), range = rangeOf(name);
+      if (!num || !range) return;
+      range.value = String(valueToStep(Number(num.value) || Number(num.min), Number(num.min), Number(num.max)));
+    }
+    function applyRangePos(name, pos) {
+      const num = setting(name);
+      num.value = String(stepToValue(Number(pos), Number(num.min), Number(num.max)));
+      return num.value;
+    }
     // 裁切框落成源图整数像素（1:1，不重采样）：反拖同样支持；宽高可能为 0，由松手判定是否有效。
     function cropRectFrom(start, end) {
       const left = Math.round(Math.min(start.x, end.x)), top = Math.round(Math.min(start.y, end.y));
@@ -2975,8 +3073,8 @@
       if (!shape) return;
       setting('color').value = shape.color;
       setting('width').value = String(shape.width);
-      const range = root.querySelector('[data-range="width"]');
-      if (range) range.value = String(shape.width);
+      // 滑块走曲线，位置值要从数字框反算，不能直接拿像素值当位置。
+      syncRange('width');
       syncColors();
     }
     function selectShape(id) {
@@ -3084,9 +3182,14 @@
               rect: { x:start.x, y:start.y, width:0, height:0 } };
           }
         } else {
-          const brush = tool === 'pen' || tool === 'mosaic';
-          drag.op = { tool, color:setting('color').value, width:number('width',6,1,128), diameter:number('diameter',20,4,128), grain:Math.round(number('grain',12,4,128)), fill:setting('fill').checked, points: brush && drag.startedOutside ? [] : [point(e)] };
-          if (brush) { drag.brushLast = rawPoint(e); drag.brushBreak = drag.startedOutside; }
+          const brush = tool === 'pen' || tool === 'mosaic' || tool === 'marker';
+          const marker = tool === 'marker';
+          drag.op = { tool, color:setting('color').value,
+            width: marker ? number('markerWidth',34,8,160) : number('width',6,1,128),
+            diameter:number('diameter',20,4,128), grain:Math.round(number('grain',12,4,128)), fill:setting('fill').checked,
+            points: brush && drag.startedOutside ? [] : [point(e)] };
+          if (marker) drag.op.shape = markerShape();
+          if (brush) { drag.brushLast = rawPoint(e); drag.brushBreak = drag.startedOutside; drag.start = point(e); }
           // 只有可调形状拿 id（未填充矩形 / 线 / 箭头）；填充矩形是隐私遮盖，不进选中体系。
           if (SHAPE_TOOLS.has(tool) && (tool !== 'rect' || drag.op.fill === false)) drag.op.id = nextShapeId();
         }
@@ -3133,7 +3236,14 @@
       }
       const coalesced = e.getCoalescedEvents?.();
       for (const event of (coalesced?.length ? [...coalesced, e] : [e])) {
-        if (op.tool === 'pen' || op.tool === 'mosaic') {
+        if (op.tool === 'pen' || op.tool === 'mosaic' || op.tool === 'marker') {
+          // 马克笔按住 Shift：从起笔点拉一条直线，中途松开继续按自由笔迹走。
+          if (op.tool === 'marker' && event.shiftKey && drag.start) {
+            op.points = [drag.start, point(event)];
+            drag.brushLast = rawPoint(event);
+            drag.brushBreak = false;
+            continue;
+          }
           const raw = rawPoint(event), segment = clipBrushSegment(drag.brushLast, raw);
           if (segment) {
             for (let i = 0; i < segment.length; i++) {
@@ -3389,10 +3499,16 @@
         if (state) state.inset = Boolean(e.target.checked);
         return;
       }
-      if (e.target.dataset.range) setting(e.target.dataset.range).value=e.target.value;
+      if (e.target.dataset.range) applyRangePos(e.target.dataset.range, e.target.value);
       else if (e.target.dataset.setting && e.target.value!=='') {
-        const range=root.querySelector(`[data-range="${e.target.dataset.setting}"]`);
-        if (range) range.value=e.target.value;
+        const name = e.target.dataset.setting;
+        const num = setting(name), range = rangeOf(name);
+        if (range) {
+          const lo = Number(num.min), hi = Number(num.max);
+          const value = Math.max(lo, Math.min(hi, Number(e.target.value) || lo));
+          num.value = String(value);
+          range.value = String(valueToStep(value, lo, hi));
+        }
       }
       syncColors();updateCursor();
     });
@@ -3455,6 +3571,10 @@
         // 进连线：先点或按住一处，拖动/再点一处；取消或成功后都不悄悄回绘图模式。
         if (tool === 'connect') { notesVisible = true; status('连线：先点或按住一处批注，再点另一处或拖过去'); }
         sync(); schedule(); return;
+      }
+      if (button.dataset.markerShape) {
+        root.querySelectorAll('[data-marker-shape]').forEach(el => el.setAttribute('aria-pressed', String(el === button)));
+        return;
       }
       if (button.dataset.color) {setting('color').value=button.dataset.color;syncColors();applySelectionStyle({ color: button.dataset.color });return;}
       if (animation && ['comment','save','save-as','notes-toggle','bubble-ocr'].includes(button.dataset.action)) return;
@@ -3533,6 +3653,11 @@
         case 'ocr-close': clearOcrResult(); sync(); schedule(); break;
         case 'target-remove': removeBubbleTarget(Number(button.dataset.targetIndex)); break;
         case 'notes-toggle': toggleNotes(); break;
+        case 'rounded':
+          roundedOutput = !roundedOutput;
+          button.setAttribute('aria-pressed', roundedOutput ? 'true' : 'false');
+          status(roundedOutput ? '以后保存或复制会带透明圆角；再点一次取消' : '圆角已取消，输出保持原样');
+          break;
         case 'segments':
           if (typeof onSegmentRequest !== 'function') { status('这个窗口不支持分段导出'); break; }
           if (!flushAll()) break;
@@ -3766,6 +3891,23 @@
       const targetsBox=$('.ie-bubble-targets'); if (targetsBox) targetsBox.textContent='';
       renderMarkers();
     }
+    // 导出圆角：半径与截图端的 core/rounded-screenshot.cjs 同一公式（短边 1/30，最大 24），
+    // 用 destination-in 把四角切透明；只在导出时做，画布像素和撤销历史都不动。
+    function roundOutputCorners(ctx, w, h) {
+      const radius = Math.min(24, Math.min(w, h) / 30);
+      if (!(radius > 0)) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.beginPath();
+      ctx.moveTo(radius, 0);
+      ctx.lineTo(w - radius, 0); ctx.arcTo(w, 0, w, radius, radius);
+      ctx.lineTo(w, h - radius); ctx.arcTo(w, h, w - radius, h, radius);
+      ctx.lineTo(radius, h); ctx.arcTo(0, h, 0, h - radius, radius);
+      ctx.lineTo(0, radius); ctx.arcTo(0, 0, radius, 0, radius);
+      ctx.closePath();
+      ctx.fillStyle = '#000'; ctx.fill();
+      ctx.restore();
+    }
     // 导出统一走这一条：只从当前 compose 画布取图（含所有可见马赛克/纯色/笔迹，不含批注标记），
     // 绝不回交原始 dataUrl 或位图。保存、复制、缩略图的像素源完全相同。
     async function encodePng() {
@@ -3773,6 +3915,7 @@
       try {
         canvas.width=view.width; canvas.height=view.height; const ctx=canvas.getContext('2d'); if (!ctx) throw new Error('无法分配导出画布');
         compose(ctx);
+        if (roundedOutput) roundOutputCorners(ctx, view.width, view.height);
         const blob=await new Promise((resolve,reject)=>canvas.toBlob(value=>value ? resolve(value) : reject(new Error('PNG 编码失败')),'image/png'));
         const bytes=new Uint8Array(await blob.arrayBuffer());
         if(request!==epoch) throw new Error('导出已取消');
@@ -4296,6 +4439,8 @@
         }
         if (typeof source.dataUrl !== 'string' || !source.dataUrl.startsWith('data:image/')) throw new TypeError('新图片需要有效 dataUrl');
         const w=source.width,h=source.height, docToken=source.token, docWarning=String(source.warning ?? '');
+        // 新文档的圆角初始值跟设置走；同一份文档重开时保留用户当前勾选。
+        const docRounded=source.roundedDefault === true;
         if (!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>LIMIT.edge||h>LIMIT.edge||w*h>LIMIT.pixels) throw new RangeError('图片超过限制：边长 30000 像素、总计 3600 万像素');
         const request=++epoch; loading=true; cancel(); sync();
         const loaded=new Image(); let bitmap=null;
@@ -4307,6 +4452,9 @@
           bitmap=await createImageBitmap(loaded);
           if (request!==epoch) throw new Error('图片加载已取消');
           release(); image=bitmap; bitmap=null; width=w; height=h; token=docToken; warning(docWarning);
+          roundedOutput=docRounded;
+          const roundedButton=$('[data-action="rounded"]');
+          if (roundedButton) roundedButton.setAttribute('aria-pressed', roundedOutput ? 'true' : 'false');
           ensureProbeCanvas();
           oldFocus=document.activeElement; opened=true; root.hidden=false; zoom=clampZoom(Math.min(1,(scroller.clientWidth-32)/currentView().width));
           status(''); layout(); scroller.scrollLeft=scroller.scrollTop=0; scroller.focus();
@@ -4370,6 +4518,12 @@
           // 无批注、无总体说明时仍是原尺寸成图，不要求批注模型的“至少一条意见”。
           built=buildCopyCanvas();
           if (!built) return { token, png: await encodePng(), ...(crop ? { crop } : {}) };
+          // 带说明区的成图整张切圆角：说明区也一起收进圆角里，跟图片保持一致。
+          if (roundedOutput) {
+            const ctx=built.canvas.getContext('2d');
+            if (!ctx) throw new Error('无法读取成图画布');
+            roundOutputCorners(ctx, built.width, built.height);
+          }
           const blob=await new Promise((resolve,reject)=>built.canvas.toBlob(value=>value ? resolve(value) : reject(new Error('PNG 编码失败')),'image/png'));
           const bytes=new Uint8Array(await blob.arrayBuffer());
           if (request!==epoch) throw new Error('导出已取消');

@@ -87,6 +87,13 @@ test('编辑桥接仅暴露来源和会话操作，完整PNG作为第四参透�
   assert.equal(h.calls[0].args[0],rect);assert.equal(h.calls[0].args[1],'long-owned');assert.equal(h.calls[0].args[2],'仅保留已接部分','长图警告原样透传');assert.equal(h.calls[2].args[3],edited);
   assert.equal(h.api.readFile,undefined);assert.equal(h.api.invoke,undefined);
 });
+test('圆角只作为原截图提交的可选参数透传', async () => {
+  const h = harness();
+  const rect = { x: 1, y: 2, width: 100, height: 200 };
+  await h.api.commit(rect, 'save', undefined, undefined, true);
+  assert.equal(h.calls[0].name, 'shot:commit');
+  assert.deepEqual(h.calls[0].args, [rect, 'save', undefined, undefined, true]);
+});
 
 test('编辑窗回传预览只走订阅通道，不开放任意事件名', async () => {
   const h = harness();
@@ -152,15 +159,20 @@ test('长图结果第4参只把异常恢复标志原样透传，三参调用契�
   }
 });
 
-test('录制桥接只透传本地选区矩形，复用固定 IPC，不开放任意通道', async () => {
+test('录制桥接只透传本地选区矩形与圆角意图，复用固定 IPC，不开放任意通道', async () => {
   const h = harness(); h.activate();
   const rect = { x: 10, y: 20, width: 200, height: 100 };
   await h.api.beginRecord(rect);
   assert.equal(h.calls.at(-1).name, 'shot:record-begin');
-  assert.equal(h.calls.at(-1).args.length, 1, '不夹带尺寸、token 或别的参数');
+  assert.equal(h.calls.at(-1).args.length, 2, '只多一个圆角布尔，不夹带尺寸、token 或别的参数');
   assert.equal(h.calls.at(-1).args[0], rect);
+  assert.equal(h.calls.at(-1).args[1], false, '没给圆角就是 false');
+  await h.api.beginRecord(rect, true);
+  assert.equal(h.calls.at(-1).args[1], true, '勾了圆角就传 true');
+  await h.api.beginRecord(rect, 'yes');
+  assert.equal(h.calls.at(-1).args[1], false, '非布尔真值不放行');
   assert.equal(h.api.invoke, undefined);
-  assert.equal(h.api.beginRecord.length, 1);
+  assert.equal(h.api.beginRecord.length, 2);
 });
 
 test('缺区定位元数据只作为第五参透传，不占 recovered 布尔位', async () => {

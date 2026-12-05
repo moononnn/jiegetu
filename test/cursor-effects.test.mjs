@@ -1,5 +1,5 @@
 // 滚轮箭头：追踪程序给的是单调累计值，这里验「增量算对了、方向对了、连着滚并成一支、会过期、
-// 旧版 helper 没有这两个字段也不炸」。光带与点击烟花不在这份测试范围里。
+// 旧版 helper 没有这两个字段也不炸」。另验光带的贴头、拖动色与淡出。
 // 按键标签：验组合排序与去重、按住期间在画、松手 600ms 后消失。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,13 +19,13 @@ function fakeContext() {
     restore() { const prev = stack.pop(); if (prev) { ctx.tx = prev[0]; ctx.ty = prev[1]; } log.push(['restore']); },
     translate(x, y) { ctx.tx += x; ctx.ty += y; log.push(['translate', x, y]); },
     rotate(angle) { log.push(['rotate', angle]); },
-    beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, closePath() {},
+    beginPath() {}, moveTo() {}, lineTo(x, y) { ctx.end = [x, y]; }, arc() {}, closePath() {},
     measureText(text) { return { width: String(text).length * 8 }; },
     // 坐标记成绝对位置：胶带那段会先 translate 再写字，直接记 0,1 就没法验落点了。
     fillText(text, x, y) { log.push(['fillText', text, x + ctx.tx, y + ctx.ty]); },
     strokeText(text, x, y) { log.push(['strokeText', text, x + ctx.tx, y + ctx.ty]); },
     fill() { log.push(['fill']); },
-    stroke() { log.push(['stroke', ctx.strokeStyle, ctx.lineWidth]); },
+    stroke() { log.push(['stroke', ctx.strokeStyle, ctx.lineWidth, ctx.end]); },
   };
   return ctx;
 }
@@ -58,36 +58,85 @@ const arrowsOf = (fx, now) => rotationsOf(fx, now).length;
 // 轨迹段：stroke 的样式就是取色的那个，线宽就是这一段的粗。
 const widthsOf = strokes => strokes.map(entry => entry[2]);
 
+const inkGreen = /^rgba\(83,155,127,([\d.]+)\)$/;
+const inkPurple = /^rgba\(145,116,199,([\d.]+)\)$/;
+const inkRed = /^rgba\(199,103,85,([\d.]+)\)$/;
+const opacityOf = (strokes, color) => strokes.filter(entry => color.test(entry[1])).map(entry => Number(entry[1].match(color)[1]));
+const lastTrailEnd = (fx, now, frameAt) => {
+  const ctx = fakeContext();
+  fx.paint(ctx, now, frameAt);
+  return ctx.log.filter(entry => inkGreen.test(entry[1])).at(-1)?.[3];
+};
+
+test('轨迹头落在实测指针处，匀速后急拐和停住都不预测过头', () => {
+  let now = 1000;
+  const fx = createCursorEffects({ pull: () => null, map: (x, y) => [x, y], deps: { manual: true, clock: () => now } });
+  for (const [x, y] of [[10, 10], [100, 10], [190, 10], [190, 70]]) {
+    fx.push({ x, y }, now);
+    now += 12;
+  }
+  assert.deepEqual(lastTrailEnd(fx, now - 12), [190, 70]);
+  assert.deepEqual(lastTrailEnd(fx, now), [190, 70]);
+  fx.push({ x: 190, y: 70 }, now);
+  assert.deepEqual(lastTrailEnd(fx, now + 12), [190, 70]);
+});
+
+test('绘制较早的一帧时，轨迹头只插到该帧时刻', () => {
+  let now = 1000;
+  const fx = createCursorEffects({ pull: () => null, map: (x, y) => [x, y], deps: { manual: true, clock: () => now } });
+  for (const x of [10, 100, 190]) {
+    fx.push({ x, y: 50 }, now);
+    now += 12;
+  }
+  assert.deepEqual(lastTrailEnd(fx, now, 1018), [145, 50]);
+});
+
 // ---- 拖动变色 ----
 
-test('按住左键拖动换成紫色并加粗，松开回到淡青绿', async () => {
+test('淡墨尾巴比头部透，停手后继续淡出，340ms 后不残留', () => {
+  let now = 1000;
+  const fx = createCursorEffects({ pull: () => null, map: (x, y) => [x, y], deps: { manual: true, clock: () => now } });
+  for (const x of [10, 60, 120, 180]) {
+    fx.push({ x, y: 50 }, now);
+    now += 40;
+  }
+  const moving = opacityOf(strokesOf(fx, now), inkGreen);
+  assert.ok(moving.length > 2);
+  assert.ok(moving[0] < moving.at(-1));
+  fx.push({ x: 180, y: 50 }, now + 100);
+  const stopped = opacityOf(strokesOf(fx, now + 100), inkGreen);
+  assert.ok(stopped.length > 0 && Math.max(...stopped) < Math.max(...moving));
+  assert.deepEqual(opacityOf(strokesOf(fx, now + 300), inkGreen), []);
+});
+
+test('按住左键拖动换成紫色但不加粗，松开回到青绿', async () => {
   let now = 6000;
   let state = { x: 100, y: 100, visible: true };
   const fx = createCursorEffects({ pull: () => state, map: (x, y) => [x, y], deps: { clock: () => now } });
   try {
-    // 空手先走一段：原来的淡青绿，粗细也保持原样。
+    // 空手先走一段，记下最靠新点处的最大线宽。
     await wait(45);
     now += 40; state = { ...state, x: 140 };
     await wait(45);
-    const bare = strokesOf(fx, now).filter(entry => /^rgba\(95,174,134,/.test(entry[1]));
-    assert.ok(bare.length > 0, '空手还是原来那支淡青绿');
+    const bare = strokesOf(fx, now).filter(entry => inkGreen.test(entry[1]));
+    assert.ok(bare.length > 0, '空手仍是青绿');
     const bareWidth = Math.max(...widthsOf(bare));
 
-    // 按下左键继续拖：颜色换成点击粒子那一族的饱和青绿，线宽一起乘上来。
+    // 按下左键继续拖：换紫，线宽不变。
     now += 40; state = { ...state, x: 180, left: true };
     await wait(45);
     now += 40; state = { ...state, x: 220 };
     await wait(45);
-    const dragging = strokesOf(fx, now).filter(entry => /^rgba\(139,92,246,/.test(entry[1]));
+    const dragging = strokesOf(fx, now).filter(entry => inkPurple.test(entry[1]));
     assert.ok(dragging.length > 0, '左键拖动要换成紫');
-    assert.ok(Math.max(...widthsOf(dragging)) > bareWidth * 1.15, '拖动要比游走粗一截才算读得出来');
+    assert.ok(Math.abs(Math.max(...widthsOf(dragging)) - bareWidth) < 0.01, '拖动与空手使用同样线宽');
 
     // 松开：新生成的段回到淡青绿，旧的那截橙/绿段让它自己淡掉。
     now += 40; state = { ...state, x: 260, left: false };
     await wait(45);
     now += 40; state = { ...state, x: 300 };
     await wait(45);
-    assert.ok(strokesOf(fx, now).some(entry => /^rgba\(95,174,134,/.test(entry[1])), '松手后回到淡青绿');
+    assert.ok(strokesOf(fx, now).some(entry => inkGreen.test(entry[1])), '松手后回到青绿');
   } finally {
     fx.stop();
   }
@@ -104,8 +153,8 @@ test('右键拖动是朱砂，跟左键分得开；没有按键字段时不出�
     now += 40; state = { ...state, x: 180 };
     await wait(45);
     const strokes = strokesOf(fx, now);
-    assert.ok(strokes.some(entry => /^rgba\(217,62,43,/.test(entry[1])), '右键拖动是朱砂');
-    assert.ok(!strokes.some(entry => /^rgba\(139,92,246,/.test(entry[1])), '不能同时冒出左键色');
+    assert.ok(strokes.some(entry => inkRed.test(entry[1])), '右键拖动是朱砂');
+    assert.ok(!strokes.some(entry => inkPurple.test(entry[1])), '不能同时冒出左键色');
   } finally {
     fx.stop();
   }
@@ -121,7 +170,7 @@ test('右键拖动是朱砂，跟左键分得开；没有按键字段时不出�
     await wait(45);
     const strokes = strokesOf(fx2, plain);
     assert.ok(strokes.length > 0, '轨迹还在');
-    assert.ok(!strokes.some(entry => /^rgba\(217,62,43,|^rgba\(139,92,246,/.test(entry[1])), '没有按键就不上拖动色');
+    assert.ok(!strokes.some(entry => inkRed.test(entry[1]) || inkPurple.test(entry[1])), '没有按键就不上拖动色');
   } finally {
     fx2.stop();
   }

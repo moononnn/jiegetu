@@ -80,6 +80,8 @@ function installImageEditorWindow({ BrowserWindow, screen, ipcMain, rendererFile
   onCommit = async () => { throw new Error('当前没有可提交的编辑结果'); },
   onClose = async () => true, onExit = async () => false, canInteract = () => true,
   onCopyText = null,
+  // 编辑器的圆角开关初始值：只影响页面里那个勾选一开始的状态，不替用户决定输出。
+  getRoundedDefault = () => false,
   // 分段导出的目录选择器：由调用方注入 electron dialog，测试可换替身；不注入就不能导。
   showDirectory = null,
   // 分段写盘：默认走 fs.promises.writeFile，测试可注入可控延迟/失败，用来验竞态。
@@ -237,6 +239,7 @@ function installImageEditorWindow({ BrowserWindow, screen, ipcMain, rendererFile
     });
     win.webContents.send('shot:editor-open', {
       token: record.doc.token, width: record.doc.width, height: record.doc.height, rect: { ...record.doc.rect },
+      roundedDefault: (() => { try { return getRoundedDefault() === true; } catch { return false; } })(),
       ...(typeof record.doc.longToken === 'string' ? { longToken: record.doc.longToken } : {}),
       ...(typeof record.doc.presentation === 'string' ? { presentation: record.doc.presentation } : {}),
       ...(regions ? { checkRegions: regions } : {}),

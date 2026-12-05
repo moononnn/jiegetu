@@ -112,6 +112,7 @@ function createClipboardStore({ root, workerFile = path.join(__dirname, 'clipboa
     pin: (owner, hash, reason) => request('pin', [owner, hash, reason]),
     release: owner => request('release', [owner]),
     stats: () => request('stats', []),
+    sources: () => request('sources', []),
     cleanup: payload => request('cleanup', [payload]),
     saveGroup: payload => request('saveGroup', [payload]),
     getGroup: id => request('getGroup', [id]),

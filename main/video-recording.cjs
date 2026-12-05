@@ -241,7 +241,7 @@ function installVideoRecording(options = {}) {
     try { win.destroy(); } catch { /* 关掉即可。 */ }
   }
 
-  // 指针追踪：录制期间每 15ms 读一行「x y 左 右 中 可见 滚轮纵 滚轮横 键序号 按住键」，
+  // 指针追踪：录制期间每 8ms 读一行「x y 左 右 中 可见 滚轮纵 滚轮横 键序号 按住键」，
   // 推给渲染层叠效果。滚轮那两个是单调累计值（一格 120），渲染层两次取差就是这期间滚了多少；
   // 键序号每次按住集合变化才加一，后面跟当前按住的 VK 码（逗号分隔，空集合是 -）。
   // 旧版 helper 没有后两列，缺列就当成没有按键信息，位置、点击、滚轮照旧。
@@ -256,10 +256,22 @@ function installVideoRecording(options = {}) {
     const held = raw && raw !== '-' ? raw.split(',').map(Number).filter(Number.isFinite) : [];
     return { seq, held };
   }
+  // 主动把刚测到的指针位置推给录制页。以前是录制页每 3ms 发一次请求来拉，
+  // 2026-12-04 实测一来一回要 15ms（轨迹点稀得能看出棱角）。推送把这条往返砍掉，
+  // 顺带把「测得时刻」一起送过去，渲染线程堵一下也不会让时间轴变形。
+  function pushCursor(at) {
+    const current = rec;
+    if (!current || current.closed || !trackerLatest) return;
+    const win = current.recorder;
+    if (!win || win.isDestroyed()) return;
+    try { win.webContents.send('video:cursor-push', { ...trackerLatest, at: Number.isFinite(at) ? at : Date.now() }); } catch { /* 窗口没了就算了。 */ }
+  }
   function startTracker() {
     if (tracker) return;
     try {
-      tracker = spawn(path.join(__dirname, '..', 'native', 'cursor-tracker.exe'), ['15'],
+      // 8ms 一轮：指针位置是这条链路最上游的采样点，它越密，下游补偿越有依据。
+      // GetCursorPos 是微秒级调用，125 次/秒的开销可以忽略。
+      tracker = spawn(path.join(__dirname, '..', 'native', 'cursor-tracker.exe'), ['8'],
         { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
       // 不让这个长驻子进程把宿主的事件循环（或测试进程）拖住。
       tracker.unref?.();
@@ -267,21 +279,27 @@ function installVideoRecording(options = {}) {
       note('video-tracker', { started: true, pid: tracker.pid || 0 });
       tracker.stdout.setEncoding('utf8');
       let buffer = '';
+      // 一次 data 可能带好几行（管道按块到）：每一行都是一个独立的采样点，不能只取最后一行。
+      // 行是等间隔产生的，最后一行的时刻就是现在，前面的按间隔倒推。
+      const TRACKER_INTERVAL_MS = 8, MAX_BACKFILL_LINES = 24;
       tracker.stdout.on('data', chunk => {
         buffer += chunk;
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
-        const line = lines[lines.length - 1];
-        if (!line) return;
-        const fields = line.trim().split(' ');
-        if (fields.length < 6) return;
-        const parts = fields.slice(0, 8).map(Number);
-        if (!parts.slice(0, 6).every(Number.isFinite)) return;
-        const keys = parseKeys(fields);
-        trackerLatest = { x: parts[0], y: parts[1], left: parts[2] === 1, right: parts[3] === 1,
-          middle: parts[4] === 1, visible: parts[5] === 1,
-          wheelV: Number.isFinite(parts[6]) ? parts[6] : 0, wheelH: Number.isFinite(parts[7]) ? parts[7] : 0,
-          ...(keys ? { keys } : {}) };
+        const now = Date.now();
+        const rows = lines.length > MAX_BACKFILL_LINES ? lines.slice(-MAX_BACKFILL_LINES) : lines;
+        for (let i = 0; i < rows.length; i += 1) {
+          const fields = rows[i].trim().split(' ');
+          if (fields.length < 6) continue;
+          const parts = fields.slice(0, 8).map(Number);
+          if (!parts.slice(0, 6).every(Number.isFinite)) continue;
+          const keys = parseKeys(fields);
+          trackerLatest = { x: parts[0], y: parts[1], left: parts[2] === 1, right: parts[3] === 1,
+            middle: parts[4] === 1, visible: parts[5] === 1,
+            wheelV: Number.isFinite(parts[6]) ? parts[6] : 0, wheelH: Number.isFinite(parts[7]) ? parts[7] : 0,
+            ...(keys ? { keys } : {}) };
+          pushCursor(now - (rows.length - 1 - i) * TRACKER_INTERVAL_MS);
+        }
       });
       tracker.on('error', () => { note('video-tracker-error', {}); tracker = null; });
       tracker.on('close', () => { tracker = null; trackerLatest = null; });
@@ -705,6 +723,22 @@ function installVideoRecording(options = {}) {
     if (!Object.keys(metrics).length) return false;
     current.freezeObserved = true;
     note('video-freeze-observe', metrics);
+    return true;
+  });
+
+  // 画面时钟诊断：一场录制只收一次，只收数字。轨迹跟不跟得上，看这几个数就够。
+  ipcMain.handle('video:diag', (event, payload = {}) => {
+    const current = rec;
+    if (!current || current.closed || current.diagNoted) return false;
+    if (!fromWindow(current.recorder, event)) return false;
+    const nums = {};
+    for (const key of ['draws', 'frameHits', 'lagAvg', 'lagMax', 'trailMax']) {
+      const value = payload?.[key];
+      if (Number.isSafeInteger(value) && value >= -1 && value <= 1e7) nums[key] = value;
+    }
+    if (!Object.keys(nums).length) return false;
+    current.diagNoted = true;
+    note('video-frame-diag', nums);
     return true;
   });
 

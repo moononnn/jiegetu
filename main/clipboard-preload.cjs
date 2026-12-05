@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('clipboardHost', {
   tags: (id, tags) => invoke('clip:tags', { id, tags }),
   remove: id => invoke('clip:remove', { id }),
   stats: () => invoke('clip:stats'),
+  sources: () => invoke('clip:sources'),
   cleanupPreview: () => invoke('clip:cleanup-preview'),
   cleanup: () => invoke('clip:cleanup'),
   updateClipboard: patch => invoke('clip:update-clipboard', { patch }),

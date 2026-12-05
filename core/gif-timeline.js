@@ -25,7 +25,8 @@
         if (label === 0xf9) {
           if (delay !== null || u8() !== 4) throw new Error('无效 GCE');
           const flags = u8(); delay = u16() * 10; u8();
-          if (flags !== 4 || delay < 10 || u8() !== 0) throw new Error('仅支持自家全幅不透明 GIF');
+          // bit0 是透明位：圆角 GIF 会把它打开。dispose 必须仍是 1、user input 必须 0，其余位不许脏。
+          if ((flags & 0xfe) !== 4 || delay < 10 || u8() !== 0) throw new Error('仅支持自家全幅 GIF');
         } else if (label === 0xff) {
           if (u8() !== 11 || text(11) !== 'NETSCAPE2.0') throw new Error('不支持的 GIF 扩展');
           if (u8() !== 3 || u8() !== 1 || u16() !== 0 || u8() !== 0) throw new Error('无效 GIF 循环扩展');

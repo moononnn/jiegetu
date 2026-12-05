@@ -13,6 +13,8 @@ const FLAG = 'welcome-done';
 
 function createWelcome({ app, BrowserWindow, ipcMain, shell, settings, userDataDirectory, uiFile, theme, lockWindow, webPreferences }) {
   const flagFile = path.join(userDataDirectory, FLAG);
+  // 安装器每次装完（含覆盖升级）留下的待问标记：程序下次启动先问一遍。
+  const pendingFile = path.join(userDataDirectory, 'welcome-pending');
   const portable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
   const shortcutPath = () => path.join(app.getPath('desktop'), `${SHORTCUT_NAME}.lnk`);
   let win;
@@ -50,8 +52,19 @@ function createWelcome({ app, BrowserWindow, ipcMain, shell, settings, userDataD
     } catch { /* 快捷方式建不出来不该拦着人往下走。 */ }
   }
 
+  // 这一次安装的“指纹”：可执行文件的修改时间。覆盖安装会把 exe 换掉 → 时间变 → 认得出是新装的。
+  // 便携版每次解压到临时目录，所以要看外层那个稳定的 EXE。
+  function installStamp() {
+    const target = (app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE) || process.execPath;
+    try { return Math.round(fs.statSync(target).mtimeMs); } catch { return 0; }
+  }
+
   function markDone() {
-    try { fs.writeFileSync(flagFile, new Date().toISOString()); } catch { /* 下次再问一遍而已。 */ }
+    // 记下安装位置与这次的 exe 时间：换位置或重新装都会让下一大启动时再问一遍。
+    try {
+      fs.writeFileSync(flagFile, JSON.stringify({ at: new Date().toISOString(), exe: process.execPath, stamp: installStamp() }));
+    } catch { /* 下次再问一遍而已。 */ }
+    try { if (fs.existsSync(pendingFile)) fs.unlinkSync(pendingFile); } catch { /* 删不掉最多多问一次。 */ }
   }
 
   function close() {
@@ -110,7 +123,26 @@ function createWelcome({ app, BrowserWindow, ipcMain, shell, settings, userDataD
     // 预览模式（JGC_WELCOME=1）无条件打开，方便开发时看界面。
     if (process.env.JGC_WELCOME === '1') { open(); return true; }
     if (!app.isPackaged) return false;
-    if (fs.existsSync(flagFile)) return false;
+    // 安装器刚装完（含覆盖升级）：先问一次，问完消费掉标记。
+    let pending = false;
+    try { pending = fs.existsSync(pendingFile); } catch { pending = false; }
+    if (!pending) {
+      let record = null;
+      try {
+        if (fs.existsSync(flagFile)) {
+          const raw = fs.readFileSync(flagFile, 'utf8');
+          try { record = JSON.parse(raw); } catch { record = 'legacy'; }
+        }
+      } catch { record = 'legacy'; }
+      if (record !== null) {
+        // 老格式（纯时间戳）按“问过”处理，不因升级格式反过来骚扰。
+        if (record === 'legacy') return false;
+        const recorded = typeof record.exe === 'string' ? record.exe : '';
+        // 同一个安装位置问过了，而且这次安装的 exe 也没换：不再问。
+        if (recorded === process.execPath && record.stamp && record.stamp === installStamp()) return false;
+        // 其余情况都问：换了位置，或者覆盖装了新版本（exe 被换掉，时间变了）。
+      }
+    }
     open();
     return true;
   }
