@@ -88,17 +88,26 @@ function lockWindow(win) {
 
 // 改产品显示名，不迁移原来的报告、日志与用户数据目录。
 const userDataDirectory = path.join(app.getPath('appData'), '截个长 · 捕获验证');
-mkdirSync(userDataDirectory, { recursive: true });
-app.setPath('userData', userDataDirectory);
-app.setName('截个图');
+// 早期初始化（用户目录、设置、主题）跑在 whenReady 之前：失败不能静默崩在 Electron 默认崩溃路径上，
+// 也不能带着半套状态继续注册托盘与热键。先留日志、给中文原生提示，再退出。
+let earlyStartupFailed = false;
+// 早期初始化也可能调用 reportStartupFailure。
+let startupFailureReported = false;
+try {
+  mkdirSync(userDataDirectory, { recursive: true });
+  app.setPath('userData', userDataDirectory);
+  app.setName('截个图');
+} catch (error) { earlyStartupFailed = true; reportStartupFailure(error, 'early'); }
 // Leave Chromium's other GPU features enabled; only recording encode uses this switch.
 const bundledVideoExport = existsSync(path.join(__dirname, '../node_modules/mediabunny/dist/bundles/mediabunny.mjs'));
 const softwareVideoEncode = process.platform === 'win32' && (bundledVideoExport || (!app.isPackaged && process.env.JGC_VIDEO_SOFTWARE_ENCODE === '1'));
 if (softwareVideoEncode) app.commandLine.appendSwitch('disable-accelerated-video-encode');
-settings = createSettings({ file: path.join(userDataDirectory, 'settings.json') });
-// 启动就把保存的主题意图交给 Electron（读旧设置/非法值均回到 system），不影响其它启动步骤。
-try { theme = createTheme({ nativeTheme, settings }); } catch { theme = undefined; }
-currentHotkey = settings.get().hotkey;
+if (!earlyStartupFailed) try {
+  settings = createSettings({ file: path.join(userDataDirectory, 'settings.json') });
+  // 启动就把保存的主题意图交给 Electron（读旧设置/非法值均回到 system），不影响其它启动步骤。
+  try { theme = createTheme({ nativeTheme, settings }); } catch { theme = undefined; }
+  currentHotkey = settings.get().hotkey;
+} catch (error) { earlyStartupFailed = true; reportStartupFailure(error, 'early'); }
 logLifecycle('startup', { version: app.getVersion?.(), electron: process.versions?.electron, chrome: process.versions?.chrome,
   platform: process.platform, packaged: app.isPackaged === true, ...(softwareVideoEncode ? { softwareVideoEncode: true } : {}) });
 const hotkeyLabel = accelerator => accelerator.split('+').join(' + ');
@@ -109,7 +118,9 @@ function logDirectory() {
 }
 function logError(error) {
   try {
-    appendFileSync(path.join(logDirectory(), 'main.log'), `${new Date().toISOString()} ${error?.stack || String(error)}\n`, 'utf8');
+    const directory = logDirectory();
+    appendFileSync(path.join(directory, 'main.log'), `${new Date().toISOString()} ${error?.stack || String(error)}\n`, 'utf8');
+    return directory;
   } catch { /* 日志不可写时，不递归报错。 */ }
 }
 // 同步写一行固定结构生命周期日志：整进程异常退出后仍能在磁盘上看到最后阶段。
@@ -119,6 +130,46 @@ function logLifecycle(event, fields = {}) {
     appendFileSync(path.join(logDirectory(), 'lifecycle.log'),
       `${JSON.stringify({ at: new Date().toISOString(), pid: process.pid, event, ...fields })}\n`, 'utf8');
   } catch { /* 日志不可写不阻断启动或退出。 */ }
+}
+// 启动阶段的致命错误（早期初始化、whenReady 链）：先落日志，再用中文原生框说清楚并给出日志目录，最后退出。
+// 只处理第一次：对话框自己出错也只留日志，不递归、不弹第二遍；无论走哪条分支都保证退出。
+// 运行期异常仍走下面的 uncaughtException，行为不变。
+function reportStartupFailure(error, phase) {
+  if (startupFailureReported) return;
+  startupFailureReported = true;
+  const logs = logError(error);
+  logLifecycle('startup-failed', { phase });
+  console.error(error);
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    try { app.quit(); } catch { /* 已经在退出。 */ }
+  };
+  // whenReady 迟迟不来（进程真起不来）也要收场：不留一个没有窗口的进程挂着。
+  const watchdog = setTimeout(() => { logLifecycle('startup-failed-timeout', { phase }); finish(); }, 30000);
+  if (typeof watchdog?.unref === 'function') watchdog.unref();
+  const explain = async () => {
+    clearTimeout(watchdog);
+    if (settled) return;
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: 'error', title: '截个图没能启动', message: '截个图启动失败',
+        detail: `${error?.message || String(error)}\n\n${logs ? `日志目录：${logs}` : '日志写入失败，请检查用户目录的写入权限和剩余空间。'}`,
+        buttons: logs ? ['打开日志目录', '退出'] : ['退出'], defaultId: logs ? 1 : 0, cancelId: logs ? 1 : 0, noLink: true
+      });
+      if (logs && response === 0) await shell.openPath(logs);
+    } catch (dialogError) {
+      // 原生框不可用（环境异常/还没 ready）：只留日志，不重试也不递归。
+      logError(dialogError);
+      logLifecycle('startup-failed-dialog', { phase });
+    } finally { finish(); }
+  };
+  try {
+    // 早期初始化时 app 还没 ready，原生框要等 ready 才能开。
+    if (app.isReady?.() === true) explain();
+    else app.whenReady().then(explain, finish);
+  } catch (scheduleError) { logError(scheduleError); finish(); }
 }
 process.on('uncaughtException', error => { logError(error); logLifecycle('uncaught-exception'); app.quit(); });
 process.on('unhandledRejection', logError);
@@ -257,6 +308,33 @@ app.on('will-quit', event => {
     try { app.quit(); } catch { /* 已经在退出。 */ }
   });
 });
+// —— 普通再次启动：唤出控制面板 ——
+// 第二次跑起来但没带 --quit 命令，就是使用者又想看界面：只亮已有的那扇控页，没有才按需建（与托盘左键同一条路径）。
+// 启动没 ready 先排队，等 ready 再亮；退出中直接忽略；截图/录制/验证/写盘在途时不抢焦点，绝不打断采集。
+let revealControlPanel;
+let controlPanelQueued = false;
+function captureBusyReason() {
+  if (busy) return 'probe';
+  try { if (screenshot?.isActive?.() === true) return 'capture'; } catch { /* 截图链路还没接上，当空闲。 */ }
+  let state;
+  try { state = diagnostics?.state?.(); } catch { /* 诊断还没建，当空闲。 */ }
+  if (state?.recording) return 'recording';
+  if (state?.writing) return 'writing';
+  return undefined;
+}
+function requestControlPanel(trigger) {
+  if (quitting) return logLifecycle('control-panel-request', { trigger, result: 'ignored', reason: 'already-quitting' });
+  const reason = captureBusyReason();
+  if (reason) return logLifecycle('control-panel-request', { trigger, result: 'ignored', reason });
+  if (!backgroundQuitReady || !revealControlPanel) {
+    controlPanelQueued = true;
+    return logLifecycle('control-panel-request', { trigger, result: 'queued' });
+  }
+  controlPanelQueued = false;
+  return Promise.resolve().then(() => revealControlPanel()).then(opened => {
+    logLifecycle('control-panel-request', { trigger, result: opened ? 'shown' : 'failed' });
+  }).catch(logError);
+}
 // The launcher only delivers a request. The running instance decides whether it can quit.
 const backgroundQuit = process.argv?.[process.defaultApp ? 2 : 1] === '--quit';
 const ownsInstance = app.requestSingleInstanceLock(backgroundQuit ? { jiegechangCommand: 'quit' } : undefined);
@@ -269,7 +347,8 @@ if (backgroundQuit) {
   app.quit();
 }
 if (ownsInstance && !backgroundQuit) app.on('second-instance', (_event, _argv, _cwd, data) => {
-  if (data?.jiegechangCommand !== 'quit') return;
+  // 没带 --quit 命令：只当“又点了一次”，与后台退出判定互不影响。
+  if (data?.jiegechangCommand !== 'quit') { requestControlPanel('second-instance'); return; }
   let reason;
   if (quitting) reason = 'already-quitting';
   else if (!backgroundQuitReady) reason = 'starting';
@@ -285,7 +364,7 @@ if (ownsInstance && !backgroundQuit) app.on('second-instance', (_event, _argv, _
   logLifecycle('background-quit-request', { result: reason ? 'refused' : 'accepted', reason });
   if (!reason) app.quit();
 });
-if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
+if (ownsInstance && !backgroundQuit && !earlyStartupFailed) app.whenReady().then(async () => {
   // —— 首次运行引导：安装后第一次启动问两件事（桌面图标、开机自启）——
   // 放在最前面登记 IPC，晚点再开窗，别拖慢托盘与热键的启动。
   const welcome = createWelcome({
@@ -1255,11 +1334,15 @@ if (ownsInstance && !backgroundQuit) app.whenReady().then(async () => {
   });
   handle('probe:cancel', () => { if (busy) cleanup(); });
   // 就绪日志不再等设置页：托盘、快捷键、托盘菜单与截图链路到这里已可用，控制页按需创建。
+  // 第二实例的“又点了一次”到这里才接上唤出：已有的只亮（不换 section、不重建），没有的按需建。
+  revealControlPanel = () => (control && !control.isDestroyed() && !controlTask ? showControl() : openSection('settings'));
   backgroundQuitReady = true;
   logLifecycle('ready');
+  // 启动期间排队的请求补上一次；该刻的采集状态照样先判一遍。
+  if (controlPanelQueued) requestControlPanel('startup');
   // 单屏 Windows 的冷启动预备：不 await，不管成败；下次 F1 仍按原 start 流程自检。
   try { Promise.resolve(screenshot.prepare?.()).catch(() => {}); } catch { /* 预备失败走冷路径。 */ }
-}).catch(error => { logError(error); console.error(error); app.quit(); });
+}).catch(error => reportStartupFailure(error, 'ready'));
 app.on('window-all-closed', () => {
   // 控制页按需创建后，“截图窗全关”也会是零窗口：托盘还在就继续活着，不能跟着自动退出。
   // 只有托盘也没了（已在退出路上）才让 Electron 走原来的退出流程。
