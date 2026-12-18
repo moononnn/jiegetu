@@ -851,7 +851,7 @@ test('重叠标记从该批注「更多」里的邻近入口逐个选；完全�
   assert.equal(h.field().value, '第二条', '也能回到上面那一处');
 });
 
-test('空标记导出前被拦、被有效关系覆盖后可导出；关系正文为空仍拦', async () => {
+test('空标记导出前被拦、被有效关系覆盖后可导出；空关系本身不拦', async () => {
   const h = relationHarness();
   await h.open();
   h.tool('point');
@@ -863,7 +863,8 @@ test('空标记导出前被拦、被有效关系覆盖后可导出；关系正�
 
   h.tool('connect');
   h.drag(at(60, 60), at(180, 150));
-  await assert.rejects(h.editor.exportClipboard(), /还没写共同说明/, '空线也要拦');
+  // 空关系自己不拦：两个空标记仍由位置校验点名，补一句就过。
+  await assert.rejects(h.editor.exportClipboard(), /既没正文、也没被有效关系覆盖/, '空标记仍拦');
   const field = h.q('.ie-relation-text');
   field.value = '这两处一起改';
   h.root.emit('input', { target: field });
@@ -2090,7 +2091,7 @@ test('单处与连线便签底部各有「完成」，在自己卡片里另起�
   assert.equal(h.q('.ie-comment-bubble [data-action="note-done"]'), null, '补充说明仍是原来的收起，不扩改');
   // 占位提示不再跟新按钮打架：只说写一句 / 两处一起说，离开也记下。
   assert.equal(h.field().placeholder, '写一句说明…（走开也会记下）');
-  assert.equal(h.q('.ie-relation-text').placeholder, '两处一起说…（走开也会记下）');
+  assert.equal(h.q('.ie-relation-text').placeholder, '两处一起说…（选填，走开也会记下）');
 });
 
 test('点「完成」收起便签：没按回车的字已记下、工具不变，重选回来字还在', async () => {
@@ -2418,7 +2419,7 @@ test('只有空格/换行的说明点「完成」：仍收起、位置留着、�
   assert.equal(h.q('.ie-relation-bubble').hidden, true, '纯空白的共同说明也算收口');
   assert.equal(relAfter.relations.length, 1, '线留着');
   assert.equal(relAfter.relations[0].text, ' \n ', '共同说明原样保留');
-  assert.match(h.q('.ie-status').textContent, /还没写共同说明/);
+  assert.match(h.q('.ie-status').textContent, /没有说明也可以/);
   assert.equal(relAfter.ops, relBefore.ops, '不新增 op');
   assert.equal(relAfter.cursor, relBefore.cursor, '不推进历史');
 });

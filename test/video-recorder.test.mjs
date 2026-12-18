@@ -76,6 +76,31 @@ function harness({ plan = { wantSystem: false, wantMicrophone: false, mix: false
   return { deps, calls, displayTrack, systemTrack, mic, canvasTrack, canvas };
 }
 
+test('原生副屏选区不会再次自动选屏或二次裁切，混音结束释放采集', async () => {
+  const h = harness({ plan: { wantSystem: true, wantMicrophone: true, mix: true } });
+  const config = await h.deps.bridge.config();
+  config.selection.x = -1800; config.displayPhysical.x = -1920; config.nativeRegion = 'round';
+  const draws = []; let closed = 0;
+  h.canvas.getContext = () => ({ drawImage: (...args) => draws.push(args.slice(1)) });
+  const track = fakeTrack('video', {width:400, height:200});
+  const run = await runVideoRecording({ ...h.deps, config, openNativeVideoRegion: async () => ({
+    stream: fakeStream([track, h.systemTrack]), close: () => closed++
+  }) });
+  await run.finish();
+  assert.equal(h.calls.display.length, 0); assert.equal(h.calls.user.length, 1);
+  assert.deepEqual(draws[0], [0,0,400,200,0,0,400,200]);
+  assert.equal(closed, 1); assert.ok(track.stopped && h.mic.stopped && h.systemTrack.stopped);
+});
+
+test('原生帧尺寸不符时中止而不回退自动选屏', async () => {
+  const h = harness(); const config = { ...await h.deps.bridge.config(), nativeRegion:'round' };
+  let closed = 0;
+  await assert.rejects(runVideoRecording({ ...h.deps, config, openNativeVideoRegion: async () => ({
+    stream:fakeStream([h.displayTrack]), close:() => closed++
+  }) }), /尺寸/);
+  assert.equal(h.calls.display.length, 0); assert.equal(closed, 1);
+});
+
 test('MP4 奇数选区填充且不扩大源裁切', async () => {
   const h = harness(); const config = await h.deps.bridge.config(); config.selection.width = 401; config.selection.height = 201; h.deps.config = config;
   const calls = []; h.canvas.getContext = () => ({ fillRect: (...a) => calls.push(['fill',...a]), drawImage: (...a) => calls.push(['draw',...a.slice(1)]) });
@@ -123,10 +148,21 @@ test('视频采屏和成片输出统一使用 30fps 目标，不把成片锁在 
   } finally { await run.finish(); }
 });
 
+test('选到标签页时关闭该流，不申请麦克风或输出视频', async () => {
+  const h = harness({ plan: { wantSystem: false, wantMicrophone: true, mix: false } });
+  h.displayTrack.getSettings = () => ({ width: 1920, height: 1080, displaySurface: 'browser' });
+  await assert.rejects(runVideoRecording(h.deps), /请选整个屏幕/);
+  assert.equal(h.calls.display[0].video.displaySurface, 'monitor');
+  assert.equal(h.calls.user.length, 0);
+  assert.equal(h.displayTrack.stopped, true);
+  assert.equal(h.calls.result.length, 0);
+});
+
 test('只开电脑声音：向屏幕流要音频，不申请麦克风', async () => {
   const { deps, calls } = harness({ plan: { wantSystem: true, wantMicrophone: false, mix: false } });
   const run = await runVideoRecording(deps);
   assert.equal(calls.display[0].audio, true);
+  assert.equal(calls.display[0].systemAudio, 'include');
   assert.equal(calls.user.length, 0, '没打开麦克风就不申请麦克风');
   await run.finish();
 });

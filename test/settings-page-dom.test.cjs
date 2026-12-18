@@ -73,12 +73,12 @@ test('左窄导航 + 右内容：nav [data-section] 互斥、aria-controls 指�
   assert.match(css, /\.page-scroll\s*\{[^}]*overflow:\s*auto/);
 });
 
-test('三段式设置：快捷键 / 使用偏好（开机自启 + 三段主题）/ 保存位置', () => {
+test('设置分组：快捷键 / 使用偏好 / 保存位置 / 版本与反馈', () => {
   const settings = html.slice(html.indexOf('id="settings"'), html.indexOf('id="help"'));
-  for (const title of ['快捷键', '使用偏好', '保存位置']) {
+  for (const title of ['快捷键', '使用偏好', '保存位置', '版本与反馈']) {
     assert.ok(settings.includes(`class="group-title">${title}<`), '缺少分组标题：' + title);
   }
-  assert.equal((settings.match(/class="group"/g) || []).length, 3, '恰好三组，线性分隔');
+  assert.equal((settings.match(/class="group"/g) || []).length, 4, '恰好四组，线性分隔');
   const themes = [...settings.matchAll(/data-theme-source="(\w+)"[^>]*aria-pressed="(\w+)"/g)];
   assert.deepEqual(themes.map(m => m[1]), ['system', 'light', 'dark']);
   assert.equal(themes.filter(m => m[2] === 'true').length, 1, '主题三段必须恰好一个选中');

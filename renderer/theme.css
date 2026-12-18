@@ -107,8 +107,11 @@
   .exit-confirm-actions .exit-confirm-keep{background:#355747}
   .exit-confirm-actions button:focus-visible{outline-color:#e89bb0}
 
-  /* —— GIF 编辑时间轴与片段条 —— */
-  #gif-editor{background:#17231f;color:#e0eee5}
+  /* —— GIF 编辑时间轴与片段条（与视频剪辑同款纸面 tokens） —— */
+  #gif-editor{background:#17231f;color:#e0eee5;--ge-bg:#17231f;--ge-surface:#202f29;--ge-ink:#e0eee5;--ge-muted:#acbfb4;--ge-mint:#7cc3a1;--ge-mint-deep:#b6dbc6;--ge-mint-wash:#26362f;--ge-mint-line:#486959;--ge-line:#405d4e;--ge-line-soft:#354a40;--ge-hover:#30483d;--ge-pink:#e89bb0;--ge-pink-soft:#3b2730;--ge-pink-line:#6d4253;--ge-focus:#e89bb0;--ge-rail:#2b4038;--ge-keep:#355747;--ge-play:#e0eee5;--ge-stage:#12201b}
+  #gif-editor .image-editor{--ie-paper:#17231f;--ie-ink:#e0eee5;--ie-muted:#acbfb4;--ie-mint:#355747;--ie-edge:#486959;--ie-focus:#e89bb0;--ie-line:#405d4e;--ie-white:#202f29}
+  #gif-editor .ie-header .ie-history .ie-tool,#gif-editor .ie-tool-quiet,#gif-editor .ie-help-toggle,#gif-editor .ie-outline,#gif-editor .ie-shape,#gif-editor .ge-transport button{background:#202f29;border-color:#486959;color:#e0eee5}
+  #gif-editor .ie-exports .ie-primary{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   #gif-editor .ge-time{border-top-color:#405d4e}
   .ge-caption{color:#acbfb4}
   #gif-editor .ge-row output{color:#e0eee5}

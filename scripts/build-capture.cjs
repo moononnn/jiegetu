@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-function build({ cursorTest = false, recording = false } = {}) {
+function build({ cursorTest = false, recording = false, recordingDir } = {}) {
   if (cursorTest && recording) throw new Error('测试指针与录制构建不能混用');
   if (process.platform !== 'win32') throw new Error('原生采集组件只能在 Windows 构建');
   const windows = process.env.WINDIR || process.env.SystemRoot;
@@ -33,7 +33,9 @@ function build({ cursorTest = false, recording = false } = {}) {
   const drawingReference = path.join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'System.Drawing.dll');
   if (!fs.existsSync(drawingReference)) throw new Error(`缺少本机 System.Drawing 程序集（${drawingReference}）；没有尝试安装`);
   // Separate recording output avoids overwriting a helper currently held by the screenshot warm source.
-  const output = path.join(root, cursorTest ? 'experiments/wgc-cursor-included.exe' : recording ? 'native/wgc-record.exe' : 'native/wgc-capture.exe');
+  const output = recording && recordingDir ? path.resolve(recordingDir, 'wgc-record.exe') :
+    path.join(root, cursorTest ? 'experiments/wgc-cursor-included.exe' : recording ? 'native/wgc-record.exe' : 'native/wgc-capture.exe');
+  if (recordingDir && fs.existsSync(output)) throw new Error('目标录制组件已存在，请使用新的候选目录');
   const args = ['/nologo', '/utf8output', '/optimize+', '/platform:x64', '/target:exe', `/out:${output}`,
     `/r:${metadata}`, ...references.map(file => `/r:${file}`), ...uiaReferences.map(file => `/r:${file}`), `/r:${msaaReference}`, `/r:${drawingReference}`, ...(cursorTest ? ['/define:INCLUDE_CURSOR_TEST'] : []), path.join(root, 'native/wgc-capture.cs')];
   const result = spawnSync(csc, args, { windowsHide: true, encoding: 'utf8', timeout: 30000 });

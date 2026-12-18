@@ -1,5 +1,30 @@
 # 发布检查表
 
+## v0.97.0 · 剪贴板整理、开机自启对齐与卸载数据勾选
+
+本版主要动剪贴板与安装器。剪贴板历史补上「网址」类型筛选（以前链接条目在“文字”里查不到），来源筛选换成带条数的自绘下拉；底部操作栏按状态切换，不再同时摆两套工具，并补上「取消勾选」；删条目与清旧记录不再弹系统对话框，改成页面内确认卡；便签墙（话盘）发出去的内容不再被记成一条历史。开机自启改成启动时按配置对齐注册表：配置说要而 Run 项没有就补写，补不上就把配置改回 false，设置页显示真实状态。首次引导的完成标记改记安装位置，换目录重装会再问一次。
+
+安装器这边三件：`customInstall` 写 `welcome-pending`；`build/installer.nsh` 补 UTF-8 BOM（此前中文路径在编译期就成了乱码，卸载清 `welcome-done` 从未成功）；卸载向导的数据勾选页挪到欢迎页之后，离开页面只记勾选状态，真正 `RMDir` 放在卸载段，中途取消不会删掉数据。
+
+- [x] 版本、package 与 lock 对齐 0.97.0，`npm run check` 退出码 0；完整测试 2498 项，2486 通过、0 失败、12 跳过（均为需外部 FFmpeg 的试用用例）。
+- [x] 七个 helper 与便签墙小窗在包内，均 x64；`verify-review-build --release` 与 `release-double-package-check` 通过（仅未签名与 7z 包装数据两条已知警告）。
+- [x] Setup 与 Portable 从同一源码构建，各 250 个运行文件；`app-64.7z` 二次解包后与 win-unpacked 逐字节一致。
+- [x] 公开源码白名单导出 340 个文件、8,943,221 字节，基线 `cb5ba15`，逐文件对账与通用形状隐私扫描无命中；未导出原生 EXE、便签墙程序与皮肤、node_modules、备份、日志、实验与私仓历史。
+- [x] 发布后已回读 GitHub tag／Release／三附件：tag `v0.97.0` 指向公开提交 `ad85c39`，`draft=false`、`prerelease=false`，latest 为 v0.97.0，三附件均为 `uploaded`，草稿阶段全量回下载 SHA-256 与本地一致。
+
+> 本版开工时的全量回归并非全绿，三处都是**测试没跟着产品走**的旧断言：`release-preflight.test` 把 `runAfterFinish` 写死 false（装机第二版就按她的要求改成 true）；`index-diagnostic.test` 把自启调用钉成 get/set/get 三次（启动对齐与状态读之后次数不固定）；`image-editor-feedback.test` 的工具数还停在 12（`TOOL_GROUPS` 已是 13）。改法是对齐当前契约（写前有读、只写一次、写后有读回），不是放宽门禁。这也说明前几版“0 失败”的记录里至少有一版没真跑全量，见 0.94.0 的同类补记。
+
+本版未做真实卸载（数据页的观感与中途取消要真卸一次才看得到，这里只核了打包出的卸载器伪脚本）；剪贴板底栏的窄窗折行与来源下拉的长列表滚动只在离屏渲染里验过；开机自启对齐在真实注册表上的表现未重验（0.96.0 那次只核过 Run 项本身）。安装版与免安装版均未签名；配置为当前用户安装、卸载保留 AppData、完成页默认勾运行。未引入自动更新。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Jiegetu-0.97.0-Setup-x64.exe | 139816281 | 49e901db5b51a259aef5738fdcaa1324c63a9119028d646c49570d0796fea29f |
+| Jiegetu-0.97.0-Portable-x64.exe | 127684587 | fc89aee3d6c9f85e97dfcc42f8f1b4dd06fd15c41fb6626cf8590e9919ca4a4a |
+
+预期附件：`Jiegetu-0.97.0-Setup-x64.exe`、`Jiegetu-0.97.0-Portable-x64.exe`、`SHA256SUMS.txt`。校验值以 Release 附件为准。
+
+本版配置契约变化：`runAfterFinish` 由 false 改 true（完成页默认勾上运行），测试跟着改了。README 的版本段、文件名与回归数字跟着更新。
+
 ## v0.96.0 · 安装器换皮与首次运行引导
 
 本版只动外观和首次体验。安装与卸载窗口换成自己的配色：顶部横幅 150×57、侧栏 164×314，都渲成 24 位无 alpha 的 BMP 交给 NSIS；标题栏与按钮仍是 Windows 主题画的。装好以后第一次打开程序，会弹一个引导窗口问两件事：要不要在桌面放一个图标、要不要开机时自动运行，两个都能在设置页里随时改。
@@ -54,7 +79,7 @@
 - [x] 便签墙组件（huapan.exe、出厂空白 config.json、15 张纸底素材）进 release 白名单；发布预检与载荷核验都会拦缺失，huapan.exe 与七个 helper 一样核 x64。
 - [x] Setup 与 Portable 从同一源码构建，各 244 个运行文件、169 个应用载荷文件；解包后与 win-unpacked 逐字节一致；七个 helper 与便签墙小窗均 x64。
 - [x] 公开源码白名单导出 329 个文件、约 8.5 MB，逐文件对账与隐私扫描通过；不导出原生 EXE、便签墙程序与皮肤、node_modules、备份、日志、实验与私仓历史。
-- [x] 发布后已回读 GitHub tag／Release／三附件：tag `v0.97.0` 指向公开提交 `ad85c39`，`draft=false`、`prerelease=false`，latest 为 v0.97.0，三附件均为 `uploaded`，草稿阶段全量回下载 SHA-256 与本地一致。
+- [ ] 发布后回读 GitHub tag／Release／三附件（待填）。
 
 > 发布后已回读：tag `v0.94.0` 指向公开提交 `aefd143`，`draft=false`、`prerelease=false`，latest 为 v0.94.0，三附件均为 `uploaded`；草稿阶段全量回下载 SHA-256 与本地一致后才公开。
 

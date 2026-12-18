@@ -41,6 +41,12 @@ test('录制也不向 WGC 要指针：契约留在源码里，帧里的指针由
   assert.match(source, /painter\.Track\(\)/);
   assert.match(source, /painter\.Compose\(rgba,width,height,x,y\)/);
   assert.match(source, /painter\.Dispose\(\)/);
+  // 8ms 采样线程和主线程 Track 必须读同一套物理指针坐标：采样线程默认没有 DPI 感知，
+  // 200% 缩放下它按逻辑像素折半，两套坐标混进同一条轨迹，光带就退化成一笔固定的斜线。
+  const samplerHead = source.slice(source.indexOf('void SampleLoop()'), source.indexOf('while (!samplerStop)'));
+  assert.match(samplerHead, /SetThreadDpiAwarenessContext\(new IntPtr\(-4\)\)/);
+  assert.match(source, /GetPhysicalCursorPos\(out p\)/);
+  assert.match(source, /if \(!GetPhysicalCursorPos\(out actual\) && !GetCursorPos\(out actual\)\) actual=info\.Position;/);
 });
 test('built native recorder accepts --record but rejects excess geometry before allocating/capturing', {
   skip: process.platform !== 'win32' || !fs.existsSync(executable)

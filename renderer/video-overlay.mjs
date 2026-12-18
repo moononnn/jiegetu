@@ -12,12 +12,30 @@ const origin = {
   width: Number(params.get('w')) || 1,
   height: Number(params.get('h')) || 1,
 };
-canvas.width = Math.max(1, Math.round(origin.width));
-canvas.height = Math.max(1, Math.round(origin.height));
 
-const pull = () => (globalThis.video?.cursor ? globalThis.video.cursor() : null);
+const bridge = globalThis.video;
+const pull = () => (bridge?.cursor ? bridge.cursor() : null);
 const map = (x, y) => [x - origin.x, y - origin.y];
-const effects = createCursorEffects({ pull, map });
+// 推送优先：主进程每测到一拍就直接送过来，带它自己的测得时刻。
+// 接得上推送就不再 3ms 拉一次，两路同跑只是白算。
+const effects = createCursorEffects({ pull, map, deps: { manual: typeof bridge?.onCursor === 'function' } });
+let raf = 0;
+let started = false;
+
+// 备录阶段叠加层窗是隐藏的：不先开画布、不跑逐帧清屏，免得全屏选区时白白重画一整块 4K 透明画布。
+// 真正开录显示时由主进程调 startVideoOverlayEffects（或第一拍光标推送）再启动。
+function start() {
+  if (started) return;
+  started = true;
+  canvas.width = Math.max(1, Math.round(origin.width));
+  canvas.height = Math.max(1, Math.round(origin.height));
+  raf = requestAnimationFrame(frame);
+}
+globalThis.startVideoOverlayEffects = start;
+
+if (typeof bridge?.onCursor === 'function') {
+  bridge.onCursor(state => { if (state) { start(); effects.push(state, state.at); } });
+}
 
 // 诊断：把窗口实际边界和画布尺寸报给主进程，位置不对时一眼看出偏在哪。
 let reported = false;
@@ -31,14 +49,12 @@ function report() {
   });
 }
 
-let raf = 0;
 function frame() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   effects.paint(ctx);
   report();
   raf = requestAnimationFrame(frame);
 }
-raf = requestAnimationFrame(frame);
 
 window.addEventListener('beforeunload', () => {
   cancelAnimationFrame(raf);

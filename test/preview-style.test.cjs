@@ -28,6 +28,9 @@ test('仅移除滚动区整屏系统焦点边线，保留局部键盘焦点提�
   assert.match(block('body:has(#viewer-scroll:focus-visible) #viewer-status'), /box-shadow:0 0 0 2px #a8cbb9/);
   assert.match(block('.viewer-controls button:focus-visible'), /outline:3px solid #e89bb0/);
   assert.match(block('#viewer-scroll'), /cursor:grab/);
+  // 图片编辑窗的画布滚动区也不画整屏焦框：滚轮滚动时内容会盖过焦框，看起来像图片穿过了边框。
+  assert.match(editorCss, /\.image-editor \.ie-scroll:focus-visible\{outline:none\}/, '编辑画布焦点不出粉框');
+  assert.doesNotMatch(editorCss, /:is\(button,input,\.ie-scroll,textarea\):focus-visible/, '焦点框规则不再包含 .ie-scroll');
 });
 test('预览打开时隐藏底下缩略图及旧遮罩，关闭时由CSS自动恢复', () => {
   for (const id of ['long-preview', 'hint', 'veil', 'box']) {
@@ -136,7 +139,7 @@ test('预览与 GIF 预览把动作、输出、退出分组，输出统一为保
 test('GIF 编辑与图片编辑器共用 header 时：动画没有“另存”出口，时间线不会被工具区挤没', () => {
   const gifCss = fs.readFileSync(path.join(__dirname, '../renderer/gif-editor.css'), 'utf8');
   assert.match(gifCss, /#gif-editor \[data-action="save-as"\]\{display:none!important\}/, '动画里隐藏新加的另存');
-  assert.match(gifCss, /#gif-editor\{[^}]*grid-template-rows:minmax\(120px,1fr\) auto/, '编辑区保留下限，时间栏占剩余空间');
+  assert.match(gifCss, /#gif-editor \.ge-image\{[^}]*min-height:120px/, '编辑区保留下限，剩下的高度留给时间轴托盘');
   assert.match(gifCss, /#gif-editor \.ge-time\{[^}]*min-height:150px/, '时间栏有保底高度');
   const recorderCss = fs.readFileSync(path.join(__dirname, '../renderer/gif-recorder.css'), 'utf8');
   assert.match(recorderCss, /#frame\{flex:1;min-height:0/, '预览图区自己占满剩余高度');

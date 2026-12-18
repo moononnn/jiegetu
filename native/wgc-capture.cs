@@ -1,7 +1,8 @@
 // Windows Graphics Capture, cursor excluded at the capture source.
 // No input injection, cursor hiding, pixel repair, files or network.
 // args: x y width height            one long-image sample, up to 16,000,000 pixels
-// args: x y width height --record   one recording frame; cursor is painted by this process, not by WGC
+// args: x y width height --record   GIF: pointer and effects, up to 4M pixels
+// args: x y width height --video    video: pointer only; recorder page composites the effects
 // args: x y width height --snapshot one plain full-screen snapshot, up to 36,000,000 pixels
 // args: x y width height --snapshot-lazy same snapshot budget, but defer frame pool/session/staging/pixels
 //        and StartCapture until the first N command; monitor/D3D device/item are prepared upfront.
@@ -179,6 +180,41 @@ class WgcCapture {
         Buffer.BlockCopy(BitConverter.GetBytes(width),0,header,4,4); Buffer.BlockCopy(BitConverter.GetBytes(height),0,header,8,4);
         Buffer.BlockCopy(BitConverter.GetBytes(sequence),0,header,12,4); Buffer.BlockCopy(BitConverter.GetBytes(fresh ? 1U : 0U),0,header,16,4);
         output.Write(header,0,20); if (fresh) output.Write(bytes,0,bytes.Length); output.Flush();
+    }
+    // 视频帧改发 JPEG：原像素一帧 12MB，过 WebView2 那一程只有 ~100MB/s，页面每秒只拿到 5~6 张。
+    // 在本进程里用系统自带的 GDI+ 编成 JPEG（约 20ms、几百 KB），页面再用 createImageBitmap 解回画布。
+    // 协议：flags=0 无新帧、不带负载；flags=2 表示后面跟 uint32 长度 + JPEG 字节。
+    static void WriteVideo(Stream output, int width, int height, uint sequence, bool fresh, byte[] rgba) {
+        byte[] jpeg=fresh ? EncodeJpeg(rgba,width,height) : null;
+        byte[] header=new byte[20]; header[0]=74; header[1]=71; header[2]=67; header[3]=50;
+        Buffer.BlockCopy(BitConverter.GetBytes(width),0,header,4,4); Buffer.BlockCopy(BitConverter.GetBytes(height),0,header,8,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(sequence),0,header,12,4); Buffer.BlockCopy(BitConverter.GetBytes(jpeg!=null ? 2U : 0U),0,header,16,4);
+        output.Write(header,0,20);
+        if (jpeg!=null) {
+            byte[] length=BitConverter.GetBytes(jpeg.Length);
+            output.Write(length,0,4); output.Write(jpeg,0,jpeg.Length);
+        }
+        output.Flush();
+    }
+    const int VideoJpegQuality=88;
+    static byte[] jpegScratch=null; static DrawingImaging.ImageCodecInfo jpegCodec=null; static DrawingImaging.EncoderParameters jpegParams=null;
+    static byte[] EncodeJpeg(byte[] rgba, int width, int height) {
+        int total=checked(width*height*4);
+        if (jpegScratch==null || jpegScratch.Length!=total) jpegScratch=new byte[total];
+        // GDI+ 的 32bpp 内存顺序是 BGRA，把 helper 里的 RGBA 换过去。
+        for (int i=0;i<total;i+=4) { jpegScratch[i]=rgba[i+2]; jpegScratch[i+1]=rgba[i+1]; jpegScratch[i+2]=rgba[i]; jpegScratch[i+3]=255; }
+        if (jpegCodec==null) {
+            foreach (var candidate in DrawingImaging.ImageCodecInfo.GetImageEncoders()) if (candidate.MimeType=="image/jpeg") jpegCodec=candidate;
+            if (jpegCodec==null) throw new Exception("jpeg-encoder-missing");
+        }
+        if (jpegParams==null) { jpegParams=new DrawingImaging.EncoderParameters(1); jpegParams.Param[0]=new DrawingImaging.EncoderParameter(DrawingImaging.Encoder.Quality,(long)VideoJpegQuality); }
+        using (var bmp=new Drawing.Bitmap(
+            width,height,DrawingImaging.PixelFormat.Format32bppArgb)) {
+            var data=bmp.LockBits(new Drawing.Rectangle(0,0,width,height),DrawingImaging.ImageLockMode.WriteOnly,DrawingImaging.PixelFormat.Format32bppArgb);
+            try { for (int y=0;y<height;y++) Marshal.Copy(jpegScratch,checked(y*width*4),IntPtr.Add(data.Scan0,y*data.Stride),width*4); }
+            finally { bmp.UnlockBits(data); }
+            using (var ms=new MemoryStream(Math.Max(65536,total/8))) { bmp.Save(ms,jpegCodec,jpegParams); return ms.ToArray(); }
+        }
     }
     static bool ValidWindowRect(Rect r) {
         return Math.Abs((long)r.Left)<=1000000 && Math.Abs((long)r.Top)<=1000000 &&
@@ -512,14 +548,15 @@ class WgcCapture {
                 WriteMonitorInfo(output,actual);
                 return 0;
             }
-            // Explicit purposes only; recording includes the pointer but has the smaller 4M frame budget.
+            // Explicit budgets keep the existing GIF and snapshot protocols unchanged.
             bool lazy=args.Length==5 && args[4]=="--snapshot-lazy";
             bool snapshot=args.Length==5 && (args[4]=="--snapshot" || lazy);
-            bool recording=args.Length==5 && args[4]=="--record";
+            bool video=args.Length==5 && args[4]=="--video";
+            bool recording=video || (args.Length==5 && args[4]=="--record");
             if (args.Length!=4 && !snapshot && !recording) throw new Exception("invalid-arguments");
             int x, y, width, height;
             if (!int.TryParse(args[0],out x) || !int.TryParse(args[1],out y) || !int.TryParse(args[2],out width) || !int.TryParse(args[3],out height)) throw new Exception("invalid-arguments");
-            long limit=recording ? 4000000L : snapshot ? 36000000L : 16000000L;
+            long limit=video ? 3840L*2160 : recording ? 4000000L : snapshot ? 36000000L : 16000000L;
             if (Math.Abs((long)x)>1000000 || Math.Abs((long)y)>1000000 || width<1 || height<1 || (long)width*height>limit ||
                 (recording && (width>4096 || height>4096))) throw new Exception("invalid-region");
             if (SetThreadDpiAwarenessContext(new IntPtr(-4))==IntPtr.Zero) throw new Exception("dpi-context-failed");
@@ -565,7 +602,7 @@ class WgcCapture {
                 session.StartCapture();
                 captureStarted=true;
                 // 录制时先在选区上盖一层透明叠加窗，屏上也能看见光带与脉冲。
-                if (painter!=null) painter.EnableOverlay(x,y,width,height);
+                if (painter!=null && !video) painter.EnableOverlay(x,y,width,height);
             }
             int command;
             while ((command=input.ReadByte())>=0 && command!=81) {
@@ -628,11 +665,12 @@ class WgcCapture {
                     bool moved=painter.Track();
                     // 桌面静止而指针在动，或光带/脉冲还在衰减：用底帧重画一帧，动画才连得上。
                     if (!fresh && (moved || painter.Animating) && canvas!=null) { fresh=true; Buffer.BlockCopy(canvas,0,rgba,0,rgba.Length); }
-                    if (fresh) painter.Compose(rgba,width,height,x,y);
-                    if (moved || painter.Animating) painter.PushOverlay();
+                    if (fresh && video) painter.ComposePointer(rgba,width,height,x,y);
+                    else if (fresh) painter.Compose(rgba,width,height,x,y);
+                    if (!video && (moved || painter.Animating)) painter.PushOverlay();
                 }
                 if (fresh) sequence=checked(sequence+1);
-                Write(output,width,height,sequence,fresh,rgba);
+                if (video) WriteVideo(output,width,height,sequence,fresh,rgba); else Write(output,width,height,sequence,fresh,rgba);
             }
             return 0;
         } catch (Exception error) { Console.Error.WriteLine("capture-helper:"+error.GetType().Name+":"+error.Message); return 1; }
@@ -1178,6 +1216,9 @@ class CursorPainter {
 
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    // 物理坐标那一支：只在 PMv2 线程上才拿到与选区同一套物理像素（unaware 线程两处都给逻辑像素）。
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr flickerFree, int flags);
@@ -1247,10 +1288,15 @@ class CursorPainter {
         sampler.Start();
     }
     void SampleLoop() {
+        // 采样线程自己没设过 DPI 感知，默认按进程（unaware）把指针坐标折成逻辑像素；
+        // 主线程 Track 用的是 PMv2 物理像素。两套坐标混进同一条轨迹，光带就退化成一笔
+        // 固定的斜线（200% 缩放下是斜向内收的一半位置）。先对齐主线程的 PMv2，再只读物理坐标。
+        // 设置失败时只用主线程的物理采样，不把不同坐标混进轨迹。
+        if (SetThreadDpiAwarenessContext(new IntPtr(-4))==IntPtr.Zero) return;
         while (!samplerStop) {
             try {
                 Point p;
-                if (GetCursorPos(out p)) {
+                if (GetPhysicalCursorPos(out p)) {
                     double now=Clock.Elapsed.TotalMilliseconds;
                     int kind=ActiveKind();
                     lock (trailLock) {
@@ -1277,10 +1323,11 @@ class CursorPainter {
         double now=Clock.Elapsed.TotalMilliseconds;
         lastTrackMs=now;
         bool showing=info.Handle!=IntPtr.Zero && (info.Flags & CURSOR_SHOWING)!=0;
-        // 位置单独向 GetCursorPos 要：输入框、编辑器里会换成自绘的 I 形光标，系统光标被藏起来，
-        // CURSORINFO.Position 就停在隐藏前的旧位置，轨迹会错位。
+        // 位置单独向 GetPhysicalCursorPos 要：输入框、编辑器里会换成自绘的 I 形光标，系统光标被藏起来，
+        // CURSORINFO.Position 就停在隐藏前的旧位置，轨迹会错位。采样线程用同一支读法，
+        // 两处坐标才在同一条轨迹上；取不到再退 GetCursorPos，最后才是 CURSORINFO 的位置。
         Point actual;
-        if (!GetCursorPos(out actual)) actual=info.Position;
+        if (!GetPhysicalCursorPos(out actual) && !GetCursorPos(out actual)) actual=info.Position;
         bool changed=showing!=visible || actual.X!=position.X || actual.Y!=position.Y;
         visible=showing;
         position=actual;
@@ -1406,6 +1453,11 @@ class CursorPainter {
         h=(h ^ (h >> 13))*1274126177u;
         h ^= h >> 16;
         return (h & 0xFFFF)/65535.0;
+    }
+
+    // 视频沿用录制页的特效，只把系统指针画进底帧。
+    public void ComposePointer(byte[] rgba, int frameWidth, int frameHeight, int originX, int originY) {
+        if (rgba!=null && visible && pixels!=null) DrawCursor(rgba,frameWidth,frameHeight,originX,originY);
     }
 
     // 把叠加层（光带 → 按下脉冲 → 头光 → 指针 → 按键标签）合成进一帧 RGBA，越界部分直接裁掉。

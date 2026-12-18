@@ -72,7 +72,7 @@ function boundedSample(rgba, width, height, longEdge = 768) {
 const overlapArea = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-async function harness({ viewport, failOnce = false, cancelOnce = false, commitResult = null, diagnostic = false, decodeFails = false, previewGate, previewDecodeFails = false, scrollFails = false, scrollCanceled = false, fullPreviewFails = false, fullPreviewGate, editSourceFails = false, editSourceGate, editStateFails = null, editStateGate = null, openFails = false, exportFails = false, clipboardFails = false, commitGate, mode = 'single', frame, screens, windowFrame, windowRegions, windowRegionsDetailed, visualDetector, controlDetector, withControlWorker = false, visualTimers, withRecognizeText = false, recordFails = false, recordCanceled = false, recordGate, videoError = null, exitKept = false, exitFails = false, exitGate } = {}) {
+async function harness({ viewport, failOnce = false, cancelOnce = false, commitResult = null, diagnostic = false, pixelsFrame, sharpGate, decodeFails = false, previewGate, previewDecodeFails = false, scrollFails = false, scrollCanceled = false, fullPreviewFails = false, fullPreviewGate, editSourceFails = false, editSourceGate, editStateFails = null, editStateGate = null, openFails = false, exportFails = false, clipboardFails = false, commitGate, mode = 'single', frame, screens, windowFrame, windowRegions, windowRegionsPending = false, windowRegionsBase, windowRegionsDetailed, visualDetector, controlDetector, withControlWorker = false, visualTimers, withRecognizeText = false, recordFails = false, recordCanceled = false, recordGate, videoError = null, exitKept = false, exitFails = false, exitGate } = {}) {
   const listeners = new Map(), windowListeners = new Map();
   const captures = new Set();
   const canvases = [];
@@ -82,7 +82,7 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   const recognizePayloads = [];
   const scrolls = [], traces = [], cancelReasons = [], editSources = [], editStates = [], records = [], videos = [], exits = [], previews = [];
   let emitEditorPreview = () => {}, detailPulls = 0;
-  const nodes = Object.fromEntries(['desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
+  const nodes = Object.fromEntries(['desktop-canvas', 'desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
     hidden: ['box', 'actions', 'image-viewer', 'retake', 'copy-rounded'].includes(id), style: {}, textContent: '', disabled: false,
     clientWidth: 900, clientHeight: 600, scrollLeft: 0, scrollTop: 0, focus() { this.focused = true; },
     offsetWidth: 236, offsetHeight: 54, naturalWidth: 2000, naturalHeight: 1600,
@@ -95,6 +95,8 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   if (decodeFails) nodes.desktop.decode = async () => { throw new Error('SECRET_IMAGE_ERROR'); };
   nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes['copy-rounded'], nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
   nodes['image-viewer'].contains = target => ['image-viewer','viewer-scroll','viewer-image','viewer-close','zoom-in','zoom-out','zoom-fit','zoom-original'].some(id => target === nodes[id]);
+  const canvasPutSizes = [];
+  nodes['desktop-canvas'].getContext = () => ({ putImageData(image) { canvasPutSizes.push([image.width, image.height]); } });
   const document = { querySelector: selector => nodes[selector.slice(1)], title: '截个图 · 框选截图',
     addEventListener(type, fn) { listeners.set(type, fn); },
     createElement: () => {
@@ -108,7 +110,10 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
       toggle(name, force) { const on = force === undefined ? !this.classes.has(name) : Boolean(force); if (on) this.classes.add(name); else this.classes.delete(name); return on; } },
       setPointerCapture: id => captures.add(id), hasPointerCapture: id => captures.has(id),
       releasePointerCapture: id => { captures.delete(id); listeners.get('lostpointercapture')?.({pointerId:id}); } } };
-  const selection = { init: async () => (mode === 'desktop' ? { mode: 'desktop', frame, screens, windowFrame, windowRegions, dataUrl: 'test' } : { windowFrame, windowRegions, dataUrl: 'test' }), ready: async () => {},
+  const selection = { init: async () => (pixelsFrame
+    ? { windowFrame: pixelsFrame, windowRegions: windowRegions ?? [],
+      previewUrl: '/_capture/selection/tok/preview.rgba', pixelsUrl: '/_capture/selection/tok/frame.rgba' }
+    : mode === 'desktop' ? { mode: 'desktop', frame, screens, windowFrame, windowRegions, windowRegionsPending, dataUrl: 'test' } : { windowFrame, windowRegions, windowRegionsPending, dataUrl: 'test' }), ready: async () => {},
     beginScroll: async rect => { scrolls.push(rect); if (scrollFails) throw new Error('选区预检失败'); return scrollCanceled?{started:false,canceled:true}:{ started: true }; },
     beginRecord: async rect => { records.push({ ...rect }); if (recordGate) await recordGate; if (recordFails) throw new Error('录制预检失败'); return recordCanceled?{started:false,canceled:true}:{ started: true }; },
     beginVideo: async payload => { videos.push(payload); if (videoError) throw new Error(videoError); return { started: true }; },
@@ -131,6 +136,8 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     detailPulls += 1;
     return typeof windowRegionsDetailed === 'function' ? windowRegionsDetailed() : windowRegionsDetailed;
   };
+  if (windowRegionsBase !== undefined) selection.windowRegionsBase = async () => (
+    typeof windowRegionsBase === 'function' ? windowRegionsBase() : windowRegionsBase);
   if (diagnostic) selection.diagnostic = async (event, fields) => { traces.push({ event, fields }); return true; };
   if (withRecognizeText) selection.recognizeText = async payload => { recognizePayloads.push(payload); return { text: '识别文字', language: 'zh-Hans-CN' }; };
   // 视口尺寸用 getter 暴露，测试可以改视口再触发 resize（真实窗口定型/屏幕重置）。
@@ -144,8 +151,19 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     postMessage(data, transfer) { this.messages.push({ data, transfer }); }
     terminate() { this.terminated = true; }
   }
+  const windowShim = { selection, requestAnimationFrame: fn => queueMicrotask(fn), addEventListener: (type, fn) => windowListeners.set(type, fn) };
+  const fetchStub = async url => {
+    const isPreview = url.endsWith('/preview.rgba');
+    if (!isPreview && sharpGate) await sharpGate;
+    const w = isPreview ? Math.floor(pixelsFrame.width / 2) : pixelsFrame.width;
+    const h = isPreview ? Math.floor(pixelsFrame.height / 2) : pixelsFrame.height;
+    const bytes = new Uint8Array(w * h * 4);
+    return { ok: true, body: { getReader: () => { let sent = false; return {
+      read: async () => (sent ? { done: true } : ((sent = true), { done: false, value: bytes })) }; } } };
+  };
+  class ShimImageData { constructor(data, width, height) { this.data = data; this.width = width; this.height = height; } }
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../renderer/selection.js'), 'utf8'),
-    { document, window: { selection, requestAnimationFrame: fn => queueMicrotask(fn), addEventListener: (type, fn) => windowListeners.set(type, fn) },
+    { document, window: windowShim, fetch: fetchStub, ImageData: ShimImageData,
       detectPanelRegions: visualDetector,
       detectControlRegions: (...args) => { controlDetectorCalls += 1; return typeof controlDetector === 'function' ? controlDetector(...args) : []; },
       Worker: (controlDetector || withControlWorker) ? FakeWorker : undefined,
@@ -162,11 +180,12 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   const emitViewport = (type, values = {}) => nodes['viewer-scroll'][type]?.({ button: 0, buttons: 1, pointerId: 8, clientX: 100, clientY: 200,
     target: nodes['viewer-image'], preventDefault() {}, ...values });
   return { nodes, commits, scrolls, traces, cancelReasons, editSources, editStates, records, videos, exits, previews, title: () => document.title, editorOptions: () => undefined, recognizePayloads, previewTokens, fullRequests, emitViewport, blur: () => windowListeners.get('blur')?.(), cursor: () => document.body.style.cursor, completeScroll: result => completeScroll(result), cancels: () => cancels, emit, drag, detailPulls: () => detailPulls,
-    workers, canvases, controlDetectorCalls: () => controlDetectorCalls,
+    workers, canvases, canvasPutSizes, controlDetectorCalls: () => controlDetectorCalls,
     // 主进程从编辑窗交回预览时推给本页的缩略图/输出尺寸（真实通道是 shot:editor-preview）。
     editorPreview: payload => { previews.push(payload); emitEditorPreview(payload); },
     resizeTo: (width, height) => { view.width = width; view.height = height; windowListeners.get('resize')?.(); },
     pagehide: () => windowListeners.get('pagehide')?.(),
+    recordingEnded: () => windowShim.selectionRecordingEnded?.(),
     bodyClasses: () => [...document.body.classList.classes] };
 }
 
@@ -179,6 +198,11 @@ test('选区录制入口样式一致且只提交矩形，不含音频选择', as
   await h.nodes['record-video'].click({preventDefault(){}});
   assert.deepEqual(Object.keys(h.videos[0]), ['rect']);
   assert.match(h.nodes.hint.textContent, /准备/);
+  // 准备阶段工具条收起，选区框与蒙版留在屏幕上；主进程明确通知结束后再恢复工具条。
+  assert.equal(h.nodes.actions.hidden, true);
+  h.recordingEnded();
+  assert.equal(h.nodes.actions.hidden, false);
+  assert.equal(h.nodes.hint.textContent, '已退出录制，可以重新选择或再录一次');
 });
 
 test('视频启动错误去除 Electron IPC 外壳，保留阶段原因', async () => {
@@ -207,16 +231,22 @@ test('visual panel results preserve the visible click and only adopt on an eligi
 
 test('frozen-frame control rectangles join the candidate table and are adopted on an eligible move', async () => {
   const frame={x:0,y:0,width:1000,height:800}, timers=[];
+  let panelSamples = 0, panelData;
   // The sample is the client area scaled to a 768 long edge: 384 sample pixels are 500 screen pixels.
   const h=await harness({windowFrame:frame,windowRegions:[{bounds:frame,client:frame}],visualTimers:timers,
-    visualDetector:()=>[], controlDetector:(_data,w,h)=>[{x:0,y:0,width:384,height:100}]});
+    visualDetector:data=>{ panelSamples += 1; panelData = data; return []; },
+    controlDetector:(_data,w,h)=>[{x:0,y:0,width:384,height:100}]});
   h.emit('pointermove',{clientX:150,clientY:60});
   assert.equal(h.nodes.box.style.width,'1000px','控件还没算出来时看到的是普通客户区');
+  assert.equal(timers.length, 1, '面板与控件共用同一轮候选任务');
   // The control pass walks one window per tick; drain the queue before the user moves again.
   while (timers.length) timers.shift()();
   assert.equal(h.workers.length, 1);
   const worker = h.workers[0], [{data, transfer}] = worker.messages;
   assert.equal(transfer[0], data.buffer);
+  assert.equal(panelSamples, 1, '每候选只采样一次，面板检测读同一份样本');
+  assert.equal(h.canvases.length, 1, '同一候选只创建一块样本画布');
+  assert.equal(data.buffer, panelData.buffer, '面板检测后把同一缓冲转移给 worker，不重采样也不缓存像素');
   assert.equal(h.controlDetectorCalls(), 0);
   worker.onmessage({data:{id:data.id,boxes:[{x:0,y:0,width:384,height:100}]}});
   h.emit('pointerdown',{clientX:150,clientY:60}); h.emit('pointerup',{clientX:150,clientY:60});
@@ -225,6 +255,31 @@ test('frozen-frame control rectangles join the candidate table and are adopted o
   assert.equal(h.nodes.box.style.width,'500px','新的移动才采用控件矩形');
   h.emit('pointermove',{clientX:150,clientY:60,shiftKey:true});
   assert.equal(h.nodes.box.hidden,true,'Shift 手动时不采用自动候选');
+});
+
+test('候选为空时不新建 worker，也不采样', async () => {
+  const frame={x:0,y:0,width:1000,height:800}, timers=[];
+  const h=await harness({windowFrame:frame,windowRegions:[],visualTimers:timers,
+    visualDetector:()=>[], controlDetector:()=>[{x:0,y:0,width:384,height:100}]});
+  assert.equal(timers.length, 1);
+  while (timers.length) timers.shift()();
+  assert.equal(h.workers.length, 0, '没有候选就不创建 worker');
+  assert.equal(h.canvases.length, 0, '没有候选就不采样');
+  assert.equal(h.controlDetectorCalls(), 0);
+});
+
+test('面板检测失败不影响控件采样与降级', async () => {
+  const frame={x:0,y:0,width:1000,height:800}, timers=[];
+  const h=await harness({windowFrame:frame,windowRegions:[{bounds:frame,client:frame}],visualTimers:timers,
+    visualDetector:()=>{ throw new Error('面板检测失败'); },
+    controlDetector:()=>[{x:0,y:0,width:384,height:100}]});
+  while (timers.length) timers.shift()();
+  assert.equal(h.workers.length, 1);
+  const worker = h.workers[0], [{data}] = worker.messages;
+  assert.equal(data.width, 768);
+  worker.onmessage({data:{id:data.id,boxes:[{x:0,y:0,width:384,height:100}]}});
+  h.emit('pointermove',{clientX:150,clientY:60});
+  assert.equal(h.nodes.box.style.width,'500px','面板检测失败后控件候选仍可被采用');
 });
 
 test('面板上的弹层：悬停弹层选弹层、弹层外仍选面板，迟到结果不改静态点击与手动框选', async () => {
@@ -247,7 +302,8 @@ test('面板上的弹层：悬停弹层选弹层、弹层外仍选面板，迟�
   assert.equal(h.workers.length, 1, '必须只有一个 worker');
   const worker = h.workers[0], [{ data }] = worker.messages;
   const canvas = h.canvases.at(-1);
-  assert.deepEqual([canvas.width, canvas.height], [sample.w, sample.h], '页面取的样本尺寸与夹具一致');
+  assert.deepEqual([data.width, data.height], [sample.w, sample.h], '页面取的样本尺寸与夹具一致');
+  assert.deepEqual([canvas.width, canvas.height], [0, 0], '样本画布读完立即释放');
 
   // The result arrives late: it is queued, not applied.
   worker.onmessage({ data: { id: data.id, boxes } });
@@ -369,6 +425,17 @@ test('hover预览保留蒙版并给出明确提示，全屏候选也必须有可
   assert.equal(h.nodes.hint.textContent,hoverHint);
   assert.ok(h.bodyClasses().includes('window-hover'),'预览态要能被样式区分');
 });
+test('迟到基准窗口表：ready 后再整表拉回，下一次 pointermove 才采用', async () => {
+  const frame={x:0,y:0,width:1000,height:800};
+  const base=[{bounds:frame,client:frame}];
+  const h=await harness({mode:'desktop', frame, screens:[{x:0,y:0,width:1000,height:800}],
+    windowFrame:frame, windowRegions:[], windowRegionsPending:true, windowRegionsBase:base});
+  await tick();
+  h.emit('pointermove',{clientX:120,clientY:120});
+  assert.equal(h.nodes.box.hidden,false);
+  assert.equal(h.nodes.box.style.width,'1000px','晚到的基准表让点选窗口生效');
+});
+
 test('迟到detail不改当前hover；无移动的pointerdown/up仍固定可见的fallback', async () => {
   const frame={x:0,y:0,width:1000,height:800}, base=[{bounds:frame,client:frame}];
   const patch=[{index:0,bounds:frame,client:frame,regions:[{x:100,y:100,width:40,height:40}]}];
@@ -602,6 +669,34 @@ test('诊断区分收到滚轮与符合启动条件，不记录坐标或滚轮�
   assert.equal(h.scrolls.length, 1); assert.equal(h.commits.length, 0);
   assert.equal(h.traces.find(row => row.event === 'selection-input').fields.width, 300);
   assert.doesNotMatch(JSON.stringify(h.traces), /deltaY|clientX|clientY|dataUrl|fingerprint/);
+});
+
+test('选区页初始化各步耗时就绪后一次性上报，只有数字字段', async () => {
+  const h = await harness({ diagnostic: true });
+  const row = h.traces.find(x => x.event === 'selection-timing');
+  assert.ok(row);
+  assert.equal(typeof row.fields.initMs, 'number');
+  assert.equal(typeof row.fields.readyMs, 'number');
+  assert.equal(typeof row.fields.totalMs, 'number');
+  assert.doesNotMatch(JSON.stringify(row), /dataUrl|fingerprint/);
+});
+test('大帧先用半分辨率预览亮窗，高清整帧在后台换上，像素尺寸不受预览影响', async () => {
+  let releaseSharp;
+  const sharpGate = new Promise(resolve => { releaseSharp = resolve; });
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 40, height: 30 }, sharpGate });
+  // 亮窗时只用 1/4 大小的预览图，不等高清。
+  assert.deepEqual(h.canvasPutSizes, [[20, 15]]);
+  assert.ok(h.traces.find(x => x.event === 'selection-timing'));
+  assert.equal(h.traces.find(x => x.event === 'selection-sharp'), undefined, '高清还没回来时不报完成');
+  // 尺寸提示按冻结帧的真实像素算，不因画布只有一半大而缩半。
+  h.drag(100, 100, 400, 300);
+  assert.match(h.nodes.hint.textContent, /12 × 8 像素/);
+  releaseSharp();
+  await tick(); await tick(); await tick();
+  assert.deepEqual(h.canvasPutSizes, [[20, 15], [40, 30]]);
+  const sharp = h.traces.find(x => x.event === 'selection-sharp');
+  assert.ok(sharp && typeof sharp.fields.totalMs === 'number');
+  assert.equal(h.nodes['desktop-canvas'].width, 40);
 });
 
 for (const [name, start, end, expected] of [

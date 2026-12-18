@@ -530,7 +530,8 @@
   };
 
   // 完成度：目标自己有文字，或被一条“文字非空且两端有效”的关系覆盖，就算已经说明过。
-  // 两个空框配一条“两处颜色一致”可以完成；没被任何说明覆盖的空目标、以及空关系都算未完成。
+  // 关系说明是选填：空关系本身不算未完成，也不拦导出；
+  // 真缺字的是它两端那些没拿到正文、又没被任何有效关系覆盖的目标，直接点名那些意见与位置。
   function pendingOf(group) {
     const notes = Array.isArray(group?.notes) ? group.notes : [];
     const relations = Array.isArray(group?.relations) ? group.relations : [];
@@ -558,10 +559,6 @@
         pending.push({ kind: 'target', noteId: note.id, targetId: target.id, noteNumber: noteIndex + 1,
           label: `意见${noteIndex + 1} 的 ${targetLabelOf((group.images || []).find(item => item.id === target.imageId), target, imageNumber)}` });
       }
-    });
-    relations.forEach((relation, index) => {
-      if (typeof relation.text === 'string' && relation.text.trim()) return;
-      pending.push({ kind: 'relation', relationId: relation.id, relationNumber: index + 1, label: `关系${index + 1}` });
     });
     return pending;
   }
@@ -599,7 +596,8 @@
       relations.forEach((relation, index) => {
         const ends = relation.ends.map(end => endpointLabelOf(group, end, imageNumber));
         lines.push(`关系${index + 1}（两处有关：${ends[0]} ↔ ${ends[1]}）`);
-        lines.push(relation.text.trim() ? relation.text : '（这条关系还没有写说明）');
+        // 只说用户写过的字：空关系照样保留编号、类型与两端，不垫一句“还没有写说明”的占位。
+        if (typeof relation.text === 'string' && relation.text.trim()) lines.push(relation.text);
         lines.push('');
       });
     }
@@ -672,7 +670,7 @@
     }
     const noteNumber = new Map(frozen.notes.map((note, index) => [note.id, index + 1]));
     const imageNumber = new Map(frozen.images.map((image, index) => [image.id, index + 1]));
-    // 成品导出不冒充“写完”：还有没被说明覆盖的空目标、或空关系，就明确列出缺哪几处。
+    // 成品导出不冒充“写完”：还有没被说明覆盖的空目标（空关系本身不算），就明确列出缺哪几处。
     const pending = pendingOf(frozen);
     if (pending.length) fail(`${pendingMessageOf(pending)}。草稿已经存着，补好再导出。`);
     const payload = buildNotesText(frozen, { now });
@@ -798,8 +796,9 @@
         restyled.push({ text: `关系${relationIndex + 1}（两处有关）`, kind: 'heading' });
         const ends = relation.ends.map(end => endpointLabelOf(frozen, end, imageNumber));
         for (const row of textLines(`两端：${ends[0]} ↔ ${ends[1]}`, cols)) restyled.push({ text: row, kind: 'meta' });
-        for (const row of textLines(relation.text.trim() ? relation.text : '（还没有写关系说明）', cols)) {
-          restyled.push({ text: row, kind: 'body' });
+        // 空关系只留“关系N（两处有关）+ 两端”：不写空说明占位，也不让字串漏成 undefined。
+        if (typeof relation.text === 'string' && relation.text.trim()) {
+          for (const row of textLines(relation.text, cols)) restyled.push({ text: row, kind: 'body' });
         }
       });
       // 总体说明只挂在本组最后一张图，避免每张都重复一遍。

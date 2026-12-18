@@ -69,27 +69,46 @@ test('提取文字图内与留白均用十字框选光标，空格平移仍优�
 });
 
 // —— 精确造型 ——
-test('笔/直线光标：细笔尖 (5,25)、两 path 白底+墨绿、同 path 同 fill，圆头圆角', async () => {
+test('笔/直线光标：木铅笔横着画好再转 -45°，笔尖热点 (6,26)，白底描边 + 墨绿轮廓 + 橡皮头', async () => {
   const h = harness();
   await h.open();
   h.tool('pen');
   const pen = parseCursor(h.hoverSource(120, 120));
   assert.ok(pen, '笔工具必须是自定义 SVG 指针');
-  assert.equal(pen.hot, '5 25', '热点是笔尖');
+  assert.equal(pen.hot, '6 26', '热点是木铅笔尖');
   assert.equal(pen.fallback, 'default', '笔的普通回退');
   assert.match(pen.svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="32" height="32" viewBox="0 0 32 32">/);
-  const body = 'M5 25L7 18L22 3L27 8L12 23Z M7 18L12 23M20 5L25 10';
-  assert.ok(pen.svg.includes(`<path d="${body}" fill="#f3f8ed" stroke="#fff" stroke-width="3.35" stroke-linejoin="round" stroke-linecap="round"/>`),
-    '白底描边宽度 = 主线 + 2.2');
-  assert.ok(pen.svg.includes(`<path d="${body}" fill="#f3f8ed" stroke="#244e43" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>`),
-    '主线墨绿、与白底同 path 同 fill');
-  assert.ok(pen.svg.includes('<path d="M5 25L7 18L12 23Z" fill="#244e43"/>'), '笔尖墨块');
-  assert.ok(pen.svg.includes('<path d="M11 18L20 9" stroke="#9ab49e" stroke-width="1.1"/>'), '笔杆高光');
+  assert.ok(pen.svg.includes('<g transform="rotate(-45 16 16)">'), '横着画好再转 -45°');
+  assert.ok(pen.svg.includes('<g fill="#fff" stroke="#fff" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">'), '白底描边打底');
+  assert.ok(pen.svg.includes('<path d="M2 16L10 11V21Z" fill="#f3d9a2"/>'), '木头笔尖锥');
+  assert.ok(pen.svg.includes('<path d="M2 16L5.2 14.4V17.6Z" fill="#244e43" stroke-width=".7"/>'), '笔芯墨块');
+  assert.ok(pen.svg.includes('<rect x="10" y="11" width="17" height="10" rx=".8" fill="#f1dfa6"/>'), '暖木色笔杆');
+  assert.ok(pen.svg.includes('<path d="M11.5 13.8H25.5" fill="none" stroke="#bda063" stroke-width=".9"/>'), '笔杆棱线');
+  assert.ok(pen.svg.includes('<rect x="26.5" y="11" width="2.4" height="10" fill="#a8cbb9"/>'), '金属箍');
+  assert.ok(pen.svg.includes('<rect x="28.9" y="12" width="2.2" height="8" rx="1.1" fill="#e8a3ab"/>'), '橡皮头');
   // 直线与笔共用同一套指针。
   h.tool('line');
   assert.equal(h.hoverSource(120, 120), h.q('.ie-scroll').style.cursor);
   const line = parseCursor(h.hoverSource(120, 120));
   assert.deepEqual(line, pen, 'line 与 pen 完全一致');
+});
+
+test('马克笔使用圆头软头笔：热点 (7,25)，暖杏色圆笔尖，切回直线恢复木铅笔', async () => {
+  const h = harness();
+  await h.open();
+  h.tool('line');
+  const line = parseCursor(h.hoverSource(120, 120));
+  h.tool('marker');
+  const marker = parseCursor(h.hoverSource(120, 120));
+  assert.notDeepEqual(marker, line);
+  assert.equal(marker.hot, '7 25');
+  assert.equal(marker.fallback, 'default');
+  assert.ok(marker.svg.includes('<g transform="rotate(-45 16 16)">'), '横着画好再转 -45°');
+  assert.ok(marker.svg.includes('<circle cx="6.4" cy="16" r="3.8" fill="#e9b089"/>'), '暖杏色圆笔尖');
+  assert.ok(marker.svg.includes('<rect x="8.5" y="11.8" width="18" height="8.4" rx="2.4" fill="#f6eedb"/>'), '奶油色笔杆');
+  assert.ok(marker.svg.includes('<rect x="21" y="11.8" width="3" height="8.4" fill="#cfe2d5" stroke="none"/>'), '薄荷色环');
+  h.tool('line');
+  assert.deepEqual(parseCursor(h.hoverSource(120, 120)), line);
 });
 
 test('矩形/框批注光标：定位点 (8,8) + 空心框；箭头是定位点 + 小箭头', async () => {
@@ -282,4 +301,14 @@ test('换光标不改绘图：矩形落点与批注落点仍按源坐标', async
   const marker = h.q('.ie-marker');
   assert.ok(marker, '点批注仍落在原处');
   assert.deepEqual(JSON.parse(JSON.stringify(h.editor.outputSize)), { width: 400, height: 300 });
+});
+
+test('马赛克笔刷是指示方形像素框：方框 + 中心十字，随笔刷大小缩放', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'renderer/image-editor.css'), 'utf8');
+  assert.match(css, /\.ie-brush-cursor\{[^}]*border:1\.5px solid white[^}]*border-radius:4px[^}]*box-shadow:0 0 0 1\.5px #244e43,inset 0 0 0 1\.5px #244e43\}/,
+    '方框用白边加内外墨绿框');
+  assert.match(css, /\.ie-brush-cursor::before,\.image-editor \.ie-brush-cursor::after\{[^}]*content:''[^}]*background:#244e43[^}]*box-shadow:0 0 0 1px white\}/, '中心十字用两条伪元素');
+  assert.match(css, /\.ie-brush-cursor::before\{[^}]*width:22%;height:6%/, '横条按笔刷大小缩放');
+  assert.match(css, /\.ie-brush-cursor::after\{[^}]*width:6%;height:22%/, '竖条按笔刷大小缩放');
+  assert.doesNotMatch(css, /\.ie-brush-cursor\{[^}]*border-radius:50%/, '不再是圆圈');
 });

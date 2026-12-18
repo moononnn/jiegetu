@@ -5,6 +5,15 @@ function diagnostic(name, fields = {}) {
 window.addEventListener?.('error', event => diagnostic('renderer-error', { errorName: event.error?.name || 'Error', errorMessage: event.message }));
 window.addEventListener?.('unhandledrejection', event => diagnostic('renderer-error', { errorName: event.reason?.name || 'Error', errorMessage: event.reason?.message || 'Unhandled rejection' }));
 const image = document.querySelector('#desktop');
+const desktopCanvas = document.querySelector('#desktop-canvas') || null;
+// 冻结帧优先画在 canvas（原始 RGBA 直传），老路径（dataUrl/bmpBytes）仍走 img。
+let pixelsCanvas = null;
+const surface = () => pixelsCanvas || image;
+const surfaceWidth = () => (pixelsCanvas ? pixelsCanvas.width : image.naturalWidth);
+const surfaceHeight = () => (pixelsCanvas ? pixelsCanvas.height : image.naturalHeight);
+// 像素尺寸以冻结帧为准：半分辨率预览先亮窗时画布只有一半大，不能拿画布尺寸当真实像素数。
+const pixelWidth = () => (windowFrame && windowFrame.width > 0 ? windowFrame.width : surfaceWidth());
+const pixelHeight = () => (windowFrame && windowFrame.height > 0 ? windowFrame.height : surfaceHeight());
 const box = document.querySelector('#box');
 const veil = document.querySelector('#veil');
 const hint = document.querySelector('#hint');
@@ -195,7 +204,7 @@ let windowFrame, windowRegions = [], hoverCandidate, candidateDown;
 // A late MSAA detail result is only queued here. Applying it straight away would let a click
 // pick a region the user never saw hovered, so the visible fallback stays authoritative until a
 // fresh pointer move adopts the new table.
-let pendingWindowRegionDetail, pendingVisualPanels, pendingVisualControls;
+let pendingWindowRegionDetail, pendingWindowRegionsBase, pendingVisualPanels, pendingVisualControls;
 let visualPanels = [], visualControls = [];
 // The page goes away with the selection window: stop the frame worker with it.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -301,9 +310,16 @@ function sampleWindow(rect) {
   const scale = Math.min(1, 768 / Math.max(rect.width, rect.height));
   const w = Math.round(rect.width * scale), h = Math.round(rect.height * scale);
   canvas.width = w; canvas.height = h;
-  const sx = image.naturalWidth / frame.width, sy = image.naturalHeight / frame.height;
-  ctx.drawImage(image, (rect.x-frame.x)*sx, (rect.y-frame.y)*sy, rect.width*sx, rect.height*sy, 0, 0, w, h);
-  return { data: ctx.getImageData(0, 0, w, h).data, w, h };
+  const sx = surfaceWidth() / frame.width, sy = surfaceHeight() / frame.height;
+  try {
+    ctx.drawImage(surface(), (rect.x-frame.x)*sx, (rect.y-frame.y)*sy, rect.width*sx, rect.height*sy, 0, 0, w, h);
+    return { data: ctx.getImageData(0, 0, w, h).data, w, h };
+  } catch {
+    return null; // A failed sample must not discard other windows' results.
+  } finally {
+    // Release the sample canvas backing store as soon as the pixels are read.
+    canvas.width = 0; canvas.height = 0;
+  }
 }
 // Map a sample space box back to screen space.
 function sampleBoxToScreen(box, rect, w, h) {
@@ -312,17 +328,49 @@ function sampleBoxToScreen(box, rect, w, h) {
     height: Math.round((box.y+box.height)*rect.height/h)-y };
 }
 // Use the frozen frame. Skip clipped or substantially covered windows so another
-// window's borders cannot become separator candidates for this one.
-function findVisualPanels() {
-  const detect = globalThis.detectPanelRegions, frame = windowFrame;
-  if (typeof detect !== 'function' || !frame || frame.width < 1 || frame.height < 1 || !image.naturalWidth || !image.naturalHeight) return;
-  const panels = [];
-  for (const { index, rect } of visualSampleWindows()) {
+// window's borders cannot become separator candidates for this one. Panels and controls
+// share one sample per candidate: the synchronous panel detector only reads the pixels,
+// then the same buffer is transferred to the worker (no pixel cache, nothing returned).
+function findVisualCandidates() {
+  const detectPanel = globalThis.detectPanelRegions, frame = windowFrame;
+  if (!frame || frame.width < 1 || frame.height < 1 || !surfaceWidth() || !surfaceHeight()) return;
+  const panelsSupported = typeof detectPanel === 'function';
+  const controlsSupported = typeof Worker === 'function';
+  if (!panelsSupported && !controlsSupported) return;
+  const windows = visualSampleWindows();
+  if (!windows.length) return;   // no candidates: no worker, no sampling
+  const panels = panelsSupported ? [] : null;
+  let worker = null, workerStopped = false, next = 0;
+  const step = () => {
+    if (worker && worker !== controlWorker) { workerStopped = true; worker = null; }
+    const { index, rect } = windows[next++];
     const sample = sampleWindow(rect);
-    if (!sample) continue;
-    panels[index] = detect(sample.data, sample.w, sample.h).map(box => sampleBoxToScreen(box, rect, sample.w, sample.h));
-  }
-  pendingVisualPanels = panels;
+    if (sample) {
+      if (panels) {
+        try {
+          const boxes = detectPanel(sample.data, sample.w, sample.h);
+          if (Array.isArray(boxes)) panels[index] = boxes.map(box => sampleBoxToScreen(box, rect, sample.w, sample.h));
+        } catch { /* panel failure leaves this window to MSAA and controls */ }
+      }
+      if (controlsSupported && !workerStopped && sample.data && sample.data.buffer && sample.data.length) {
+        try {
+          if (!worker) worker = ensureControlWorker();
+          if (worker) {
+            const id = ++controlRequestId;
+            controlRequests.set(id, { index, rect, w: sample.w, h: sample.h });
+            try {
+              // The sample buffer moves to the worker instead of being copied.
+              worker.postMessage({ id, width: sample.w, height: sample.h, buffer: sample.data.buffer }, [sample.data.buffer]);
+            } catch { controlRequests.delete(id); }
+          }
+        } catch { /* worker creation or hand-off failure keeps panels */ }
+      }
+    }
+    if (next < windows.length) setTimeout(step, 0);
+    else if (panels) pendingVisualPanels = panels;
+  };
+  // First candidate runs in the caller's tick (same as the old panel pass); further ones yield.
+  step();
 }
 // Control sized rectangles (inputs, cards) from the same frozen frame: a window may have no
 // accessibility provider at all. The geometry work runs in a worker, so the renderer keeps
@@ -358,27 +406,6 @@ function ensureControlWorker() {
   } catch { controlWorker = null; }
   return controlWorker;
 }
-function findVisualControls() {
-  const worker = ensureControlWorker();
-  if (!worker) return;   // no worker: no synchronous detector fallback in production
-  const windows = visualSampleWindows();
-  let next = 0;
-  const step = () => {
-    if (worker !== controlWorker || next >= windows.length) return;
-    const { index, rect } = windows[next++];
-    const sample = sampleWindow(rect);
-    if (sample && sample.data && sample.data.buffer && sample.data.length) {
-      const id = ++controlRequestId;
-      controlRequests.set(id, { index, rect, w: sample.w, h: sample.h });
-      try {
-        // The sample buffer moves to the worker instead of being copied.
-        worker.postMessage({ id, width: sample.w, height: sample.h, buffer: sample.data.buffer }, [sample.data.buffer]);
-      } catch { controlRequests.delete(id); }
-    }
-    if (next < windows.length) setTimeout(step, 0);
-  };
-  setTimeout(step, 0);
-}
 function paintSelection(r) {
   box.style.left = `${r.x}px`; box.style.top = `${r.y}px`;
   box.style.width = `${r.width}px`; box.style.height = `${r.height}px`;
@@ -408,6 +435,8 @@ let committing = false;
 let exitPending = false;
 // GIF 录制：只有用户点按钮后才让主进程开始实时采屏；本页不碰录制窗口，也不做直播预览。
 let recording = false;
+// 视频录制准备中（工具条已收起、在等浮条上点「开始」）：Esc 等同浮条上的「取消」。
+let videoPreparing = false;
 // 圆角复制开关：只对普通 raw 成图有效；长图/编辑文档隐藏且永不传 true。
 // 初始勾选状态跟设置里的「截图默认带圆角」走；用户当次改过就只影响当次。
 let roundedDefault = false;
@@ -425,7 +454,7 @@ let initialHint = '拖动框选 · Esc 退出';
 const HOVER_HINT = '自动选区 · 点击固定 · 拖动重选 · Shift 手动 · Esc 退出';
 const point = event => ({ x: Math.max(0, Math.min(innerWidth, event.clientX)),
   y: Math.max(0, Math.min(innerHeight, event.clientY)) });
-const dimensions = () => `${Math.round(rect.width * image.naturalWidth / innerWidth)} × ${Math.round(rect.height * image.naturalHeight / innerHeight)} 像素`;
+const dimensions = () => `${Math.round(rect.width * pixelWidth() / innerWidth)} × ${Math.round(rect.height * pixelHeight() / innerHeight)} 像素`;
 function releasePointer() {
   const released = pointerId;
   pointerId = undefined;
@@ -552,7 +581,8 @@ function placeDesktopChrome() {
   const room = Math.max(160, host.right - host.x - 32);
   hint.style.maxWidth = `${Math.min(room, innerWidth - 32)}px`;
   hint.style.left = `${(host.x + host.right) / 2}px`;
-  hint.style.top = `${host.y + 18}px`;
+  // 位置走 CSS 变量：长截图提示在 top:18px 时，样式表要能把它往下推开。
+  document.body.style.setProperty?.('--hint-top', `${host.y + 18}px`);
   hint.style.transform = 'translateX(-50%)';
   if (!viewer.hidden) fitPanelToScreen(viewer);
 }
@@ -673,12 +703,82 @@ async function requestExit(source) {
     updateActions();
   }
 }
+// 读冻结帧响应体：分块读能记下第一块什么时候到、一共几块（只记数字），
+// 读不到分块能力就退回整块 arrayBuffer。
+async function readFrameBody(response, timing, startedAt, now) {
+  const reader = response.body?.getReader?.();
+  if (!reader) return response.arrayBuffer();
+  const parts = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (parts.length === 0) timing.firstChunkMs = Math.round(now() - startedAt);
+    parts.push(value);
+    length += value.length;
+  }
+  timing.chunks = parts.length;
+  timing.lastChunkMs = Math.round(now() - startedAt);
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) { out.set(part, offset); offset += part.length; }
+  return out.buffer;
+}
+// 读一张 RGBA 原始像素帧，校验字节数后整张画进桌面画布（canvas 由 CSS 铺满窗口，
+// 半分辨率预览会被等比放大显示）。
+async function drawRgbaFrame(url, pixelW, pixelH, timing, timeNow) {
+  const fetchAt = timeNow();
+  const response = await fetch(url, { cache: 'no-store' });
+  if (!response || !response.ok) throw new Error('冻结帧读取失败');
+  timing.fetchMs = Math.round(timeNow() - fetchAt);
+  const bufferAt = timeNow();
+  const buffer = await readFrameBody(response, timing, bufferAt, timeNow);
+  timing.bufferMs = Math.round(timeNow() - bufferAt);
+  if (!desktopCanvas || !(pixelW > 0) || !(pixelH > 0) || buffer.byteLength !== pixelW * pixelH * 4) {
+    throw new Error('冻结帧数据不完整');
+  }
+  desktopCanvas.width = pixelW; desktopCanvas.height = pixelH;
+  const pixelsCtx = desktopCanvas.getContext('2d');
+  if (!pixelsCtx) throw new Error('画布不可用');
+  const putAt = timeNow();
+  pixelsCtx.putImageData(new ImageData(new Uint8ClampedArray(buffer), pixelW, pixelH), 0, 0);
+  timing.putMs = Math.round(timeNow() - putAt);
+  desktopCanvas.hidden = false;
+  image.hidden = true;
+  pixelsCanvas = desktopCanvas;
+}
+// 预览帧先亮窗，高清整帧到达后整张换上去；失败或会话已关就保留预览，不影响框选。
+async function upgradeSharpFrame(url, pixelW, pixelH, timeNow) {
+  const startedAt = timeNow();
+  const timing = {};
+  try {
+    await drawRgbaFrame(url, pixelW, pixelH, timing, timeNow);
+    timing.totalMs = Math.round(timeNow() - startedAt);
+    diagnostic('selection-sharp', timing);
+  } catch { /* 保留预览帧 */ }
+}
 (async () => {
   let errorCode = 'selection-init';
+  // 初始化各步耗时：只用 performance.now() 差值（整数毫秒），就绪后一次性上报。
+  const timeNow = () => (typeof performance !== 'undefined' && typeof performance?.now === 'function') ? performance.now() : 0;
+  const t0 = timeNow();
+  const timing = {};
   try {
     const payload = await window.selection.init();
+    timing.initMs = Math.round(timeNow() - t0);
     errorCode = 'image-decode';
-    if (payload.bmpBytes) {
+    const pixelW = payload.windowFrame ? payload.windowFrame.width : 0, pixelH = payload.windowFrame ? payload.windowFrame.height : 0;
+    if (payload.pixelsUrl) {
+      // 冻结帧走进程内资源协议直传原始 RGBA，不编码 PNG、不过 base64，直接画入 canvas。
+      // 整帧够大时先取半分辨率预览把选区窗尽快亮出来，高清整帧到了再换上去。
+      const previewW = payload.previewUrl ? Math.floor(pixelW / 2) : 0;
+      const previewH = payload.previewUrl ? Math.floor(pixelH / 2) : 0;
+      if (previewW > 0 && previewH > 0) {
+        await drawRgbaFrame(payload.previewUrl, previewW, previewH, timing, timeNow);
+      } else {
+        await drawRgbaFrame(payload.pixelsUrl, pixelW, pixelH, timing, timeNow);
+      }
+    } else if (payload.bmpBytes) {
       // 直接收原图字节做 Blob，省掉一长串 base64 data URL 的解析；解码完立刻回收。
       const blobUrl = URL.createObjectURL(new Blob([payload.bmpBytes], { type: 'image/bmp' }));
       image.src = blobUrl;
@@ -706,13 +806,18 @@ async function requestExit(source) {
       document.body.classList.add('desktop-mode');
       syncLongCaptureState();
     }
+    const readyAt = timeNow();
     await window.selection.ready();
     ready = true;
-    if (typeof globalThis.detectPanelRegions === 'function') setTimeout(() => {
-      try { findVisualPanels(); } catch { /* visual fallback is optional */ }
-    }, 0);
-    if (typeof Worker === 'function') setTimeout(() => {
-      try { findVisualControls(); } catch { /* visual fallback is optional */ }
+    timing.readyMs = Math.round(timeNow() - readyAt);
+    timing.totalMs = Math.round(timeNow() - t0);
+    diagnostic('selection-timing', timing);
+    // 预览帧已经上屏后再去取高清整帧，不跟亮窗那两帧抢渲染。
+    if (payload.pixelsUrl && payload.previewUrl && pixelW > 0 && pixelH > 0) {
+      upgradeSharpFrame(payload.pixelsUrl, pixelW, pixelH, timeNow);
+    }
+    if (typeof globalThis.detectPanelRegions === 'function' || typeof Worker === 'function') setTimeout(() => {
+      try { findVisualCandidates(); } catch { /* visual fallback is optional */ }
     }, 0);
     // The bounded native MSAA query may still be pending. Pull only after ready and queue the
     // result: the table is adopted by the next eligible pointer move, never by a late repaint.
@@ -721,6 +826,14 @@ async function requestExit(source) {
         if (ready && Array.isArray(patches) && patches.length) pendingWindowRegionDetail = patches;
       }).catch(() => {});
     } catch { /* optional detail failure keeps the fast fallback and is deliberately silent */ }
+    // 基准窗口候选还在后台查时选区窗已经先亮了：到齐后整表拉回，下一次合格移动采用。
+    if (payload.windowRegionsPending === true) {
+      try {
+        Promise.resolve(window.selection.windowRegionsBase?.()).then(rows => {
+          if (ready && Array.isArray(rows) && rows.length) pendingWindowRegionsBase = rows;
+        }).catch(() => {});
+      } catch { /* optional late base keeps manual drag */ }
+    }
     updateActions();
     if (desktopMode) {
       // ready 之后窗口才定到 union 尺寸，视口比例可能变，重投影并重算长图入口。
@@ -773,6 +886,15 @@ document.addEventListener('pointermove', event => {
     // Adopt a queued detail result here and only here: no fixed rectangle, no manual Shift, no
     // editor document and no viewer, so this move can show the new table without contradicting
     // a selection the user already made from the visible fallback.
+    if (pendingWindowRegionsBase && !rect && !event.shiftKey && !longToken && !editorDocument) {
+      const before = initialHint;
+      windowRegions = pendingWindowRegionsBase; pendingWindowRegionsBase = undefined;
+      if (windowRegions.length) {
+        initialHint = '点击选窗口 · 拖动框选 · Shift 手动 · Esc 退出';
+        if (hint.textContent === before) hint.textContent = initialHint;
+      }
+      try { findVisualCandidates(); } catch { /* visual fallback is optional */ }
+    }
     if (pendingVisualPanels && !rect && !event.shiftKey && !longToken && !editorDocument) {
       visualPanels = pendingVisualPanels; pendingVisualPanels = undefined;
     }
@@ -821,15 +943,18 @@ function cancelSelectionGesture(event) {
 document.addEventListener('pointercancel', cancelSelectionGesture);
 document.addEventListener('lostpointercapture', event => { if (pointerId !== undefined) cancelSelectionGesture(event); });
 window.addEventListener?.('blur', () => { stopViewerDrag(); cancelSelectionGesture(); });
-// 录制取消后主进程会把选区页重新亮出来：恢复工具条，让用户能重选或再录一次。
-window.addEventListener?.('focus', () => {
+// 录制取消后主进程会把选区页重新亮出来并调 window.selectionRecordingEnded：恢复工具条，让用户能重选或再录一次。
+// 不用 window focus：准备阶段点一下选区窗也会触发 focus，会把正在等的录制状态误重置。
+window.selectionRecordingEnded = () => {
   if (!recording) return;
   recording = false;
+  videoPreparing = false;
   committing = false;
+  toolbar.hidden = false;
   save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
   updateActions();
   hint.textContent = '已退出录制，可以重新选择或再录一次';
-});
+};
 document.addEventListener('contextmenu', event => {
   event.preventDefault();
   if (!ready || committing || exitPending || editLocked() || !viewer.hidden) return;
@@ -855,6 +980,16 @@ document.addEventListener('keydown', event => {
   }
   // 退出确认期间不接任何快捷键：结果回来前不能重框、重开、提交或二次申请。
   if (exitPending) { if (['Escape', 'Enter', ' '].includes(event.key)) event.preventDefault(); return; }
+  // 视频准备阶段工具条已收起、本页鼠标都不接：Esc 等同浮条的「取消」，
+  // 让主进程收掉这一轮录制并调 selectionRecordingEnded 把工具条放回来。
+  if (videoPreparing && event.key === 'Escape') {
+    event.preventDefault();
+    if (event.repeat) return;
+    const cancelVideo = window.selection?.cancelVideo;
+    if (typeof cancelVideo !== 'function') return;
+    Promise.resolve(cancelVideo()).catch(() => {});
+    return;
+  }
   if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
     if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
         !ready || committing || origin || !rect || longToken || editorDocument || !viewer.hidden || editLocked() ||
@@ -987,6 +1122,9 @@ async function startVideoRecording(event) {
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
     });
     if (result?.started !== true) throw new Error('录制没有开始，请重试');
+    // 进入录制准备：收起本页工具条，屏上保留选区框与蒙版，等用户在浮条上点「开始」。
+    videoPreparing = true;
+    toolbar.hidden = true;
     hint.textContent = '视频录制已准备 · 请在指示条选择声音并开始';
   } catch (error) {
     recording = false;

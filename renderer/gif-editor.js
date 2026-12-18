@@ -3,7 +3,7 @@
   'use strict';
   window.createGifEditor = function ({ root, bridge, onClose = () => {}, onStatus = () => {} }) {
     // 上面是播放定位，下面是片段条：定位只动播放头，片段只用来选和删，两件事不再混在一根条上。
-    root.innerHTML = `<div class="ge-image"></div><section class="ge-time" aria-label="GIF 播放定位与片段"><p>标记固定位置，对保留的全部帧生效；移动隐私可能遮漏，优先纯色遮盖</p><div class="ge-row"><button data-ge="play">播放</button><button data-ge="prev">上一帧</button><button data-ge="next">下一帧</button><output data-ge="position"></output><output data-ge="duration"></output></div><div class="ge-timeline"><div class="ge-track" data-ge="rail"><input data-ge="seek" type="range" min="0" step="10" value="0" aria-label="播放位置"><span class="ge-pick" data-ge="pick" hidden></span><div class="ge-cut-layer" data-ge="cutLayer" aria-hidden="true"></div><span class="ge-playhead" data-ge="playhead"></span></div><p class="ge-caption">播放定位：紫红短线是切分点，黑线是播放位置；拖动只定位，播放整段内容</p></div><div class="ge-row"><button data-ge="split" title="在播放头处切一刀">切分</button><button data-ge="remove" title="删除下方选中的片段">删除片段</button><button data-ge="undo" title="只撤销时间编辑（切分/删段），画笔、马赛克与空间裁切不受影响">撤销</button><button data-ge="redo" title="只重做时间编辑（切分/删段），画笔、马赛克与空间裁切不受影响">重做</button><button data-ge="cancel" hidden>取消生成</button></div><div class="ge-segments-block"><p class="ge-caption">片段：点一块选中后可删除；宽度示意，实际时长见标签</p><div class="ge-segments" data-ge="segments" role="group" aria-label="片段列表"></div></div><p data-ge="status" role="status"></p></section>`;
+    root.innerHTML = `<header class="ge-titlebar"><div class="ge-titlebar-drag"><span class="ge-titlebar-text">GIF 剪辑</span><span class="ge-titlebar-meta" data-ge="meta">正在读取…</span></div><button class="ge-titlebar-action" type="button" data-ge="close" title="关闭（Esc）" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button></header><main class="ge-main"><div class="ge-image"></div><section class="ge-time" aria-label="GIF 剪辑时间轴"><div class="ge-row ge-transport" role="group" aria-label="播放"><button data-ge="play">播放</button><button data-ge="prev">上一帧</button><button data-ge="next">下一帧</button><output data-ge="position"></output><output data-ge="duration"></output></div><div class="ge-timeline"><div class="ge-track" data-ge="rail"><input data-ge="seek" type="range" min="0" step="10" value="0" aria-label="播放位置"><span class="ge-pick" data-ge="pick" hidden></span><div class="ge-cut-layer" data-ge="cutLayer" aria-hidden="true"></div><span class="ge-playhead" data-ge="playhead"></span></div></div><div class="ge-row ge-actions" role="group" aria-label="裁剪"><button data-ge="split" title="在播放头处切一刀">切分</button><button data-ge="remove" title="删除下方选中的片段">删除片段</button><button data-ge="undo" title="只撤销时间编辑（切分/删段），画笔、马赛克与空间裁切不受影响">撤销</button><button data-ge="redo" title="只重做时间编辑（切分/删段），画笔、马赛克与空间裁切不受影响">重做</button><button data-ge="cancel" hidden>取消生成</button></div><div class="ge-segments-block"><div class="ge-segments" data-ge="segments" role="group" aria-label="片段列表"></div></div><p class="ge-caption">拖时间轴定位 · 切分在播放头处落刀 · 点一块片段选中后可删除</p></section><p data-ge="status" class="ge-status" role="status"></p></main>`;
     const $ = name => root.querySelector(`[data-ge="${name}"]`);
     const imageRoot=root.querySelector('.ge-image');
     let decoder=null, timeline=null, sourceId=null, epoch=0, index=0, head=0;
@@ -14,7 +14,7 @@
     let past=[], future=[];
     let opening=false, active=false, running=false, ticker=0, wanted=0, seekRevision=0, playRevision=0, playOrigin=0, chain=Promise.resolve(), job=null, pendingFrame=-1, pendingClock=false;
     const status = text => { $('status').textContent=text; onStatus(text); };
-    const editor=window.createImageEditor({ root:imageRoot, animation:true, onCommit:()=>exportGif(), onClose:()=>close(),
+    const editor=window.createImageEditor({ root:imageRoot, animation:true, fitOnOpen:'image', onCommit:()=>exportGif(), onClose:()=>close(),
       // 画笔/裁切/忙碌/取消都会走图片编辑器的 sync，这里只跟着刷新时间栏，不回写编辑器、也不递归。
       onStateChange:()=>refreshFromEditor() });
     const grid = ms => Math.max(0, Math.round(Number(ms)/10)*10);
@@ -117,6 +117,7 @@
     function sync() {
       if (!timeline) return;
       const total=durationMs();
+      $('meta').textContent=`${timeline.width} × ${timeline.height} 像素 · ${(total/1000).toFixed(2)} 秒`;
       $('seek').max=total-10; $('seek').value=head;
       $('seek').setAttribute('aria-valuetext',`${(head/1000).toFixed(2)}秒`);
       $('playhead').style.left=`${head/total*100}%`;
@@ -393,6 +394,7 @@
     $('undo').addEventListener('click',undoTime);
     $('redo').addEventListener('click',redoTime);
     $('cancel').addEventListener('click',cancelExport);
+    $('close').addEventListener('click',()=> { void close(); });
     root.querySelector('.ge-time').addEventListener('keydown',event=> {if(event.key==='Escape') {event.preventDefault();event.stopPropagation(); if(job) cancelExport(); else void close();}});
     window.addEventListener('blur',()=> { if(running) pause(); });
     window.addEventListener('beforeunload',()=>reset());

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>webprobe</title></head>
+<body style="font:14px system-ui;padding:16px">
+<h1 id="h">pending</h1>
+<script>
+(async () => {
+  const h = document.getElementById('h');
+  const out = [];
+  for (const m of ['probe.ping', 'probe.Ping', 'Probe.ping']) {
+    try {
+      out.push(m + ' -> ' + JSON.stringify(await window.mygo.runtime.call(m, '世界')));
+    } catch (e) { out.push(m + ' !! ' + e); }
+  }
+  out.push('platform=' + window.mygo.runtime.platform);
+  h.textContent = out.join(' | ');
+})();
+</script>
+</body>
+</html>

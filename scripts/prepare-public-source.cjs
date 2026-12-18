@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 // —— 白名单：只有这些路径会被复制 ——
-const CODE_DIRS = ['main', 'renderer', 'core', 'scripts', 'test'];
+const CODE_DIRS = ['main', 'renderer', 'core', 'scripts', 'test', 'goapp'];
 const NATIVE_SOURCE = /^native\/[^/]+\.cs$/;
 const ASSET_FILES = new Set([
   'assets/app-icon.png', 'assets/app-icon.ico', 'assets/tray-scroll.png',
@@ -27,9 +27,11 @@ const ROOT_FILES = new Set([
   'THIRD-PARTY-NOTICES.md', 'LICENSE'
 ]);
 const DOC_FILES = new Set(['docs/BUILDING.md', 'docs/RELEASE_CHECKLIST.md']);
+const TOOL_FILES = new Set(['tools/verify-go-setup.py', 'tools/check-gif-trail.cs']);
 // 安装器的图与自定义脚本：它们是构建安装包必需的东西，不导出的话
 // 别人从公开源码打出来的安装包就是默认那张白脸，卸载也不会清开机自启。
 const BUILD_FILES = new Set([
+  'build/go-installer.nsi',
   'build/installer.nsh',
   'build/installerHeader.bmp',
   'build/installerSidebar.bmp',
@@ -38,6 +40,9 @@ const BUILD_FILES = new Set([
 // 开发机的诊断启动入口和只测这些入口的专用用例：本机保留，公开导出不带。
 // 不带入口就不该带它们对应的测试，否则公开目录里 npm test 会因缺被测文件而失败。
 // 逐个列确切路径，不用 diagnostic 这类词大面积过滤，免得误伤运行时排障模块。
+// 本机开发探针不进公开源码：goapp/cmd/winstyprobe 只用于窗口置顶/遮挡实验。
+// 前缀排除：这些目录下的文件无论是否入库都不导出。
+const EXCLUDED_PREFIXES = ['goapp/cmd/winstyprobe/'];
 const EXCLUDED_FILES = new Set([
   '启动截个图.cmd', '启动截个图（后台）.vbs',
   'scripts/diagnostic-launch.ps1',
@@ -47,10 +52,10 @@ const EXCLUDED_FILES = new Set([
   'test/msaa-uia-point.test.cjs'
 ]);
 // 白名单内的目录也可能混进构建产物，一律不复制。
-const BLOCKED_SUFFIX = /\.(exe|dll|node|asar|zip|7z|blockmap)$/i;
-// 既有仓 0.92.0 公开导出 264 个文件；录屏与视频剪辑加入后增长到 307。上限留出余量，
-// 但仍是防止准备目录无限膨胀的硬界，越界即拒绝生成。
-const MAX_FILES = 360;
+// .syso 是资源目标文件（二进制），公开源码不带它：缺它构建出的程序用默认图标，其余功能正常。
+const BLOCKED_SUFFIX = /\.(exe|dll|node|asar|zip|7z|blockmap|syso)$/i;
+// 旧 Electron 版公开导出 340 个文件；0.98.0 加上 goapp 的 Go 源码后约 600 个。上限留余量。
+const MAX_FILES = 660;
 
 // —— 隐私规则：只写通用形状，不嵌任何真实用户名、目录名或称呼 ——
 // 用户目录：先把每行归一成“小写 + 只用正斜杠”的 flat 再匹配，反斜杠与正斜杠两种写法都吃得下。
@@ -81,10 +86,12 @@ const BLOCKERS = [
 function isPublicPath(rel) {
   if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.includes('..')) return false;
   if (EXCLUDED_FILES.has(rel)) return false;
+  if (EXCLUDED_PREFIXES.some(prefix => rel.startsWith(prefix))) return false;
   if (BLOCKED_SUFFIX.test(rel)) return false;
   const top = rel.split('/')[0];
   if (CODE_DIRS.includes(top)) return true;
   if (NATIVE_SOURCE.test(rel)) return true;
+  if (TOOL_FILES.has(rel)) return true;
   if (ASSET_FILES.has(rel)) return true;
   if (BUILD_FILES.has(rel)) return true;
   if (ROOT_FILES.has(rel)) return true;
@@ -309,5 +316,5 @@ if (require.main === module) {
 
 module.exports = {
   select, scan, detect, prepare, listCandidates, assertNoSymlinks, isPublicPath, timestamp,
-  BLOCKERS, EXCLUDED_FILES, MAX_FILES, PLACEHOLDER_USERS
+  BLOCKERS, EXCLUDED_FILES, EXCLUDED_PREFIXES, MAX_FILES, PLACEHOLDER_USERS
 };

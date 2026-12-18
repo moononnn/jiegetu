@@ -334,6 +334,32 @@ test('框批注仍可拖框（太小不建），用的是同一份说明编辑�
   assert.ok(edge.y + edge.height <= 300, `贴边矩形不能越界：${json(edge)}`);
 });
 
+// 便签开着（文本框有焦点）时拖当前框的手柄：真实浏览器里 startFrameDrag 调 scroller.focus()
+// 会同步派发 focusout，以前这一下会把便签收口、清掉正在拖的框，拖动就落空。
+test('框批注开着便签时拖手柄照样能缩放：把焦点交给画布那一下的 focusout 不算走开', async () => {
+  const h = harness();
+  await h.open();
+  h.tool('region');
+  h.drag(at(200, 160), at(120, 60));
+  const scroller = h.q('.ie-scroll'), field = h.field();
+  const rect = h.noteShapes()[0].rect;
+  const state = h.editor.debug();
+  const sx = value => state.origin.x + value * state.zoom, sy = value => state.origin.y + value * state.zoom;
+  const corner = { x: sx(rect.x + rect.width), y: sy(rect.y + rect.height) };
+  // 模拟真实焦点链：scroller.focus() 让文本框失焦并派发 focusout 到 root（事件目标还是 textarea）。
+  const focus = scroller.focus.bind(scroller);
+  scroller.focus = () => { focus(); h.root.emit('focusout', { target: field, relatedTarget: scroller }); };
+  const pointer = (type, x, y) => ({ clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', button: 0,
+    buttons: type === 'pointerup' ? 0 : 1, preventDefault() {}, getCoalescedEvents: () => [] });
+  h.emit(scroller, 'pointerdown', pointer('pointerdown', corner.x, corner.y));
+  h.emit(scroller, 'pointermove', pointer('pointermove', corner.x + 20, corner.y + 12));
+  h.emit(scroller, 'pointerup', pointer('pointerup', corner.x + 20, corner.y + 12));
+  const resized = h.noteShapes()[0].rect;
+  assert.ok(resized.width > rect.width + 5 && resized.height > rect.height + 5,
+    `拖手柄要真的把框改大：${json(rect)} → ${json(resized)}`);
+  assert.equal(h.bubble().hidden, false, '拖完便签还开着（不算走开）');
+});
+
 // —— 正常版框批注从图外留白起拖 ——
 // 图外留白：图像占 x 16..384 / y 16..292；滚动内容区 0..400 / 0..300（再往右是原生滚动条）。
 const OUTSIDE_START = {
@@ -4467,16 +4493,40 @@ const twoEmptyPoints = h => {
   h.drag(at(320, 250));
 };
 
-test('空关系说明不算成品：导出明确拦下并点名；补上后放行', async () => {
+test('空关系不自己拦：两处都没正文时仍由位置校验点名缺字；补上后放行', async () => {
   const h = harness();
   await h.open();
   twoEmptyPoints(h);
   makeRelation(h, at(60, 60), at(320, 250));
   const blocked = await h.editor.exportClipboard().then(() => '').catch(error => String(error.message || error));
-  assert.match(blocked, /关系1.*还没写共同说明/, blocked);
+  assert.match(blocked, /既没正文、也没被有效关系覆盖/, blocked);
+  assert.match(blocked, /第 1 条的点/, blocked);
+  assert.equal(/关系1/.test(blocked), false, `空关联本身不再被当成缺项：${blocked}`);
   assert.equal(relationVisible(h), true, '拦住时这条关系还选着，可以接着写');
   writeRelation(h, '这两处一起看');
   assert.ok(isPng((await h.copy()).result.png), '写完关系就能导出');
+});
+
+test('两框各自有字、关系说明留空：复制直接成功，说明区留编号/类型/两端且不带占位', async () => {
+  const h = harness();
+  await h.open();
+  h.tool('region');
+  h.drag(at(40, 80), at(145, 175));
+  writeNote(h, '左上角偏深');
+  h.tool('region');
+  h.drag(at(220, 80), at(320, 175));
+  writeNote(h, '这里要同色');
+  h.tool('select');
+  makeRelation(h, at(145, 127), at(220, 127));
+  assert.equal(regionShapes(h).length, 2, '关联两只已有的框');
+  assert.equal(h.editor.debug().relations[0].text, '', '前提：这条线没有写共同说明');
+  const copied = await h.copy();
+  assert.ok(isPng(copied.result.png), '两处各有正文，空关系不再拦住复制');
+  assert.equal(copied.annotations.length, 2, '两个框的意见都在');
+  assert.equal(copied.annotations.map(item => item.text).join('|'), '左上角偏深|这里要同色', '两边原文都没动');
+  assert.match(copied.relations, /关系1（两处有关）/, copied.relations);
+  assert.match(copied.relations, /意见1 ↔ 意见2/, `关系两端要带编号：${copied.relations}`);
+  assert.equal(/还没写|还没有写|undefined/.test(copied.relations), false, `不能输出空说明占位：${copied.relations}`);
 });
 
 test('关系说明超上限：报错但输入与说明区都在', async () => {

@@ -17,6 +17,10 @@ let portable = false;
   try {
     const state = await window.welcome.state();
     portable = state.portable === true;
+    // 读到的实际状态优先：没开自启就别默认显示成开的。
+    if (typeof state.autoLaunch === 'boolean') setOn(autolaunch, state.autoLaunch);
+    // 桌面图标同理：已经有就显示成开。取消勾选不会删已有的。
+    if (typeof state.desktopShortcut === 'boolean') setOn(desktop, state.desktopShortcut);
     if (portable) document.getElementById('row-desktop').hidden = true;
   } catch {
     // 读不到就按默认来，不影响继续点。

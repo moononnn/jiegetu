@@ -7,6 +7,9 @@ body{display:flex;flex-direction:column;background:transparent;color:var(--ink);
 section{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1}
 /* 录制条 / 预览 / GIF 编辑共用一张卡片：透明窗 + 10px 圆角，四角外是真透明。 */
 #record,#preview,#gif-editor{background:var(--bg);border-radius:10px;overflow:hidden}
+/* 仅成片预览、编辑顶栏允许拖动，录制浮条和时间轴不参与。 */
+#preview > .row,#gif-editor .ie-header{--app-region:drag}
+#preview .actions,#gif-editor .ie-header :is(button,input,select,textarea,[role="button"]){--app-region:no-drag}
 /* 录制控制条：与录屏浮条同一套观感，只按自己的内容定宽（420×44），单行；
    窗口本身是不透明窗，圆角与外框都交给 Win11 的 DWM（roundedCorners），页面不自己画边。 */
 #record{flex-direction:row;align-items:center;gap:10px;height:100%;padding:0 14px}

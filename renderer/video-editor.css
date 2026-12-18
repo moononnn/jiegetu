@@ -19,12 +19,12 @@ button:hover:not(:disabled){background:var(--hover)}
 button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-/* —— 自绘标题栏（frame:false，窗口拖动只给拖拽区） —— */
-.titlebar{flex:none;height:40px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;background:var(--surface);border-bottom:1px solid var(--line-soft);-webkit-app-region:drag;user-select:none}
+/* —— 自绘标题栏（无系统标题/窗控，拖动与关闭都由这里负责） —— */
+.titlebar{flex:none;height:40px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;background:var(--surface);border-bottom:1px solid var(--line-soft);-webkit-app-region:drag;--app-region:drag;user-select:none}
 .titlebar-drag{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;overflow:hidden}
 .titlebar-text{font-weight:600;color:var(--ink);white-space:nowrap}
 .titlebar-meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-.titlebar-action{-webkit-app-region:no-drag;app-region:no-drag;flex:none;width:30px;height:30px;min-height:0;display:grid;place-items:center;border-color:transparent;border-radius:9px;color:var(--muted);padding:0}
+.titlebar-action{-webkit-app-region:no-drag;app-region:no-drag;--app-region:no-drag;flex:none;width:30px;height:30px;min-height:0;display:grid;place-items:center;border-color:transparent;border-radius:9px;color:var(--muted);padding:0}
 .titlebar-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
 .titlebar-action:hover{background:var(--hover);color:var(--ink)}
 

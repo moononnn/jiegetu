@@ -1058,10 +1058,10 @@
     if (!finishComposerOnLeave()) return false;
     state.editing = { kind: 'relation', ends, relationId: relation?.id };
     composer.hidden = false;
-    composerText.value = relation ? relation.text : '';
+    composerText.value = relation && typeof relation.text === 'string' ? relation.text : '';
     composerHint.textContent = relation
-      ? '改这两处的关系说明 · Enter 保存 · Esc 取消（原文不变）'
-      : '写清这两处的关系，之后也能补 · Enter 保存 · Esc 取消不建关系';
+      ? '改这两处的关系说明（选填）· Enter 保存 · Esc 取消（原文不变）'
+      : '关系说明（选填）· Enter 保存 · Esc 取消不建关系';
     const points = ends.map(end => targetEndPoint(end)).filter(Boolean).map(point => toScreen(point));
     const at = points.length === 2
       ? { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
@@ -1109,8 +1109,8 @@
     const editing = state.editing;
     if (!editing) return true;
     if (!inputDiffersFromModel()) {
-      // 没写关系文字就是放弃这条关系（明确告知），不是默默丢掉输入。
-      if (editing.kind === 'relation' && !editing.relationId) setHint('这次没有写关系文字，也没有建关系。');
+      // 什么都没写就离开：这次不建关系（明确告知），不是默默丢掉输入。
+      if (editing.kind === 'relation' && !editing.relationId) setHint('这次没有写关系说明，也没有建关系；想只把两处连起来，直接回车或点保存。');
       closeComposer();
       return true;
     }
@@ -1129,7 +1129,7 @@
           closeComposer();
           apply(next);
           selectRelation(relationId);
-          setHint(text.trim() ? `关系 ${relationNumberOf(relationId)} 的文字已保存。` : '关系文字清空了；导出前补上才算完成。');
+          setHint(text.trim() ? `关系 ${relationNumberOf(relationId)} 的文字已保存。` : '关系文字清空了；这条线还在，说明是选填。');
           return true;
         }
         const relation = { id: newId('relation'), text, ends: editing.ends };
@@ -1137,7 +1137,7 @@
         closeComposer();
         apply(next);
         selectRelation(relation.id);
-        setHint(text.trim() ? '两处已建立关系，各自原来的文字一个字都没动。' : '两处已建立关系，说明还空着；导出前要补上。');
+        setHint(text.trim() ? '两处已建立关系，各自原来的文字一个字都没动。' : '两处已建立关系，说明是选填；想补随时再选这条线。');
         return true;
       } catch (error) {
         composerHint.textContent = `没存上：${error?.message || error}`;

@@ -1,46 +1,112 @@
-#gif-editor{position:fixed;inset:0;z-index:20;display:grid;grid-template-rows:minmax(120px,1fr) auto;background:#f7faf6;color:#244e43;font:12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif}
+/* GIF 剪辑：沿用视频剪辑那套暖白纸面 + 薄荷风格。
+   结构：自绘标题栏 → 图片编辑区（工具、画布）→ 纸面托盘（播放 + 滑轨 + 切/删 + 片段条）→ 状态。 */
+#gif-editor{
+  --ge-bg:#fbf8f2;--ge-surface:#fffdf8;--ge-ink:#2f3a34;--ge-muted:#7d8c83;
+  --ge-mint:#4f8f77;--ge-mint-deep:#3f7561;--ge-mint-wash:#eaf2ec;--ge-mint-line:#b5d9c4;
+  --ge-line:#e3dccd;--ge-line-soft:#efe9dd;--ge-hover:#f4efe4;
+  --ge-pink:#b2557a;--ge-pink-soft:#f8eaea;--ge-pink-line:#d9aabb;--ge-focus:#b2557a;
+  --ge-rail:#e2e8e3;--ge-keep:#cfe6d8;--ge-play:#17332b;--ge-stage:#f1efe6;
+  position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;padding:0;
+  background:var(--ge-bg);color:var(--ge-ink);font:13px/1.45 'Microsoft YaHei UI',"Segoe UI",system-ui,sans-serif;overflow:hidden;border-radius:10px;
+}
 #gif-editor[hidden]{display:none!important}
-#gif-editor .ge-image{position:relative;inset:auto;min-height:0;min-width:0;z-index:auto}
+
+/* 自绘标题栏：跟视频剪辑同一副样子（40px、纸面、拖拽区 + 关闭叉）。 */
+#gif-editor .ge-titlebar{flex:none;height:40px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;background:var(--ge-surface);border-bottom:1px solid var(--ge-line-soft);--app-region:drag;user-select:none}
+#gif-editor .ge-titlebar-drag{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;overflow:hidden}
+#gif-editor .ge-titlebar-text{font-weight:600;color:var(--ge-ink);white-space:nowrap}
+#gif-editor .ge-titlebar-meta{font-size:12px;color:var(--ge-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#gif-editor .ge-titlebar-action{--app-region:no-drag;flex:none;width:30px;height:30px;min-height:0;display:grid;place-items:center;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--ge-muted);padding:0;cursor:pointer}
+#gif-editor .ge-titlebar-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+#gif-editor .ge-titlebar-action:hover{background:var(--ge-hover);color:var(--ge-ink)}
+
+#gif-editor .ge-main{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px}
+#gif-editor .ge-image{position:relative;inset:auto;z-index:auto;flex:1 1 auto;min-height:120px;min-width:0;background:transparent}
 /* 共用图片编辑器：动画只有「应用编辑」一条出口，新加的「另存…」不能在 GIF 编辑里出现。 */
 #gif-editor [data-action="save-as"]{display:none!important}
-/* 工具区变高时先保时间线：定位轨 + 片段条不允许被挤到看不见，编辑区也只降到 120px 为止。 */
-#gif-editor .ge-time{border-top:1px solid #a8cbb9;padding:6px 12px;min-height:150px;max-height:min(42vh,400px);overflow:auto}
-.ge-time p{margin:3px 0;overflow-wrap:anywhere}
-.ge-caption{margin:2px 0;color:#476d5d;font-size:11px}
-.ge-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:4px 0}
-#gif-editor .ge-row output{font-variant-numeric:tabular-nums;color:#244e43}
+/* 圆角在录制时决定、分段导出不支持动画；这两颗不属于 GIF 编辑，收起。 */
+#gif-editor [data-action="rounded"],#gif-editor [data-action="segments"]{display:none!important}
+
+/* —— 把共用的图片编辑器换成视频剪辑的纸面色 —— */
+#gif-editor .image-editor{--ie-paper:#fbf8f2;--ie-ink:#2f3a34;--ie-muted:#7d8c83;--ie-mint:#eaf2ec;--ie-edge:#b5d9c4;--ie-focus:#b2557a;--ie-line:#e3dccd;--ie-white:#fffdf8}
+#gif-editor .ie-header{background:transparent;border-bottom:1px solid var(--ge-line-soft);padding:6px 14px;min-height:40px;gap:6px 10px;align-items:center}
+/* 标题与尺寸已经收进上面的标题栏，这里只留历史与编辑出口。 */
+#gif-editor .ie-document{display:none!important}
+#gif-editor .ie-header .ie-history{gap:6px}
+#gif-editor .ie-header .ie-history .ie-tool{min-height:28px;padding:3px 9px;border:1px solid var(--ge-mint-line);border-radius:8px;background:#fffefb;color:var(--ge-mint-deep);font-size:12px}
+#gif-editor .ie-header .ie-history .ie-tool:hover:not(:disabled){background:var(--ge-hover)}
+#gif-editor .ie-exports{margin-left:auto;gap:6px}
+#gif-editor .ie-outline{min-height:30px;padding:4px 11px;border:1px solid var(--ge-line);border-radius:8px;background:#fffefb;color:var(--ge-ink);font-size:12.5px}
+#gif-editor .ie-outline:hover:not(:disabled){background:var(--ge-hover)}
+#gif-editor .ie-exports .ie-primary{min-height:30px;padding:4px 14px;border:1px solid var(--ge-mint);border-radius:8px;background:var(--ge-mint);color:#fff;font-weight:600}
+#gif-editor .ie-exports .ie-primary:hover:not(:disabled){background:var(--ge-mint-deep);border-color:var(--ge-mint-deep)}
+#gif-editor .image-editor button:hover:not(:disabled){background:var(--ge-hover)}
+#gif-editor .image-editor button:active:not(:disabled){background:var(--ge-mint-wash)}
+#gif-editor .image-editor button.ie-primary:hover:not(:disabled){background:var(--ge-mint-deep)}
+#gif-editor .ie-toolbar{background:transparent;border-bottom:1px solid var(--ge-line-soft);padding:6px 12px 8px;gap:6px 14px;max-height:min(24vh,150px)}
+#gif-editor .ie-tool-group+.ie-tool-group{border-left-color:var(--ge-line-soft)}
+#gif-editor .ie-group-label{color:var(--ge-muted)}
+#gif-editor .ie-tool{min-height:28px;padding:4px 8px;border-radius:8px;font-size:12px}
+#gif-editor .ie-tool[aria-pressed=true]{background:var(--ge-mint-wash);color:var(--ge-mint-deep);box-shadow:inset 0 0 0 1px var(--ge-mint-line)}
+#gif-editor .ie-tool-quiet,#gif-editor .ie-help-toggle{background:#fffefb;border-color:var(--ge-line);color:var(--ge-ink)}
+#gif-editor .ie-options{border-top-color:var(--ge-line-soft);color:var(--ge-muted)}
+#gif-editor .ie-options>span,#gif-editor .image-editor label,#gif-editor .ie-zoom,#gif-editor .ie-crop-size{color:var(--ge-muted)}
+#gif-editor .ie-shape{border-color:var(--ge-line);background:#fffefb;color:var(--ge-ink)}
+#gif-editor .ie-shape[aria-pressed=true]{background:var(--ge-mint-wash);color:var(--ge-mint-deep);box-shadow:inset 0 0 0 1px var(--ge-mint-line)}
+#gif-editor .ie-main{margin:0 14px 6px;border:1px solid var(--ge-line);border-radius:10px;overflow:hidden;background:var(--ge-stage)}
+#gif-editor .ie-workspace{background:var(--ge-stage)}
+#gif-editor .ie-scroll{scrollbar-color:#c8c1b3 #f1efe6}
+#gif-editor .ie-footer{border-top:1px solid var(--ge-line-soft);background:transparent;color:var(--ge-muted);padding:4px 14px;min-height:36px}
+#gif-editor .ie-view-actions{border-left-color:var(--ge-line-soft)}
+#gif-editor .ie-view-actions button{border-radius:8px}
+#gif-editor .ie-view-actions button[aria-pressed=true]{background:var(--ge-mint-wash);color:var(--ge-mint-deep);box-shadow:inset 0 0 0 1px var(--ge-mint-line)}
+#gif-editor .ie-help{border-color:var(--ge-line);background:var(--ge-surface);color:var(--ge-muted);box-shadow:0 8px 24px #2f3a3426}
+#gif-editor .ie-help strong{color:var(--ge-ink)}
+
+/* —— 时间轴托盘：播放、滑轨、切/删与片段条同在一张纸面托盘里 —— */
+#gif-editor .ge-time{flex:none;display:flex;flex-direction:column;gap:7px;min-height:150px;max-height:min(42vh,400px);overflow:auto;padding:8px 10px 9px;background:var(--ge-surface);border:1px solid var(--ge-line-soft);border-radius:12px;box-shadow:inset 0 1px 0 #ffffffb3,0 1px 2px #2f3a340f}
+#gif-editor .ge-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}
+#gif-editor .ge-row output{font-size:12px;color:var(--ge-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#gif-editor .ge-transport button{min-height:26px;height:26px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--ge-mint-line);border-radius:8px;background:#fffefb;color:var(--ge-ink);font-size:12px}
+#gif-editor .ge-transport button:hover:not(:disabled){background:var(--ge-hover)}
 /* 播放定位：整条时间轴，只负责播放头 */
-.ge-timeline{padding:22px 20px 10px;min-width:0}
-.ge-track{position:relative;height:8px;background:#dbe2dd;border-radius:3px;touch-action:none}
-.ge-track [data-ge=seek]{position:absolute;inset:-10px 0;width:100%;height:28px;margin:0;appearance:none;background:transparent;cursor:pointer;z-index:1}
-.ge-track [data-ge=seek]::-webkit-slider-runnable-track{height:8px;background:transparent}
-.ge-track [data-ge=seek]::-webkit-slider-thumb{appearance:none;width:0;height:8px;background:transparent}
-.ge-track [data-ge=seek]:focus-visible{outline:2px solid #76334a;outline-offset:3px}
-.ge-playhead{position:absolute;top:-6px;width:2px;height:20px;background:#102c25;pointer-events:none;z-index:2}
+#gif-editor .ge-timeline{padding:14px 6px 8px;min-width:0}
+#gif-editor .ge-track{position:relative;height:12px;background:var(--ge-rail);border-radius:6px;box-shadow:inset 0 1px 2px #2f3a341a;touch-action:none}
+#gif-editor .ge-track [data-ge=seek]{position:absolute;inset:-10px 0;width:100%;height:32px;margin:0;appearance:none;background:transparent;cursor:pointer;z-index:4}
+#gif-editor .ge-track [data-ge=seek]::-webkit-slider-runnable-track{height:12px;background:transparent}
+#gif-editor .ge-track [data-ge=seek]::-webkit-slider-thumb{appearance:none;width:0;height:12px;background:transparent}
+#gif-editor .ge-track [data-ge=seek]:focus-visible{outline:2px solid var(--ge-focus);outline-offset:3px}
+#gif-editor .ge-playhead{position:absolute;top:-8px;bottom:-4px;width:0;border-left:2px solid var(--ge-play);background:transparent;pointer-events:none;z-index:3}
+#gif-editor .ge-playhead::after{content:"";position:absolute;left:-6px;top:-2px;width:10px;height:10px;border-radius:3px;background:var(--ge-play);box-shadow:0 0 0 2px var(--ge-surface),0 1px 2px #2f3a3440}
 /* 轨道切点层：独立一层且不吃指针，seek 的点击、拖动与键盘一点不受影响；
    切线用莓色与深色播放头分开，秒数标签在轨道上方，挤不下时只藏标签（见 gif-editor.js） */
-.ge-cut-layer{position:absolute;inset:0;pointer-events:none;z-index:1}
-.ge-cut{position:absolute;top:0;height:100%;width:0}
-.ge-cut-line{position:absolute;left:0;top:-3px;height:14px;width:1px;border-radius:1px;background:#76334a}
-.ge-cut-label{position:absolute;left:0;bottom:calc(100% + 2px);transform:translateX(-50%);color:#76334a;font:10px/1.2 'Microsoft YaHei UI',system-ui,sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
-.ge-cut[data-align=start] .ge-cut-label{transform:none}
-.ge-cut[data-align=end] .ge-cut-label{transform:translateX(-100%)}
+#gif-editor .ge-cut-layer{position:absolute;inset:0;pointer-events:none;z-index:1}
+#gif-editor .ge-cut{position:absolute;top:0;height:100%;width:0}
+#gif-editor .ge-cut-line{position:absolute;left:0;top:-4px;height:20px;width:1px;border-radius:1px;background:var(--ge-pink)}
+#gif-editor .ge-cut-label{position:absolute;left:0;bottom:calc(100% + 2px);transform:translateX(-50%);color:var(--ge-pink);font:10px/1.2 'Microsoft YaHei UI',system-ui,sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+#gif-editor .ge-cut[data-align=start] .ge-cut-label{transform:none}
+#gif-editor .ge-cut[data-align=end] .ge-cut-label{transform:translateX(-100%)}
 /* 选中片段在轨道底部的高亮：与下方片段条的选中同一份状态，没选中就整条收起 */
-.ge-pick{position:absolute;bottom:0;height:3px;border-radius:2px;background:#b5d9c4;pointer-events:none}
-.ge-pick[hidden]{display:none}
+#gif-editor .ge-pick{position:absolute;bottom:0;height:3px;border-radius:2px;background:var(--ge-keep);pointer-events:none}
+#gif-editor .ge-pick[hidden]{display:none}
+#gif-editor .ge-actions button{min-height:28px;padding:4px 10px;border:1px solid var(--ge-line);border-radius:8px;background:transparent;color:var(--ge-ink);font-size:12.5px}
+#gif-editor .ge-actions button:hover:not(:disabled){background:var(--ge-hover)}
+#gif-editor .ge-actions [data-ge="split"]{border-color:var(--ge-mint-line);color:var(--ge-mint-deep)}
+#gif-editor .ge-actions [data-ge="remove"]{background:var(--ge-pink-soft);border-color:var(--ge-pink-line);color:#8d3f5f}
+#gif-editor .ge-actions [data-ge="remove"]:hover:not(:disabled){background:#f4dfe4}
+#gif-editor .ge-actions [data-ge="undo"]{margin-left:auto}
 /* 片段条：与上方定位条分开，横向滚动、每块有最小宽，短片段也点得到 */
-.ge-segments-block{display:flex;flex-direction:column;gap:2px;margin:2px 0 4px;min-width:0}
-.ge-segments{display:flex;gap:2px;align-items:stretch;padding:3px;border:1px solid #a8cbb9;border-radius:6px;background:#eef4f0;overflow-x:auto;overscroll-behavior-x:contain}
-#gif-editor .ge-segments .ge-segment{display:flex;align-items:baseline;gap:4px;padding:4px 6px;min-height:28px;min-width:56px;border:1px solid #a8cbb9;border-radius:5px;background:#f7faf6;color:#244e43;font:11px/1.35 'Microsoft YaHei UI',system-ui,sans-serif;white-space:nowrap;cursor:pointer}
-#gif-editor .ge-segments .ge-segment>b{font-weight:600;color:#476d5d}
+#gif-editor .ge-segments-block{display:flex;flex-direction:column;gap:2px;min-width:0}
+#gif-editor .ge-segments{display:flex;gap:4px;align-items:stretch;padding:4px;border:1px solid var(--ge-line-soft);border-radius:10px;background:var(--ge-mint-wash);overflow-x:auto;overscroll-behavior-x:contain}
+#gif-editor .ge-segments .ge-segment{display:flex;align-items:baseline;gap:4px;padding:4px 8px;min-height:28px;min-width:56px;border:1px solid var(--ge-line);border-radius:8px;background:var(--ge-surface);color:var(--ge-ink);font:12px/1.35 'Microsoft YaHei UI',system-ui,sans-serif;white-space:nowrap;cursor:pointer}
+#gif-editor .ge-segments .ge-segment>b{font-weight:600;color:var(--ge-muted)}
 #gif-editor .ge-segments .ge-segment span{font-variant-numeric:tabular-nums}
-#gif-editor .ge-segments .ge-segment:hover:not(:disabled){background:#e6f1e9}
-#gif-editor .ge-segments .ge-segment[aria-pressed=true]{background:#b5d9c4;border-color:#244e43;box-shadow:inset 0 0 0 1px #244e43}
-#gif-editor .ge-segments .ge-segment[aria-pressed=true]>b{color:#102c25}
+#gif-editor .ge-segments .ge-segment:hover:not(:disabled){background:var(--ge-hover)}
+#gif-editor .ge-segments .ge-segment[aria-pressed=true]{background:var(--ge-keep);border-color:var(--ge-mint-deep);box-shadow:inset 0 0 0 1px var(--ge-mint-deep)}
+#gif-editor .ge-segments .ge-segment[aria-pressed=true]>b{color:var(--ge-ink)}
 #gif-editor .ge-segments .ge-segment:disabled{cursor:default}
-.ge-segment:focus-visible{outline:2px solid #76334a;outline-offset:2px}
-.ge-time button{padding:4px 8px;min-height:28px}
-.ge-time [data-ge=status]{color:#76334a;user-select:text}
+#gif-editor .ge-segment:focus-visible{outline:2px solid var(--ge-focus);outline-offset:2px}
+#gif-editor .ge-caption{margin:0;color:var(--ge-muted);font-size:11px;line-height:1.45;overflow-wrap:anywhere;user-select:none}
+#gif-editor .ge-status{margin:0;min-height:18px;color:var(--ge-muted);font-size:12px;overflow-wrap:anywhere;user-select:text}
 #gif-editor .ie-footer-hint{display:none}
-#gif-editor .ie-toolbar{max-height:min(22vh,130px)}
-@media(max-height:560px){#gif-editor .ie-toolbar{max-height:22vh}#gif-editor .ie-footer{min-height:30px;padding:2px 8px}.ge-time{font-size:11px}}
+@media(max-height:560px){#gif-editor .ge-main{padding:6px 10px 8px;gap:6px}#gif-editor .ge-time{min-height:120px;padding:6px 8px 7px}#gif-editor .ie-footer{min-height:30px;padding:2px 8px}}

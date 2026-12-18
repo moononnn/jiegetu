@@ -92,11 +92,11 @@ test('演示图说明不冒充绑定，也不称安装包已经可以下载', ()
   assert.match(README, /安装版／免安装版/, 'Releases 旁边说明双版本下载');
   // README 写的是最近一次能下载的发布版；开发号期间（如 0.91.0-dev.1）仍指向已发布的 0.90.1 文件名。
   const artifactVersion = PKG.version.includes('-dev.') ? '\\d+\\.\\d+\\.\\d+' : PKG.version.replace(/\./g, '\\.');
-  const artifact = suffix => new RegExp(`Jiegetu-${artifactVersion}-${suffix}-x64\\.exe`);
-  assert.match(README, artifact('Setup'), '安装版使用确切文件名');
-  assert.match(README, artifact('Portable'), '免安装版使用确切文件名');
+  const artifact = suffix => new RegExp(`Jiegetu-${artifactVersion}-${suffix}`);
+  assert.match(README, artifact('Setup-x64\\.exe'), '安装版使用确切文件名');
+  assert.match(README, artifact('Portable-x64\\.zip'), '免安装版使用确切文件名');
   assert.match(README, /SHA256SUMS\.txt/, '提示核对下载哈希');
-  assert.match(README, /v0\.91\.0 已完成[\s\S]*在本机实测了安装、卸载、重装和免安装版启动/, '此前实装结果绑定到当时版本');
+  assert.match(README, /0\.91\.0 的那次本机安装、卸载、重装实测只对应当时版本/, '此前实装结果绑定到当时版本');
   assert.match(README, /本版新增交互仍需实机验收/, '不把自动回归冒充本版实机验收');
   assert.match(README, /另一台干净 Windows、混合 DPI 和便携版开机自启尚未验证/, '真实环境未验项仍明确保留');
   for (const stale of [/已经可以下载/, /立即下载/, /点此下载/, /已发布安装包/]) {

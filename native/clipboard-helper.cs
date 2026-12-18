@@ -30,6 +30,9 @@ internal static class ClipboardHelper {
     // Win32 clipboard formats
     const uint CF_TEXT_ID = 1, CF_DIB_ID = 8, CF_UNICODETEXT_ID = 13, CF_HDROP_ID = 15, CF_DIBV5_ID = 17;
     static readonly object OutLock = new object();
+    // 重定向到管道时，.NET 默认按系统 ANSI（中文机器是 GBK）写 Console.Out；
+    // 上层按 UTF-8 读，来源进程名这类中文就会变成乱码。固定用无 BOM 的 UTF-8。
+    static readonly StreamWriter Stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
     static string SpoolRoot;
     static bool Stopped;
     static MsgWindow Window;
@@ -110,7 +113,7 @@ internal static class ClipboardHelper {
 
     // —— 输出：窄 JSONL，单行，错误只回安全码 ——
     static void Emit(string json) {
-        lock (OutLock) { Console.Out.WriteLine(json); Console.Out.Flush(); }
+        lock (OutLock) { Stdout.WriteLine(json); Stdout.Flush(); }
     }
     static string Esc(string text) {
         if (text == null) return "";
@@ -839,7 +842,7 @@ internal static class ClipboardHelper {
         try {
             if (args.Length == 1 && args[0] == "--self-test") {
                 SelfTest();
-                Console.Out.WriteLine("{\"v\":" + ProtocolVersion + ",\"ok\":true,\"selfTest\":true}");
+                Emit("{\"v\":" + ProtocolVersion + ",\"ok\":true,\"selfTest\":true}");
                 return 0;
             }
             if (args.Length >= 3 && args[0] == "--publish") {
@@ -858,7 +861,7 @@ internal static class ClipboardHelper {
                     list.Add(entry);
                 }
                 bool ok = Publish(list);
-                Console.Out.WriteLine("{\"v\":" + ProtocolVersion + ",\"ok\":" + (ok ? "true" : "false") + "}");
+                Emit("{\"v\":" + ProtocolVersion + ",\"ok\":" + (ok ? "true" : "false") + "}");
                 return ok ? 0 : 1;
             }
             if (args.Length >= 1 && args[0] == "--watch") {

@@ -17,7 +17,7 @@ function build({ platform = process.platform, windowsRoot = process.env.WINDIR |
     if (!fs.existsSync(path.join(framework, name))) throw new Error(`缺少 ${name}；需要在有 .NET Framework 4.0 的机器上构建`);
   }
   const output = path.join(root, 'native/clipboard-helper.exe');
-  const args = ['/noconfig', '/nologo', '/utf8output', '/warnaserror+', '/optimize+', '/platform:x64', '/target:exe', `/out:${output}`,
+  const args = ['/noconfig', '/nologo', '/utf8output', '/codepage:65001', '/warnaserror+', '/optimize+', '/platform:x64', '/target:exe', `/out:${output}`,
     ...references.map(name => `/r:${path.join(framework, name)}`),
     path.join(root, 'native/clipboard-helper.cs')];
   const result = run(csc, args, { windowsHide: true, encoding: 'utf8', timeout: 60000 });

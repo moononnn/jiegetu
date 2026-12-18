@@ -68,6 +68,8 @@ kbd {
   display: flex; align-items: center; gap: 14px;
   padding: 13px 16px; text-align: left;
 }
+/* display:flex 会盖过 hidden 属性自带的 display:none，这里显式补上。 */
+.option[hidden] { display: none; }
 .option + .option { border-top: 1px solid var(--line); }
 .option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .option-title { font-size: 13px; font-weight: 600; }

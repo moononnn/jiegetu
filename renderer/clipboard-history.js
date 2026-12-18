@@ -95,7 +95,15 @@
     // 正在便签墙的空格子上写新的（跟“改已有的那条”共用同一个输入框）。
     writingNew: false
   };
-  let searchTimer;
+  let searchTimer = null;
+  let hidden = false;
+  let hiddenVisibility = 0;
+  let hiddenReleaseSent = 0;
+  let lastKeep = '';
+  let initialStateReady = false;
+  let pendingResume;
+  let deferredRefresh = false;
+  let pendingOps = 0;
   const KIND_MARK = { text: '字', link: '链', image: '图', files: '件' };
   const fileName = value => String(value || '').split(/[\\/]/).pop() || String(value || '');
   const iconTemplates = el('iconTemplates');
@@ -284,9 +292,11 @@
     sourceFilter.hidden = noRowsView;
     sourceFilter.classList.toggle('is-filtered', Boolean(state.source));
     sourceLabel.textContent = state.source ? sourceText(state.source) : '来源';
+    maybeReleaseHidden();
   }
 
   function clearSelection() {
+    pendingResume = undefined;
     state.selectedId = null;
     state.detail = undefined;
     state.picked.clear();
@@ -300,15 +310,19 @@
   }
 
   async function refresh({ keepScroll = false } = {}) {
+    if (hidden) { deferredRefresh = true; maybeReleaseHidden(); return; }
     const seq = ++state.requestSeq;
     // 自动刷新时记下滚动位置：新内容不该把正在看的这一屏撞回顶部。
-    const scrollTop = keepScroll ? list.scrollTop : 0;
+    const resume = pendingResume;
+    const scroller = state.tab === 'panel' ? panelBoard : list;
+    const scrollTop = resume ? resume.scrollTop : keepScroll ? scroller.scrollTop : 0;
     state.busy = true;
     syncChrome();
     try {
       if (state.tab === 'groups') {
         const groups = await host.groups();
         if (seq !== state.requestSeq) return;
+        if (hidden) { deferredRefresh = true; return; }
         state.groups = Array.isArray(groups) ? groups : [];
         state.rows = [];
         renderGroups();
@@ -317,6 +331,7 @@
       if (state.tab === 'panel') {
         const board = await host.panelList();
         if (seq !== state.requestSeq) return;
+        if (hidden) { deferredRefresh = true; return; }
         state.panelMax = board?.max || 9;
         state.panelRows = Array.isArray(board?.rows) ? board.rows : [];
         state.rows = [];
@@ -328,24 +343,80 @@
         favorite: state.tab === 'favorite', page: state.page
       });
       if (seq !== state.requestSeq) return; // 旧查询结果直接丢弃
+      if (hidden) { deferredRefresh = true; return; }
       state.rows = Array.isArray(result.rows) ? result.rows : [];
       state.total = result.total || 0;
       state.pages = result.pages || 1;
       state.page = result.page || 1;
       render();
       loadSources();
-      if (keepScroll) list.scrollTop = scrollTop;
+      if (resume?.selectedId && state.rows.some(row => row.id === resume.selectedId)) select(resume.selectedId);
       if (state.tab === 'history' || state.tab === 'favorite') staleRefresh.hidden = true;
     } catch (error) {
       if (seq !== state.requestSeq) return;
+      if (hidden) { deferredRefresh = true; return; }
       state.rows = [];
       state.total = 0;
       state.pages = 1;
       render();
       setResult(`读取历史失败：${error?.message || error}`, 'warn');
     } finally {
-      if (seq === state.requestSeq) { state.busy = false; syncChrome(); }
+      if (seq === state.requestSeq) {
+        if (!hidden && resume) {
+          pendingResume = undefined;
+          if (resume.tab === state.tab) scroller.scrollTop = scrollTop;
+        } else if (!hidden && keepScroll) scroller.scrollTop = scrollTop;
+        state.busy = false;
+        syncChrome();
+      }
     }
+  }
+
+  function isPositiveVisibility(value) {
+    return Number.isSafeInteger(value) && value > 0;
+  }
+
+  // 普通浏览只需四个定位字段。输入、勾选、待确认和在途操作仍保留原页面。
+  function keepReason() {
+    if (state.query || search.value || searchTimer) return 'search';
+    if (state.kind || state.source || !sourceMenu.hidden) return 'filter';
+    if (state.picked.size) return 'picked';
+    if (!panel.hidden || !textModal.hidden || !settingsModal.hidden || !confirmModal.hidden || confirmResolve ||
+        state.editingId !== null || state.writingNew || textInput.value) return 'editing';
+    if (state.slotDrag || panelImageBusy || state.busy || pendingOps > 0) return 'busy';
+    if (!initialStateReady) return 'transition';
+    return '';
+  }
+
+  function maybeReleaseHidden(retry = true) {
+    // 老预载只认代次，不能把“保留”发给它，否则会被当成同意释放。
+    if (!hidden || !isPositiveVisibility(hiddenVisibility) || !host.supportsHiddenResume || typeof host.releaseHidden !== 'function') return;
+    if (hiddenReleaseSent === hiddenVisibility) return;
+    const keep = keepReason();
+    if (keep && keep === lastKeep) return;
+    lastKeep = keep;
+    if (!keep) hiddenReleaseSent = hiddenVisibility;
+    const resume = keep ? undefined : pendingResume || {
+      tab: state.tab, page: state.page, selectedId: state.selectedId,
+      scrollTop: Math.max(0, (state.tab === 'panel' ? panelBoard : list).scrollTop || 0)
+    };
+    const visibility = hiddenVisibility;
+    const retryOnce = () => {
+      if (!retry || keep) return;
+      setTimeout(() => {
+        if (!hidden || visibility !== hiddenVisibility || hiddenReleaseSent !== visibility) return;
+        hiddenReleaseSent = 0;
+        maybeReleaseHidden(false);
+      }, 1000);
+    };
+    try { host.releaseHidden(visibility, resume, keep)?.catch?.(retryOnce); }
+    catch { retryOnce(); }
+  }
+
+  function beginPendingOp() { pendingOps += 1; }
+  function endPendingOp() {
+    pendingOps = Math.max(0, pendingOps - 1);
+    if (pendingOps === 0) maybeReleaseHidden();
   }
 
   // 会动的 GIF 条目：主进程标了 animation，页面就按动图处理，不把它当静态截图。
@@ -757,7 +828,7 @@
   }
 
   // —— 便签墙 ——
-  // 九格从上到下、从左到右就是话盘上的摆放顺序。这里不放副本：格子指向的还是历史里那一条。
+  // 九格从上到下、从左到右就是便签墙上的摆放顺序。这里不放副本：格子指向的还是历史里那一条。
   function renderPanel() {
     // 重建前先收尾：万一拖着的时候被别的路径叫来重建，格子不能留着临时样式。
     resetSlotDrag();
@@ -769,7 +840,7 @@
     // 不在这里清缩略图：拖动后重建面板时直接复用已有的 blob URL，不然九张图会闪一下。
     // （切回历史页时 render() 会统一回收。）
     panelHint.textContent = state.panelRows.length
-      ? '话盘按 Ctrl 拖出来的就是这九格。可以拖动换位，或把图片文件拖进空格。'
+      ? '便签墙按 Ctrl 拖出来的就是这九格。可以拖动换位，或把图片文件拖进空格。'
       : '便签墙还空着。可以写一句、选图片，也可以直接把图片文件拖进空格。';
     // 按格位摆：panelOrder 是 1..9 的具体位置，空位就留空槽，不往前挤。
     const byOrder = new Map(state.panelRows.map(row => [row.panelOrder, row]));
@@ -875,6 +946,7 @@
     }
     if (!file.size || file.size > maxBytes) { setResult('图片为空或超过 32 MB。', 'warn'); return; }
     panelImageBusy = true;
+    beginPendingOp();
     setResult('正在贴图片…');
     try {
       let bitmap;
@@ -892,11 +964,11 @@
       const result = await host.panelImage(order, new Uint8Array(await png.arrayBuffer()));
       await refresh();
       if (!result?.exported?.file || result.exported.skipped?.includes(result.row.id)) {
-        setResult('已贴进便签墙，但话盘暂未同步。', 'warn');
+        setResult('已贴进便签墙，但暂未同步。', 'warn');
       }
       else setResult(`图片已贴进第 ${order} 格。`, 'ok');
     } catch (error) { setResult(error?.message || '没能贴上这张图片。', 'warn'); }
-    finally { panelImageBusy = false; }
+    finally { panelImageBusy = false; endPendingOp(); }
   }
 
   panelImageInput.addEventListener('change', () => {
@@ -1182,8 +1254,10 @@
   }
 
   async function openGroup(groupId) {
+    beginPendingOp();
     try { await host.openGroup(groupId); setResult('已打开这个批注组。', 'ok'); }
     catch (error) { setResult(`没能打开批注组：${error?.message || error}`, 'warn'); }
+    finally { endPendingOp(); }
   }
 
   async function annotatePicked() {
@@ -1287,25 +1361,30 @@
   }
 
   async function toggleFavorite(id, value) {
+    beginPendingOp();
     try { await host.favorite(id, value); await refresh(); }
     catch (error) { setResult(`收藏没改成功：${error?.message || error}`, 'warn'); }
+    finally { endPendingOp(); }
   }
 
   async function removeById(id) {
-    const row = state.rows.find(entry => entry.id === id);
-    const locked = Boolean(row?.favorite || row?.pinned);
-    const ok = await askConfirm({
-      title: '删除这条历史？',
-      message: locked ? '这条已经收藏或置顶，删了也一起没。' : '删了就从历史里拿不回来了。',
-      detail: '它不会删你磁盘上的原文件。'
-    });
-    if (!ok) return;
+    beginPendingOp();
     try {
-      await host.remove(id);
-      if (state.selectedId === id) clearSelection();
-      await refresh();
-      setResult('已删除这条历史。', 'ok');
-    } catch (error) { setResult(`删除失败：${error?.message || error}`, 'warn'); }
+      const row = state.rows.find(entry => entry.id === id);
+      const locked = Boolean(row?.favorite || row?.pinned);
+      const ok = await askConfirm({
+        title: '删除这条历史？',
+        message: locked ? '这条已经收藏或置顶，删了也一起没。' : '删了就从历史里拿不回来了。',
+        detail: '它不会删你磁盘上的原文件。'
+      });
+      if (!ok) return;
+      try {
+        await host.remove(id);
+        if (state.selectedId === id) clearSelection();
+        await refresh();
+        setResult('已删除这条历史。', 'ok');
+      } catch (error) { setResult(`删除失败：${error?.message || error}`, 'warn'); }
+    } finally { endPendingOp(); }
   }
 
   // —— 确认卡：删历史、清旧记录这类不可撤销的动作 ——
@@ -1382,6 +1461,7 @@
     state.editingId = null;
     state.writingNew = false;
     textModal.hidden = true;
+    textInput.value = '';
     textHint.textContent = '';
   }
   async function saveText() {
@@ -1389,6 +1469,7 @@
     if (!value.trim()) { textHint.textContent = state.writingNew ? '写一句再贴上去嘛。' : '内容不能改成空的。'; return; }
     const button = el('textSave');
     button.disabled = true;
+    beginPendingOp();
     try {
       if (state.writingNew) {
         await host.panelCreate(value);
@@ -1396,7 +1477,7 @@
         setResult('已经贴到便签墙上了。', 'ok');
       } else {
         const id = state.editingId;
-        if (!id) return;
+        if (!id) { closeTextEditor(); return; }
         await host.setText(id, value);
         closeTextEditor();
         setResult('内容已改好，下次粘贴就是新的了。', 'ok');
@@ -1404,11 +1485,12 @@
       await refresh();
     } catch (error) {
       textHint.textContent = `没保存成功：${error?.message || error}`;
-    } finally { button.disabled = false; }
+    } finally { button.disabled = false; endPendingOp(); }
   }
   async function savePanel() {
     if (!state.selectedId) return;
     const tags = el('tagInput').value.split(/[,，]/).map(item => item.trim()).filter(Boolean).slice(0, 20);
+    beginPendingOp();
     try {
       await host.note(state.selectedId, el('noteInput').value.slice(0, 4000));
       await host.tags(state.selectedId, tags);
@@ -1416,6 +1498,7 @@
       setResult('备注和标签已保存。', 'ok');
       await refresh();
     } catch (error) { el('panelHint').textContent = `没保存成功：${error?.message || error}`; }
+    finally { endPendingOp(); }
   }
 
   // —— 设置模态 ——
@@ -1463,6 +1546,7 @@
   }
   function closeSettings() { settingsModal.hidden = true; }
   async function updateUsage() {
+    beginPendingOp();
     try {
       const stats = await host.stats();
       const size = value => (value >= 1073741824
@@ -1470,10 +1554,12 @@
         : `${Math.max(1, Math.round(value / 1048576))} MB`);
       el('usageInfo').textContent = `现在存了 ${stats.history} 条，原件占 ${size(stats.blobs)}，数据库 ${size(stats.dbBytes)}。`;
     } catch { el('usageInfo').textContent = '暂时读不到占用信息。'; }
+    finally { endPendingOp(); }
   }
   async function saveSettings() {
     const hotkey = el('clipHotkey').value.trim() || 'Ctrl+Alt+V';
     const excludedApps = el('excluded').value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+    beginPendingOp();
     try {
       await host.updateClipboard({
         retentionDays: readSeg('retention'),
@@ -1488,9 +1574,10 @@
     } catch (error) {
       el('clipHotkey').setAttribute('aria-invalid', 'true');
       el('usageInfo').textContent = `设置没保存成功：${error?.message || error}`;
-    }
+    } finally { endPendingOp(); }
   }
   async function cleanupPreview() {
+    beginPendingOp();
     try {
       const result = await host.cleanupPreview();
       const count = result?.count || 0;
@@ -1499,21 +1586,25 @@
         ? `按现在的范围可以清掉 ${count} 条旧记录。收藏、置顶、被批注组引用的不会动。`
         : '按现在的范围，没有需要清理的记录。';
     } catch (error) { el('usageInfo').textContent = `清理预检出错了：${error?.message || error}`; }
+    finally { endPendingOp(); }
   }
   async function cleanupRun() {
-    const ok = await askConfirm({
-      title: '清理旧记录？',
-      message: '按现在的范围清掉的旧记录，找不回来了。',
-      detail: '收藏、置顶和被批注组引用的不会删。',
-      okText: '清理'
-    });
-    if (!ok) return;
+    beginPendingOp();
     try {
-      const result = await host.cleanup();
-      setResult(`已清理 ${result?.removed || 0} 条旧记录。`, 'ok');
-      await updateUsage();
-      await refresh();
-    } catch (error) { el('usageInfo').textContent = `清理失败：${error?.message || error}`; }
+      const ok = await askConfirm({
+        title: '清理旧记录？',
+        message: '按现在的范围清掉的旧记录，找不回来了。',
+        detail: '收藏、置顶和被批注组引用的不会删。',
+        okText: '清理'
+      });
+      if (!ok) return;
+      try {
+        const result = await host.cleanup();
+        setResult(`已清理 ${result?.removed || 0} 条旧记录。`, 'ok');
+        await updateUsage();
+        await refresh();
+      } catch (error) { el('usageInfo').textContent = `清理失败：${error?.message || error}`; }
+    } finally { endPendingOp(); }
   }
 
   // —— 事件绑定 ——
@@ -1566,6 +1657,7 @@
   search.addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
+      searchTimer = null;
       state.query = search.value.trim();
       state.page = 1;
       clearSelection();
@@ -1671,7 +1763,11 @@
   });
   // 点遮罩收起模态，点卡片内部不关。
   for (const modal of [settingsModal, panel, textModal]) {
-    modal.addEventListener('click', event => { if (event.target === modal) modal.hidden = true; });
+    modal.addEventListener('click', event => {
+      if (event.target !== modal) return;
+      if (modal === textModal) closeTextEditor();
+      else modal.hidden = true;
+    });
   }
   // 确认卡不能直接 hidden：要先把这个决定交回去，否则等它结果的代码会一直挂着。
   confirmModal.addEventListener('click', event => { if (event.target === confirmModal) settleConfirm(false); });
@@ -1710,6 +1806,8 @@
   function scheduleAutoRefresh() {
     clearTimeout(autoRefreshTimer);
     autoRefreshTimer = setTimeout(() => {
+      autoRefreshTimer = null;
+      if (hidden) { deferredRefresh = true; return; }
       if (interactiveBusy()) { staleRefresh.hidden = false; return; }
       staleRefresh.hidden = true;
       refresh({ keepScroll: true });
@@ -1717,6 +1815,8 @@
   }
 
   host.onState(next => {
+    // DOM 就绪广播可能先于带浏览位置的首次 State 回包，不要抢先发默认页查询。
+    if (!initialStateReady) return;
     const wasEnabled = state.clipboard && state.clipboard.enabled;
     const previousRevision = state.revision;
     state.clipboard = next.clipboard;
@@ -1728,6 +1828,7 @@
     // 新记录入库：便签墙和批注组不吃列表数据，不该出现刷新提示；其他地方能自动刷就自动刷。
     if (previousRevision !== null && state.revision !== previousRevision) {
       if (state.tab !== 'history' && state.tab !== 'favorite') return;
+      if (hidden) { deferredRefresh = true; return; }
       if (interactiveBusy()) { staleRefresh.hidden = false; return; }
       scheduleAutoRefresh();
     }
@@ -1736,7 +1837,16 @@
   // 窗口每次重新呼出：先清掉上一次的预览（含在途请求），不把旧大图带到新一次里。
   // 也不碰搜索/筛选/选中/分页这些列表状态。
   if (typeof host.onShown === 'function') {
-    host.onShown(() => { closeLightbox(); });
+    host.onShown(() => {
+      const wasHidden = hidden;
+      hidden = false;
+      hiddenVisibility = 0;
+      hiddenReleaseSent = 0;
+      const needsRefresh = wasHidden || deferredRefresh;
+      deferredRefresh = false;
+      closeLightbox();
+      if (needsRefresh) refresh({ keepScroll: true });
+    });
   }
   // 原生关闭/Alt+F4 也走这里：预览开着就先回列表，不直接收起窗口。
   if (typeof host.onCloseRequest === 'function') {
@@ -1754,7 +1864,20 @@
 
   // 窗口收起：同样作废在途请求；晚到的图不能在看不到的时候把预览打开。
   if (typeof host.onHidden === 'function') {
-    host.onHidden(() => { closeLightbox(); });
+    host.onHidden(visibility => {
+      hidden = true;
+      const nextVisibility = isPositiveVisibility(visibility) ? visibility : 0;
+      if (nextVisibility !== hiddenVisibility) {
+        hiddenReleaseSent = 0;
+        lastKeep = '';
+      }
+      hiddenVisibility = nextVisibility;
+      deferredRefresh = false;
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+      closeLightbox();
+      maybeReleaseHidden();
+    });
   }
 
   // 初次加载：先拿状态，再拉列表。
@@ -1762,6 +1885,16 @@
     state.clipboard = next.clipboard;
     state.phase = next.phase;
     if (Number.isFinite(next.historyRevision)) state.revision = next.historyRevision;
+    const resume = next.resume;
+    if (resume && !state.requestSeq && ['history', 'favorite', 'panel', 'groups'].includes(resume.tab)) {
+      state.tab = resume.tab;
+      state.page = resume.page;
+      pendingResume = resume;
+      for (const tab of document.querySelectorAll('.clip-tabs button')) {
+        tab.setAttribute('aria-selected', tab.dataset.tab === state.tab ? 'true' : 'false');
+      }
+    }
+    initialStateReady = true;
     syncChrome();
     refresh();
   }).catch(error => setResult(`历史窗没准备好：${error?.message || error}`, 'warn'));

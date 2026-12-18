@@ -2,69 +2,95 @@
 
 ## 前提
 
-当前只准备 Windows x64 构建，不提供 macOS、Linux 或 ARM64 包。需要支持 Windows Graphics Capture 的 Windows、Node.js 22.12 或以上、npm，以及本机 .NET Framework 4.x 编译器、Windows 10 SDK 的 Windows.winmd 与相关系统程序集。
+当前只准备 Windows x64 构建，不提供 macOS、Linux 或 ARM64 包。程序 0.98.0 起用 Go + 系统自带的 WebView2 运行时（Windows 10/11 一般已装）跑界面，不再内嵌 Electron。
 
-Node.js/npm 用于开发构建；最终用户运行发布 EXE 不需要安装 Node.js。原生脚本使用本机已有工具，缺少编译器或 SDK 时会报错，不自动安装系统组件。
+从源码构建需要：
+
+- Go 1.27.x（`goapp/go.mod` 写的是 1.27.4）；
+- Node.js 22 或以上（只用于构建 C# 原生 helper、跑 JS 回归和提供 mediabunny 模块，构建出来的程序运行时不依赖 Node）；
+- 本机 .NET Framework 4.x 编译器（`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`）；
+- 构建 WGC helper 另要 Windows 10 SDK 的 `UnionMetadata\Windows.winmd` 与 GAC 里的 `System.Runtime*` 程序集；
+- 编安装器需要 NSIS 3（`makensis.exe`，含 `Include\MUI2.nsh`、`nsdialogs.nsh` 与 `Plugins\x86-unicode\nsDialogs.dll`）。脚本会先找 electron-builder 缓存里那份 3.0.4.1，也可以用 `-Makensis` 指定。
+
+脚本只使用本机已有工具，缺少编译器或 SDK 时会直接报错，不自动安装系统组件。
 
 ## 从源码运行
 
-在项目目录内使用 PowerShell：
-
 ```powershell
-npm ci
-npm run setup
-npm run build:capture
-node scripts/build-capture.cjs
-node scripts/build-capture.cjs --record
-npm run build:tracker
-node scripts/build-ocr-helper.cjs
-node scripts/build-gif-clipboard.cjs
-node scripts/build-clipboard-helper.cjs
-npm start
+npm ci                                     # 只为拿到 node_modules/mediabunny（视频导出页用）
+cd goapp
+go run . -ui ..                            # 直接跑（需要先备好 native/*.exe 与 companion/huapan）
 ```
 
-对应产物：
-
-| 命令 | 产物 | 用途 |
-| --- | --- | --- |
-| `npm run build:capture` | `native/gdi-capture.exe` | GDI 组件及验证 |
-| `node scripts/build-capture.cjs` | `native/wgc-capture.exe` | 普通截图与长截图采集 |
-| 加 `--record` | `native/wgc-record.exe` | GIF 连续采集，独立于截图暖源 |
-| `npm run build:tracker` | `native/cursor-tracker.exe` | 视频录制的指针追踪（光带、点击烟花、滚轮箭头、按键都靠它） |
-| `node scripts/build-ocr-helper.cjs` | `native/ocr-helper.exe` | 可选的本地文字识别 |
-| `node scripts/build-gif-clipboard.cjs` | `native/gif-clipboard.exe` | 动图文件复制 |
-| `node scripts/build-clipboard-helper.cjs` | `native/clipboard-helper.exe` | 剪贴板历史监听与读取 |
-
-`native/*.exe`、`node_modules` 不进入源码仓库，新检出必须重新构建。OCR 还依赖 Windows 已安装的识别语言，可用 `native/ocr-helper.exe --languages` 查询。
-
-`node scripts/build-dxgi-capture.cjs` 是实验采集候选，不是主链路构建前提。`--cursor-test` 仅供内部实验，不属于公开构建流程。
-
-## 检查
+正常打包前先把七个原生 helper 构建到 `native/`（`native/*.exe` 不入库）：
 
 ```powershell
-npm run check
-node --test --test-concurrency=1 "test/*.test.cjs" "test/*.test.mjs"
+node scripts/build-gdi-capture.cjs          # native/gdi-capture.exe
+node scripts/build-capture.cjs              # native/wgc-capture.exe
+node scripts/build-capture.cjs --record     # native/wgc-record.exe
+node scripts/build-cursor-tracker.cjs       # native/cursor-tracker.exe（视频指针追踪）
+node scripts/build-ocr-helper.cjs           # native/ocr-helper.exe（离线文字识别）
+node scripts/build-gif-clipboard.cjs        # native/gif-clipboard.exe（动图文件复制）
+node scripts/build-clipboard-helper.cjs     # native/clipboard-helper.exe（剪贴板历史监听）
 ```
 
-这里使用串行测试以降低机器忙时的时序干扰；`npm test` 是并发度 2 的同一组测试。语法检查不替代功能测试；测试中原生编译/协议检查仍要求 Windows 工具链。测试产物不属于发布文件。桌面实机、安装和卸载应在单独环境里验证，不要用开发机的运行状态冒充干净安装结果。
-
-## 安装版与免安装版
-
-- 安装版使用 electron-builder 的 NSIS 目标，面向当前账户安装，提供卸载入口。
-- 免安装版使用 portable 目标，启动时将运行文件解压到临时目录；设置和日志仍在 AppData，不是随身数据模式。
-- 两种版本复用同一套数据和单实例锁。移动免安装 EXE 后，应重新设置开机自启；自启须指向外层 EXE，不能指向临时解压目录。
-- 不做自动更新，也不在本地构建时发布到远端。
-
-双交付使用 `electron-builder.release.json`，打包前执行 `scripts/release-preflight.cjs` 检查版本、项目与图标许可记录、七个 x64 helper、便签墙小窗与纸底素材及固定依赖；元数据未齐时按设计阻断。命令和剩余门禁见[发布检查表](RELEASE_CHECKLIST.md)。现有 `electron-builder.json` 仍是本地审查包配置，不应将旧 `dist-review` 成品直接改名当作新版本发布。
+离线文字识别还依赖 Windows 已安装的识别语言，可用 `native/ocr-helper.exe --languages` 查询。
 
 ## 便签墙小窗不在公开源码里
 
-便签墙（快捷面板）由 `companion/huapan/` 下一支独立的 Go 程序负责，随安装包和免安装版一起分发，不随本文库里单独发布。公开源码因此没有这个目录：从源码运行 `npm start` 时主进程会记一条 `companion-missing`，除便签墙以外的功能都正常；要自己完整重建，需要另备这支程序、它的出厂空白 `config.json` 与 `paper/` 纸底素材放回同一路径。发布包里用户自己的常用语和图片始终留在用户目录，不入包。
+便签墙（`companion/huapan/`，`huapan.exe`）是一支单独维护的 Go 程序，随安装包和免安装包一起分发。公开源码没有它的源码和可执行文件：从源码打便携包时如果不提供这支程序，包里就没有便签墙，主程序会记一条 `companion-missing`，其余功能正常。完整打包需要把下面这些放到 `companion/huapan/`（或用 `-HuapanSource <便签墙 Go 源码目录>` 让脚本现场编译）：
 
-首次正式打包前，先核实图标授权、确定候选版本，并对照根目录 `LICENSE` 复核允许的使用范围，构建全部必需原生组件，再核验最终文件白名单与 SHA-256。构建命令成功不等于安装版/免安装版已通过运行验证。
+- `huapan.exe`（由便签墙源码构建的 Windows x64 程序）
+- 出厂空白 `config.json`
+- `paper/` 下的纸底素材
+- 内容为 `managed-profile-v1` 的标记文件（脚本/安装器会补）
+
+用户自己的常用语和图片始终留在用户目录，不进安装包或源码。
+
+## 测试
+
+```powershell
+cd goapp
+go vet ./...
+go test ./...
+
+cd ..
+node --test --test-concurrency=1 "test/*.test.cjs" "test/*.test.mjs"
+```
+
+Go 测试覆盖选区换算、长截图、批注、剪贴板库、设置、录制与安装校验器等；Node 测试覆盖共享前端脚本与核心算法。测试通过不代替真实桌面验收：安装、卸载和真机交互应在单独环境里验证，不要用开发机的运行状态冒充干净安装结果。
+
+## 打包：免安装版与安装版
+
+免安装版（一个文件夹，压缩后分发为 `Jiegetu-<版本>-Portable-x64.zip`）：
+
+```powershell
+pwsh -File scripts/build-portable.ps1 -OutputDir <不存在或空的新目录>
+```
+
+脚本按 `package.json` 的 `version` 给 Go 程序注入版本号（`-X main.appVersion=`），构建 `截个图.exe`（`-s -w -H=windowsgui`，不出控制台窗口），拷贝 `renderer/`、`core/`、`assets/`、七个 `native/*.exe` 与 `node_modules/mediabunny`，并写一份 `使用说明.txt`。`-Trial` 是隔离验收形态（独立 AppData，不迁移旧数据，不能转成安装包），不是发布形态。
+
+安装版：
+
+```powershell
+pwsh -File scripts/build-go-installer.ps1 -SourceDir <免安装包目录> -OutputDir <不存在的新目录>
+```
+
+脚本把固定清单的载荷复制到 staging、写安装记号 `jiegetu-go.installed`、生成 `payload.json` 并编译 `verifysetup.exe`（`goapp/cmd/verifysetup`），再调 `makensis` 编译 `build/go-installer.nsi`，产出 `Jiegetu-<版本>-Setup-x64.exe`。安装器固定装到 `%LOCALAPPDATA%\Programs\Jiegetu`（当前用户、不可改目录），卸载登记在 `HKCU\...\Uninstall\Jiegetu`；安装/升级前校验载荷哈希，旧目录保留为同级的 `Jiegetu.previous-*`；检测到旧版 Electron（0.97.x）或旧候选安装时提示先卸载旧版（保留数据）。
+
+校验安装器载荷（不运行安装器）：
+
+```powershell
+python tools/verify-go-setup.py <安装器输出目录> <免安装包目录>
+```
+
+它读 NSIS 压缩块的 CRC、清单、校验器与全部载荷哈希，通过时打印 `PASS: CRC, manifest, verifier and N payload hashes`。校验通过不等于实机安装、升级、卸载已验证。
 
 ## 发布文件边界
 
-运行包只需要生产源码、三个在用图标、所需原生 EXE、固定生产依赖 gifenc 与完整第三方许可。视频剪辑的内置导出还随包带 Mediabunny 1.66.4 的浏览器模块（`dist/bundles/mediabunny.mjs`）和 MPL-2.0 许可（`LICENSE`），只用它做本地音视频解封装与封装；它是开发依赖，按发布配置作为额外资源复制，不修改上游文件。对应源码：https://github.com/Vanilagy/mediabunny/tree/2953e86300eb0b086a7e7e4aeaa0d9afd345339e 。不要加入测试、实验、日志、用户设置、工作区路径、开发记录或备份。
+- 运行包含：`截个图.exe`、`renderer/`、`core/`、`assets/`、`native/*.exe`（七个 C# helper）、`companion/huapan/`（便签墙）、`node_modules/mediabunny`（MPL-2.0 的 `LICENSE` 与 `dist/bundles/mediabunny.mjs`）。安装版另有 `jiegetu-go.installed`（内部文件名沿用自迁移期）。
+- 公开源码不含：编译产物（`native/*.exe`）、`companion/huapan/`、`goapp/appicon_windows_amd64.syso`（图标资源目标文件；缺它构建出的程序用默认图标，其余功能正常）、`node_modules/`、测试夹具之外的实验与诊断资料。
+- `main/` 是 0.97.x 及更早版本的 Electron 主进程，0.98.0 起不再使用、不参与打包，只留作行为对照与历史追溯。
+- 无代码签名时 Windows 会显示未知发布者，不要用关闭系统防护的方式绕过。第三方组件许可见 `THIRD-PARTY-NOTICES.md`。
 
-Electron 运行时自带的 LICENSE 和 LICENSES.chromium.html 等版权声明必须保留。无代码签名时明确标注未知发布者，不关闭或绕过系统安全检查。
+构建命令成功不等于安装版/免安装版已通过运行验证；每版实际跑过的检查与没跑的见[发布检查表](RELEASE_CHECKLIST.md)。

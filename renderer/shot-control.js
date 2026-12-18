@@ -23,6 +23,19 @@ const clipHotkeyCapture = document.querySelector('#clip-hotkey-capture');
 const clipHotkeySave = document.querySelector('#clip-hotkey-save');
 const clipHotkeyCancel = document.querySelector('#clip-hotkey-cancel');
 const saveFolder = document.querySelector('#save-folder');
+// 更新与反馈：检查更新按钮、自动检查开关、新版本横幅与 GitHub 反馈入口。
+const updateBanner = document.querySelector('#update-banner');
+const updateBannerVersion = document.querySelector('#update-banner-version');
+const updateBannerCurrent = document.querySelector('#update-banner-current');
+const updateDownload = document.querySelector('#update-download');
+const updateLater = document.querySelector('#update-later');
+const updateStatus = document.querySelector('#update-status');
+const checkUpdate = document.querySelector('#check-update');
+const openUpdate = document.querySelector('#open-update');
+const autoUpdate = document.querySelector('#auto-update');
+const openIssues = document.querySelector('#open-issues');
+let updateCheckPending = false;
+let autoUpdatePending = false;
 const shotStatus = document.querySelector('#shot-status');
 const take = document.querySelector('#take');
 const retry = document.querySelector('#retry');
@@ -55,6 +68,15 @@ let clipBeginPending = false;
 let clipCancelPending = false;
 let clipSaving = false;
 let clipTogglePending = false;
+// 页面在飞请求计数：只用于关闭后回收复核，不改变按钮禁用状态。
+let pendingOps = 0;
+function trackOp(work) {
+  pendingOps += 1;
+  let promise;
+  try { promise = Promise.resolve(typeof work === 'function' ? work() : work); }
+  catch (error) { pendingOps -= 1; throw error; }
+  return promise.finally(() => { pendingOps -= 1; });
+}
 
 const DEFAULT_HELP = '点击后按新组合键，Esc 取消。';
 const reportError = error => {
@@ -76,7 +98,7 @@ async function chooseTheme(button) {
   // 先按用户的选择回填（主进程几乎同步生效）：待存档期间别的状态回包也不会把它抢回去。
   paintTheme(source);
   try {
-    const next = await window.shot.setTheme(source);
+    const next = await trackOp(window.shot.setTheme(source));
     themePending = false;      // 先解开，再让 showState 正常回填成功的值
     showState(next);
   } catch (error) {
@@ -136,7 +158,7 @@ async function saveWallHotkey() {
   wallSaving = true;
   syncWallControls();
   try {
-    const next = await window.shot.setWallHotkey(candidate);
+    const next = await trackOp(window.shot.setWallHotkey(candidate));
     closeWallEditor({ focusButton: false });
     showState(next);
     setWallHelp(`已经生效：按住 ${candidate.split('+').join(' + ')} 再拖鼠标。`);
@@ -232,6 +254,34 @@ function showState(state) {
   }
   if (clip.hotkeyEditing !== true && clipEdit) clipCloseEditor({ focusButton: false });
   if (state.file) openLast.hidden = false;
+  // 更新摘要：检查结果、横幅、按钮可用性跟主进程回的状态走。
+  const update = state.update || {};
+  const version = typeof update.currentVersion === 'string' && update.currentVersion ? update.currentVersion : '';
+  if (updateStatus) {
+    let text = version ? `当前版本 ${version}` : '当前版本未知';
+    if (update.checking === true) text += '，正在检查更新…';
+    else if (update.error) text += `，检查更新失败：${update.error}`;
+    else if (update.available === true) text += `，发现新版本 v${update.latestVersion}`;
+    else if (update.checkedAt) text += '，已是最新';
+    updateStatus.textContent = text;
+    updateStatus.classList.toggle('warning', Boolean(update.error));
+  }
+  const updateAvailable = update.available === true;
+  const promptOpen = updateAvailable && update.dismissed !== true && update.checking !== true;
+  if (updateBanner) {
+    updateBanner.hidden = !promptOpen;
+    if (updateBannerVersion) updateBannerVersion.textContent = updateAvailable ? `v${update.latestVersion}` : '';
+    if (updateBannerCurrent) updateBannerCurrent.textContent = version ? `v${version}` : '';
+  }
+  if (openUpdate) openUpdate.hidden = !updateAvailable;
+  if (checkUpdate) {
+    checkUpdate.disabled = updateCheckPending || update.checking === true;
+    checkUpdate.textContent = update.checking === true || updateCheckPending ? '正在检查…' : '检查更新';
+  }
+  if (autoUpdate) {
+    autoUpdate.setAttribute('aria-checked', update.autoCheck !== false ? 'true' : 'false');
+    autoUpdate.disabled = autoUpdatePending;
+  }
 }
 
 // 组合键只认这些写法：功能键可单用，字母数字必须带修饰键。
@@ -312,14 +362,14 @@ async function beginHotkeyEdit() {
   hotkeyCancelPending = false;
   syncHotkeyControls();
   try {
-    const reply = await window.shot.beginHotkeyEdit();
+    const reply = await trackOp(window.shot.beginHotkeyEdit());
     const state = reply && reply.state ? reply.state : reply;
     const token = reply && reply.token;
     // 回包前已要求取消（Esc / 失焦 / 页面卸载）：不打开编辑器，但要把主进程的租约结束掉。
     if (hotkeyCancelPending) {
       hotkeyCancelPending = false;
       if (token) {
-        try { const restored = await window.shot.endHotkeyEdit(token); if (restored) showState(restored); }
+        try { const restored = await trackOp(window.shot.endHotkeyEdit(token)); if (restored) showState(restored); }
         catch { /* 主进程已自行恢复（blur/关窗），不必再报。 */ }
       }
       setHelp(DEFAULT_HELP);
@@ -342,7 +392,7 @@ async function saveHotkeyEdit() {
   hotkeySaving = true;
   syncHotkeyControls();
   try {
-    const state = await window.shot.setHotkey(candidate, token);
+    const state = await trackOp(window.shot.setHotkey(candidate, token));
     closeHotkeyEditor({ focusButton: false });
     if (state) showState(state);
     setHelp(`已经生效：${candidate.split('+').join(' + ')}。`);
@@ -368,7 +418,7 @@ async function cancelHotkeyEdit() {
   const token = hotkeyEdit.token;
   closeHotkeyEditor();
   setHelp(DEFAULT_HELP);
-  try { const state = await window.shot.endHotkeyEdit(token); if (state) showState(state); }
+  try { const state = await trackOp(window.shot.endHotkeyEdit(token)); if (state) showState(state); }
   catch (error) { setHelp(`取消没能确认：${error.message}`, true); }
 }
 
@@ -468,14 +518,14 @@ async function beginClipHotkeyEdit() {
   clipCancelPending = false;
   clipSync();
   try {
-    const reply = await window.shot.beginClipboardHotkeyEdit();
+    const reply = await trackOp(window.shot.beginClipboardHotkeyEdit());
     const state = reply && reply.state ? reply.state : reply;
     const token = reply && reply.token;
     // 回包前已要求取消（Esc / 失焦）：不打开编辑器，但要把主进程的租约结束掉。
     if (clipCancelPending) {
       clipCancelPending = false;
       if (token) {
-        try { const restored = await window.shot.endHotkeyEdit(token); if (restored) showState(restored); }
+        try { const restored = await trackOp(window.shot.endHotkeyEdit(token)); if (restored) showState(restored); }
         catch { /* 主进程已自行恢复，不必再报。 */ }
       }
       clipSetHelp(CLIP_DEFAULT_HELP);
@@ -497,7 +547,7 @@ async function saveClipHotkeyEdit() {
   clipSaving = true;
   clipSync();
   try {
-    const state = await window.shot.setClipboardHotkey(candidate, token);
+    const state = await trackOp(window.shot.setClipboardHotkey(candidate, token));
     clipCloseEditor({ focusButton: false });
     if (state) showState(state);
     clipSetHelp(`已经生效：${candidate.split('+').join(' + ')}。`);
@@ -520,7 +570,7 @@ async function cancelClipHotkeyEdit() {
   const token = clipEdit.token;
   clipCloseEditor();
   clipSetHelp(CLIP_DEFAULT_HELP);
-  try { const state = await window.shot.endHotkeyEdit(token); if (state) showState(state); }
+  try { const state = await trackOp(window.shot.endHotkeyEdit(token)); if (state) showState(state); }
   catch (error) { clipSetHelp(`取消没能确认：${error.message}`, true); }
 }
 // 剪贴板候选必须带修饰键；不满足就不让保存。
@@ -571,12 +621,12 @@ if (clipboardEnabled) {
     if (clipTogglePending) return;
     clipTogglePending = true;
     clipboardEnabled.disabled = true;
-    try { showState(await window.shot.setClipboardEnabled(!(lastState?.clipboard?.enabled === true))); }
+    try { showState(await trackOp(window.shot.setClipboardEnabled(!(lastState?.clipboard?.enabled === true)))); }
     catch (error) { reportError(error); }
     finally { clipTogglePending = false; clipboardEnabled.disabled = false; }
   };
 }
-if (openClipboard) openClipboard.onclick = () => window.shot.openClipboard().catch(reportError);
+if (openClipboard) openClipboard.onclick = () => trackOp(() => window.shot.openClipboard()).catch(reportError);
 
 // 编辑中整窗口 Esc 也能取消（焦点不在 capture 上时人也能退出）。
 window.addEventListener('keydown', event => {
@@ -600,7 +650,7 @@ window.addEventListener('pagehide', abandonHotkeyEdit);
 
 autoLaunch.onclick = async () => {
   autoLaunch.disabled = true;
-  try { showState(await window.shot.setAutoLaunch(!(lastState?.autoLaunch === true))); }
+  try { showState(await trackOp(window.shot.setAutoLaunch(!(lastState?.autoLaunch === true)))); }
   catch (error) { reportError(error); }
   finally { autoLaunch.disabled = false; }
 };
@@ -610,7 +660,7 @@ if (pauseFullscreen) {
     pauseFullscreen.disabled = true;
     try {
       const want = !(lastState?.clipboard?.pauseFullscreen !== false);
-      showState(await window.shot.setPauseFullscreen(want));
+      showState(await trackOp(window.shot.setPauseFullscreen(want)));
     } catch (error) { reportError(error); }
     finally { pauseFullscreen.disabled = false; }
   };
@@ -619,16 +669,61 @@ if (pauseFullscreen) {
 if (roundedOutput) {
   roundedOutput.onclick = async () => {
     roundedOutput.disabled = true;
-    try { showState(await window.shot.setRoundedOutput(lastState?.roundedOutput !== true)); }
+    try { showState(await trackOp(window.shot.setRoundedOutput(lastState?.roundedOutput !== true))); }
     catch (error) { reportError(error); }
     finally { roundedOutput.disabled = false; }
   };
 }
 
 document.querySelector('#choose-folder').onclick = async () => {
-  try { showState(await window.shot.chooseSaveFolder()); } catch (error) { reportError(error); }
+  try { showState(await trackOp(window.shot.chooseSaveFolder())); } catch (error) { reportError(error); }
 };
-document.querySelector('#open-directory').onclick = () => window.shot.openDirectory().catch(reportError);
+document.querySelector('#open-directory').onclick = () => trackOp(() => window.shot.openDirectory()).catch(reportError);
+
+if (checkUpdate) {
+  checkUpdate.onclick = async () => {
+    if (updateCheckPending) return;
+    updateCheckPending = true;
+    checkUpdate.disabled = true;
+    checkUpdate.textContent = '正在检查…';
+    try { showState(await trackOp(window.shot.checkUpdate())); }
+    catch (error) { reportError(error); }
+    finally {
+      updateCheckPending = false;
+      if (lastState) showState(lastState);
+      else checkUpdate.disabled = false;
+    }
+  };
+}
+
+const openUpdatePage = async () => {
+  try {
+    await trackOp(window.shot.openUpdatePage());
+    // 已经去下载了，同一次新版本就不再弹横幅；这一行仍留着「查看新版」。
+    showState(await trackOp(window.shot.dismissUpdate()));
+  } catch (error) { reportError(error); }
+};
+if (updateDownload) updateDownload.onclick = openUpdatePage;
+if (openUpdate) openUpdate.onclick = openUpdatePage;
+if (updateLater) {
+  updateLater.onclick = async () => {
+    updateLater.disabled = true;
+    try { showState(await trackOp(window.shot.dismissUpdate())); }
+    catch (error) { reportError(error); }
+    finally { updateLater.disabled = false; }
+  };
+}
+if (autoUpdate) {
+  autoUpdate.onclick = async () => {
+    if (autoUpdatePending) return;
+    autoUpdatePending = true;
+    autoUpdate.disabled = true;
+    try { showState(await trackOp(window.shot.setAutoCheckUpdate(!(lastState?.update?.autoCheck !== false)))); }
+    catch (error) { reportError(error); }
+    finally { autoUpdatePending = false; autoUpdate.disabled = false; }
+  };
+}
+if (openIssues) openIssues.onclick = () => trackOp(() => window.shot.openIssues()).catch(reportError);
 
 // 单一设置页包含截图入口；帮助独立展示。
 const navigation = document.querySelectorAll('nav [data-section]');
@@ -661,20 +756,20 @@ window.shot.onStatus(showState);
 // 保留旧版托盘「设置」事件，兼容尚未提供新订阅接口的 preload。
 window.shot.onFocusSettings(() => focusSection('settings'));
 window.shot.onFocusSection?.(section => focusSection(section));
-window.shot.state().then(showState).catch(reportError);
+trackOp(() => window.shot.state()).then(showState).catch(reportError);
 
 take.onclick = async () => {
   take.disabled = true;
   shotStatus.textContent = '正在准备框选…';
-  try { await window.shot.start(); } catch (error) { reportError(error); }
+  try { await trackOp(window.shot.start()); } catch (error) { reportError(error); }
   finally { take.disabled = false; }
 };
 retry.onclick = async () => {
   retry.disabled = true;
-  try { showState(await window.shot.retryHotkey()); } catch (error) { reportError(error); }
+  try { showState(await trackOp(window.shot.retryHotkey())); } catch (error) { reportError(error); }
   finally { retry.disabled = false; }
 };
-openLast.onclick = () => window.shot.openLast().catch(reportError);
+openLast.onclick = () => trackOp(() => window.shot.openLast()).catch(reportError);
 
 // 原生窗口负责拖动、缩放与关闭后的托盘行为，页面仅发送控制请求。
 const maximizeButton = document.querySelector('#window-maximize');
@@ -694,9 +789,12 @@ window.shot.onWindowState?.(state => {
   showWindowState(state);
 });
 // 若初始化请求晚于最大化事件返回，以事件中的新状态为准。
-window.shot.windowState?.().then(state => {
-  if (!windowStateReceived) showWindowState(state);
-}).catch(reportError);
+const initialWindowState = window.shot.windowState?.();
+if (initialWindowState) {
+  trackOp(initialWindowState).then(state => {
+    if (!windowStateReceived) showWindowState(state);
+  }).catch(reportError);
+}
 for (const [id, method] of [
   ['window-minimize', 'minimizeWindow'],
   ['window-maximize', 'toggleMaximize'],
@@ -705,8 +803,23 @@ for (const [id, method] of [
   const button = document.querySelector(`#${id}`);
   button.onclick = async () => {
     button.disabled = true;
-    try { await window.shot[method](); }
+    try { await trackOp(window.shot[method]()); }
     catch (error) { reportError(error); }
     finally { button.disabled = false; }
   };
 }
+
+// 只读：设置窗隐藏后主进程问能否安全回收；草稿、保存/修改中、对话框或忙状态一律保留。
+function settingsReclaimable() {
+  if (pendingOps > 0) return false;
+  if (wallEdit || wallSaving) return false;
+  if (hotkeyEdit || hotkeyBeginPending || hotkeyCancelPending || hotkeySaving) return false;
+  if (clipEdit || clipBeginPending || clipCancelPending || clipSaving || clipTogglePending) return false;
+  if (themePending || updateCheckPending || autoUpdatePending || lastState?.update?.checking === true) return false;
+  if (hotkeyEditor && hotkeyEditor.hidden === false) return false;
+  if (clipHotkeyEditor && clipHotkeyEditor.hidden === false) return false;
+  if (wallEditor && wallEditor.hidden === false) return false;
+  if (typeof document.querySelector === 'function' && document.querySelector('dialog[open]')) return false;
+  return true;
+}
+window.shotSettingsReclaimable = settingsReclaimable;

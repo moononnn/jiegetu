@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const LIMIT = Object.freeze({ pixels: 36000000, edge: 30000, operations: 1000, points: 200000, strokePoints: 20000 });
-  window.createImageEditor = function createImageEditor({ root, onCommit = () => {}, onClose = () => {}, recognizeText = null, copyText = null, animation = false, onStateChange = () => {}, onMinimize = null,
+  window.createImageEditor = function createImageEditor({ root, onCommit = () => {}, onClose = () => {}, recognizeText = null, copyText = null, animation = false, fitOnOpen = 'width', onStateChange = () => {}, onMinimize = null,
     onPreviewRequest = null, onExitRequest = null, onSegmentRequest = null }) {
     if (!(root instanceof HTMLElement)) throw new TypeError('需要编辑器 root');
     // 可选 OCR 桥：宿主真的传了函数才可用；没传就只让用户手填目标文字，不做任何兜底抓图。
@@ -24,11 +24,32 @@
       return `<path d="${d}" fill="${fill}" stroke="#fff" stroke-width="${halo}" stroke-linejoin="round" stroke-linecap="round"/>` +
         `<path d="${d}" fill="${fill}" stroke="#244e43" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"/>`;
     };
-    // 笔/直线：细笔尖落在 (5,25)，笔杆斜向右上；笔尖墨块与笔杆高光都是同一套造型的一部分。
+    // 笔/直线：木铅笔横着画好再转 -45°，笔尖落在 (6,26)；白底描边 + 墨绿轮廓，暖木色笔杆配橡皮头。
     const penCursor = cursorSvg(
-      outline('M5 25L7 18L22 3L27 8L12 23Z M7 18L12 23M20 5L25 10', '#f3f8ed', 1.15) +
-      '<path d="M5 25L7 18L12 23Z" fill="#244e43"/>' +
-      '<path d="M11 18L20 9" stroke="#9ab49e" stroke-width="1.1"/>', 5, 25, 'default');
+      '<g transform="rotate(-45 16 16)">' +
+        '<g fill="#fff" stroke="#fff" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">' +
+          '<path d="M2 16L10 11V21Z"/><rect x="10" y="11" width="17" height="10" rx=".8"/><rect x="27" y="11.5" width="3" height="9" rx="1.2"/>' +
+        '</g>' +
+        '<g stroke="#244e43" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">' +
+          '<path d="M2 16L10 11V21Z" fill="#f3d9a2"/><path d="M2 16L5.2 14.4V17.6Z" fill="#244e43" stroke-width=".7"/>' +
+          '<rect x="10" y="11" width="17" height="10" rx=".8" fill="#f1dfa6"/>' +
+          '<path d="M11.5 13.8H25.5" fill="none" stroke="#bda063" stroke-width=".9"/>' +
+          '<rect x="26.5" y="11" width="2.4" height="10" fill="#a8cbb9"/>' +
+          '<rect x="28.9" y="12" width="2.2" height="8" rx="1.1" fill="#e8a3ab"/>' +
+        '</g></g>', 6, 26, 'default');
+    // 圆头软头笔：横着画好再转 -45°，圆笔尖落在 (7,25)；暖杏色笔尖 + 奶油笔杆 + 薄荷色环。
+    const markerCursor = cursorSvg(
+      '<g transform="rotate(-45 16 16)">' +
+        '<g fill="#fff" stroke="#fff" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">' +
+          '<circle cx="6.4" cy="16" r="3.8"/><rect x="8.5" y="11.8" width="18" height="8.4" rx="2.4"/>' +
+        '</g>' +
+        '<g stroke="#244e43" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">' +
+          '<circle cx="6.4" cy="16" r="3.8" fill="#e9b089"/>' +
+          '<path d="M4.6 14.4a2.3 2.3 0 0 1 2.2-1.4" fill="none" stroke="#fff" stroke-width=".9" opacity=".7"/>' +
+          '<rect x="8.5" y="11.8" width="18" height="8.4" rx="2.4" fill="#f6eedb"/>' +
+          '<rect x="21" y="11.8" width="3" height="8.4" fill="#cfe2d5" stroke="none"/>' +
+          '<path d="M12 14H19" fill="none" stroke="#fff" stroke-width=".8" opacity=".8"/>' +
+        '</g></g>', 7, 25, 'default');
     // A 方案的共同定位点：四向短十字 + 中心墨点（热点 8,8）。
     const pin = outline('M8 2V5M8 11V14M2 8H5M11 8H14', 'none', 1.2) +
       '<circle cx="8" cy="8" r=".9" fill="#244e43" stroke="#fff" stroke-width=".5"/>';
@@ -114,10 +135,10 @@
           </div>
           <div class="ie-card-foot"><button type="button" class="ie-done" data-action="note-done" title="收起这张便签；字已经记下，不点也不会丢">完成</button></div>
         </section>
-        <section class="ie-note-card ie-relation-bubble" role="group" aria-label="连线说明" hidden>
+        <section class="ie-note-card ie-relation-bubble" role="group" aria-label="连线说明（选填）" hidden>
           <div class="ie-card-head"><strong class="ie-panel-title">连线 <b class="ie-relation-number">1</b></strong><span class="ie-card-actions"><button type="button" class="ie-quiet" data-action="relation-delete" title="只删这条连线，两处批注和各自的字都留着，可用撤销恢复">删线</button></span></div>
           <p class="ie-relation-ends"></p>
-          <textarea class="ie-relation-text" rows="2" maxlength="2000" placeholder="两处一起说…（走开也会记下）" aria-label="这条连线的共同说明"></textarea>
+          <textarea class="ie-relation-text" rows="2" maxlength="2000" placeholder="两处一起说…（选填，走开也会记下）" aria-label="这条连线的共同说明（选填）"></textarea>
           <div class="ie-card-foot"><button type="button" class="ie-done" data-action="relation-done" title="收起这条线的说明；字已经记下，不点也不会丢">完成</button></div>
         </section>
         <section class="ie-note-card ie-comment-bubble" role="group" aria-label="补充说明" hidden>
@@ -203,6 +224,8 @@
     const CONNECT_MIN_SPAN = 5;
     // 当前选中的框目标下标：只有它显示 8 个手柄、可框内拖动/手柄缩放。
     let frameIndex = null;
+    // 拖手柄时把焦点从便签文本框交给画布的那一下：focusout 不算“走开”，不提前收口清掉正在拖的框。
+    let frameFocusGuard = false;
     // 像素 revision：任何进历史的图像变化都 +1；OCR 生成的文字绑定生成时的 revision。
     let pixelRevision = 0, ocrToken = 0, ocrPending = false;
     let ocrSelection = null, ocrResultRevision = null, ocrCopying = false;
@@ -1480,7 +1503,7 @@
         button.setAttribute('aria-pressed', String(relation.id === selectedRelationId));
         button.disabled = blocked() || !image;
         button.textContent = `连线 ${number} · ${relation.complete
-          ? (relation.text.trim() ? '两处一起说' : '还没写共同说明')
+          ? (relation.text.trim() ? '两处一起说' : '说明选填')
           : '另一端不在当前画面'}`;
         box.append(button);
       }
@@ -1654,7 +1677,7 @@
       dropConnect();
       clearSelection();
       try { scroller.focus({ preventScroll: true }); } catch { /* 聚焦失败不影响收口。 */ }
-      status(empty ? '这条连线还没写共同说明，线留着，回头再补一句' : '连线说明已记下');
+      status(empty ? '这条连线没有说明也可以，线留着；想补随时再选它' : '连线说明已记下');
     }
 
     // —— 连线手势：按住拖与两次点击走同一条路径；已有端点用稳定引用，空白处暂存坐标 ——
@@ -1850,7 +1873,7 @@
       if (!created) { sync(); return; }
       notesVisible = true;
       selectedTargets = []; selectedRelationId = created; noteId = null; noteState = null; frameIndex = null;
-      status('连上了：在便签里写这一条共同说明；两端没单独写的，这一句就够');
+      status('连上了：共同说明是选填，两端没单独写的再补一句；线已经留着');
       sync(); schedule(); focusRelationField();
     }
     // 预览曲线：和成图的关系线同一套弧线样式，只是虚线跟随指针。
@@ -2125,6 +2148,7 @@
       if (tool === 'connect' || tool === 'ocr') return 'crosshair';
       if (tool === 'rect') return rectCursor;
       if (tool === 'arrow') return arrowCursor;
+      if (tool === 'marker') return markerCursor;
       return penCursor;            // pen / line 共用一个细笔尖
     }
     function updateCursor() {
@@ -2821,7 +2845,12 @@
     function startFrameDrag(e, handle) {
       const state = bubbleState(), target = state?.targets?.[frameIndex];
       if (!target || target.kind !== 'region') return false;
-      e.preventDefault(); scroller.focus(); closeComment();
+      e.preventDefault();
+      // 便签正开着时文本框有焦点：把焦点交给画布会让 focusout 立刻收口、清掉 frameIndex/noteState，
+      // 拖框就落空。这一下焦点切换不算走开；Esc 取消本次调整仍走画布键盘分支。
+      frameFocusGuard = true;
+      try { scroller.focus(); } finally { frameFocusGuard = false; }
+      closeComment();
       // 只有改主目标 A 的几何才需要作废在途识别（A 是识别的对象）；动 B 不能把 A 的识别打掉。
       // 作废时待一并清 ocrPending：旧请求的 finally 只认 token，不清就会永久卡在“正在识别”。
       if (frameIndex === 0) { ocrPending = false; ocrToken += 1; syncBubbleExtras(); }
@@ -3458,6 +3487,7 @@
     });
     root.addEventListener('focusout', e => {
       if (!e.target?.classList?.contains('ie-bubble-text')) return;
+      if (frameFocusGuard) return; // 拖框手柄那一下把焦点交给画布，不算走开
       if (composingNote || !noteId || blocked() || previewMode) return;
       const next = e.relatedTarget;
       const bubble = noteBubble();
@@ -3979,14 +4009,10 @@
     }
     function prepareNotes(notes, revision) {
       const relations = relationList();
-      const emptyRelations = relations.map((relation, index) => ({ relation, number: index + 1 }))
-        .filter(item => !item.relation.text.trim());
-      if (emptyRelations.length) {
-        throw new Error(`关系 ${emptyRelations.map(item => `关系${item.number}`).join('、')} 还没写共同说明：成品不能带空关系，写完或撤销它`);
-      }
+      // 关系说明是选填：空关系不自己拦，也不要求谁补一句；真缺字的位置由下面的 missing 校验点名。
+      const covered = coveredTargetKeys();
       const incomplete = relations.map((relation, index) => ({ relation, number: index + 1 }))
         .filter(item => !item.relation.complete);
-      const covered = coveredTargetKeys();
       const missing = [];
       for (const note of notes) {
         // 有真实正文或有效 details：这一条的所有目标就算说明过（旧“多处同意见”语义保留）。
@@ -4323,7 +4349,9 @@
           if (!note || !target) return '（另一端不在当前画面，未画线）';
           return noteTargetLabel(note, target);
         };
-        return `关系${index + 1}（两处有关）：${label(relation.a)} ↔ ${label(relation.b)}：${relation.text || '（还没写关系说明）'}`;
+        // 编号、类型与两端照写；关系文字为空就到此为止，不垫空说明占位。
+        const ends = `关系${index + 1}（两处有关）：${label(relation.a)} ↔ ${label(relation.b)}`;
+        return typeof relation.text === 'string' && relation.text.trim() ? `${ends}：${relation.text}` : ends;
       });
       // 先算局部放大：它们决定画布要不要更宽（固定 2×，不降倍率）。
       const insets=insetSpecs(currentNotes, view);
@@ -4456,8 +4484,14 @@
           const roundedButton=$('[data-action="rounded"]');
           if (roundedButton) roundedButton.setAttribute('aria-pressed', roundedOutput ? 'true' : 'false');
           ensureProbeCanvas();
-          oldFocus=document.activeElement; opened=true; root.hidden=false; zoom=clampZoom(Math.min(1,(scroller.clientWidth-32)/currentView().width));
-          status(''); layout(); scroller.scrollLeft=scroller.scrollTop=0; scroller.focus();
+          oldFocus=document.activeElement; opened=true; root.hidden=false;
+          if (fitOnOpen === 'image') {
+            // GIF 编辑默认让整张图一次看全，不靠滚动；想放大再点缩放按钮。
+            fitImage();
+          } else {
+            zoom=clampZoom(Math.min(1,(scroller.clientWidth-32)/currentView().width)); layout(); scroller.scrollLeft=scroller.scrollTop=0;
+          }
+          status(''); scroller.focus();
         } catch(error) { status(error.message); throw error; }
         finally {
           bitmap?.close(); loaded.removeAttribute('src');

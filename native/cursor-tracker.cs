@@ -1,76 +1,21 @@
 // 视频录制用的指针追踪：每十几毫秒往 stdout 打一行
 //   「x y 左 右 中 可见 滚轮纵向累计 滚轮横向累计 键序号 按住键」
-// 位置与三个鼠标键读系统状态；滚轮没有“按住”状态，只能从事件拿，所以在独立线程挂一个
-// 低级鼠标钩子（WH_MOUSE_LL）：回调里只做一次加法，不拦截、不改事件、不带时间戳或内容。
-// 累计值单调递增，读侧两次取差就是这期间的滚动量，丢行/跳帧都不影响结果。
-// 键盘同理挂一个低级钩子（WH_KEYBOARD_LL），只维护“当前按住的 VK 码列表”和一个变化序号，
-// 不记录按键历史、不做日志、不拦、不改，松手就从列表里去掉。
+//
+// 不挂任何全局低级钩子（以前的 WH_MOUSE_LL / WH_KEYBOARD_LL 已撤）：钩子插在系统输入链最
+// 前面，这个进程的线程稍慢就会把全系统的鼠标键盘一起拖住（实测录制开头能卡住滚轮、黑屏数秒）。
+// 现在：
+//   - 滚轮：RAW INPUT（RIDEV_INPUTSINK）只发给本进程自己的隐藏消息窗，不拦也不改别的事件的投递；
+//   - 按键：每拍用 GetAsyncKeyState 轮询当前按住的 VK 码，和位置、三个鼠标键一套读法；
+//   - 累计值单调递增，读侧两次取差就是这期间的滚动量，丢行/跳帧都不影响结果。
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 static class CursorTracker {
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
-    [StructLayout(LayoutKind.Sequential)] struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
-
-    static class Wheel {
-        const int WH_MOUSE_LL = 14;
-        const int WM_MOUSEWHEEL = 0x020A;
-        const int WM_MOUSEHWHEEL = 0x020E;
-
-        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);
-        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
-        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
-        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(string name);
-        [DllImport("user32.dll")] static extern int GetMessageW(out MSG msg, IntPtr hwnd, uint min, uint max);
-        [DllImport("user32.dll")] static extern IntPtr TranslateMessage(ref MSG msg);
-        [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG msg);
-
-        delegate IntPtr LowLevelMouseProc(int code, IntPtr wParam, IntPtr lParam);
-
-        // 累计滚动量（一格 WHEEL_DELTA=120，向上/向右为正）。只用 Interlocked，不读别的。
-        static long vertical, horizontal;
-        static LowLevelMouseProc callback;      // 必须留引用，否则委托被回收后钩子回调会崩
-
-        public static long Vertical { get { return Interlocked.Read(ref vertical); } }
-        public static long Horizontal { get { return Interlocked.Read(ref horizontal); } }
-
-        static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam) {
-            if (code >= 0) {
-                int message = wParam.ToInt32();
-                if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
-                    var data = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    // mouseData 的高 16 位是有符号滚动量；向下/向左为负。
-                    int delta = (short)((data.mouseData >> 16) & 0xFFFF);
-                    if (delta != 0) {
-                        if (message == WM_MOUSEWHEEL) Interlocked.Add(ref vertical, delta);
-                        else Interlocked.Add(ref horizontal, delta);
-                    }
-                }
-            }
-            // 原样往下传：只看，不吞。
-            return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
-        }
-
-        // 低级钩子要一个会跑消息循环的线程才会回调；挂不上就退化成没有滚轮信息。
-        public static void Start() {
-            var thread = new Thread(() => {
-                callback = OnMouse;
-                var hook = SetWindowsHookExW(WH_MOUSE_LL, callback, GetModuleHandleW(null), 0);
-                if (hook == IntPtr.Zero) return;
-                MSG msg;
-                while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0) {
-                    TranslateMessage(ref msg);
-                    DispatchMessageW(ref msg);
-                }
-                UnhookWindowsHookEx(hook);
-            });
-            thread.IsBackground = true;
-            thread.Start();
-        }
-    }
 
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
     // Windows 默认定时器精度是 15.6ms：Thread.Sleep(8) 实际睡 16ms，采样率被硬卡在每秒 64 个点，
@@ -80,30 +25,131 @@ static class CursorTracker {
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(string name);
 
-    // 键盘：跟滚轮钩子同一套写法，只多维护一个「当前按住的键」。
-    // 重复只为了两个 helper 各自独立编译，不引第三份源码。
+    // 滚轮：RAW INPUT 发到本进程自己的隐藏消息窗。不用钩子，不插进别人的事件链。
+    static class Wheel {
+        [StructLayout(LayoutKind.Sequential)] struct WNDCLASS {
+            public uint style; public WndProc lpfnWndProc;
+            public int cbClsExtra, cbWndExtra;
+            public IntPtr hInstance, hIcon, hCursor, hbrBackground;
+            public string lpszMenuName, lpszClassName;
+        }
+        [StructLayout(LayoutKind.Sequential)] struct RAWINPUTDEVICE {
+            public ushort usUsagePage, usUsage; public uint dwFlags; public IntPtr hwndTarget;
+        }
+        [StructLayout(LayoutKind.Sequential)] struct RAWINPUTHEADER {
+            public uint dwType, dwSize; public IntPtr hDevice, wParam;
+        }
+        [StructLayout(LayoutKind.Sequential)] struct RAWMOUSE {
+            public ushort usFlags;
+            public ushort pad; // ulButtons 联合体按 4 字节对齐，usFlags 后要补 2 字节
+            public ushort usButtonFlags; public short usButtonData;
+            public uint ulRawButtons; public int lLastX, lLastY; public uint ulExtraInformation;
+        }
+
+        const uint WM_INPUT = 0x00FF;
+        const uint RID_INPUT = 0x10000003;
+        const ushort RI_MOUSE_WHEEL = 0x0400, RI_MOUSE_HWHEEL = 0x0800;
+        const uint RIDEV_INPUTSINK = 0x00000100;
+
+        delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")] static extern ushort RegisterClassW(ref WNDCLASS wc);
+        [DllImport("user32.dll")] static extern IntPtr CreateWindowExW(uint exStyle, string className, string title, uint style,
+            int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+        [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+        [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr hRawInput, uint command, IntPtr data, ref uint size, uint headerSize);
+        [DllImport("user32.dll")] static extern int GetMessageW(out MSG msg, IntPtr hwnd, uint min, uint max);
+        [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG msg);
+        [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG msg);
+
+        static long vertical, horizontal;
+        static WndProc proc; // 必须留引用，否则委托被回收后窗口过程会崩
+
+        public static long Vertical { get { return Interlocked.Read(ref vertical); } }
+        public static long Horizontal { get { return Interlocked.Read(ref horizontal); } }
+
+        static void ReadWheel(IntPtr hRawInput) {
+            uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+            uint size = 0;
+            GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize);
+            if (size <= headerSize || size > 4096) return;
+            IntPtr buffer = Marshal.AllocHGlobal((int)size);
+            try {
+                if (GetRawInputData(hRawInput, RID_INPUT, buffer, ref size, headerSize) != size) return;
+                var header = (RAWINPUTHEADER)Marshal.PtrToStructure(buffer, typeof(RAWINPUTHEADER));
+                if (header.dwType != 0) return; // 0 = RIM_TYPEMOUSE
+                var mouse = (RAWMOUSE)Marshal.PtrToStructure(IntPtr.Add(buffer, (int)headerSize), typeof(RAWMOUSE));
+                if (Environment.GetEnvironmentVariable("JIEGETU_TRACKER_DEBUG") == "1") Console.Error.WriteLine("raw input flags=" + mouse.usButtonFlags + " data=" + mouse.usButtonData);
+                if (mouse.usButtonData == 0) return;
+                // usButtonData 是有符号滚动量：向上/向右为正，一格 120。
+                if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) Interlocked.Add(ref vertical, mouse.usButtonData);
+                else if ((mouse.usButtonFlags & RI_MOUSE_HWHEEL) != 0) Interlocked.Add(ref horizontal, mouse.usButtonData);
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        static IntPtr OnMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam) {
+            if (msg == WM_INPUT) ReadWheel(lParam);
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
+        // 注册失败就退化成没有滚轮信息，其它采样照旧；不碰任何别的窗口。
+        public static void Start() {
+            var thread = new Thread(() => {
+                proc = OnMessage;
+                var wc = new WNDCLASS();
+                wc.lpfnWndProc = proc;
+                wc.hInstance = GetModuleHandleW(null);
+                wc.lpszClassName = "JiegetuCursorRawWheel";
+                if (RegisterClassW(ref wc) == 0) { Console.Error.WriteLine("raw: RegisterClass failed " + Marshal.GetLastWin32Error()); return; }
+                IntPtr hwnd = CreateWindowExW(0, wc.lpszClassName, "jiegetu-cursor-raw", 0, 0, 0, 0, 0,
+                    IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+                if (hwnd == IntPtr.Zero) { Console.Error.WriteLine("raw: CreateWindow failed " + Marshal.GetLastWin32Error()); return; }
+                var devices = new RAWINPUTDEVICE[1];
+                devices[0].usUsagePage = 0x01; // generic desktop
+                devices[0].usUsage = 0x02;     // mouse
+                devices[0].dwFlags = RIDEV_INPUTSINK;
+                devices[0].hwndTarget = hwnd;
+                if (!RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)))) { Console.Error.WriteLine("raw: RegisterRawInputDevices failed " + Marshal.GetLastWin32Error()); return; }
+                MSG msg;
+                while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0) {
+                    TranslateMessage(ref msg);
+                    DispatchMessageW(ref msg);
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+    }
+
+    // 键盘：每拍轮询当前按住的键（跳过 1..7 的鼠标键/取消键），变了就更新列表、序号加一。
     static class Keys {
-        const int WH_KEYBOARD_LL = 13;
-        const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
-
-        [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
-        [StructLayout(LayoutKind.Sequential)] struct KEYMSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
-
-        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc callback, IntPtr module, uint threadId);
-        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
-        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
-        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(string name);
-        [DllImport("user32.dll")] static extern int GetMessageW(out KEYMSG msg, IntPtr hwnd, uint min, uint max);
-        [DllImport("user32.dll")] static extern IntPtr TranslateMessage(ref KEYMSG msg);
-        [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref KEYMSG msg);
-
-        delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
-
-        static LowLevelKeyboardProc callback;      // 同样必须留引用，否则钩子回调会崩
         static readonly object gate = new object();
-        static readonly System.Collections.Generic.List<int> held = new System.Collections.Generic.List<int>();
-        static long seq;                            // 集合每变一次加一，读侧靠它判断“换了一组键”
+        static readonly List<int> held = new List<int>();
+        static readonly List<int> now = new List<int>();
+        static long seq;
+
+        public static void Poll() {
+            now.Clear();
+            for (int vk = 8; vk < 255; vk++) {
+                if ((GetAsyncKeyState(vk) & 0x8000) != 0) now.Add(vk);
+            }
+            lock (gate) {
+                bool changed = now.Count != held.Count;
+                if (!changed) {
+                    for (int i = 0; i < now.Count; i++) {
+                        if (now[i] != held[i]) { changed = true; break; }
+                    }
+                }
+                if (!changed) return;
+                if (Environment.GetEnvironmentVariable("JIEGETU_TRACKER_DEBUG") == "1") Console.Error.WriteLine("keys changed -> " + string.Join(",", now.ConvertAll(x => x.ToString()).ToArray()));
+                held.Clear();
+                held.AddRange(now);
+                seq++;
+            }
+        }
 
         // 序号和列表一起取，保证读到的两样对得上。返回逗号分隔的 VK，空集合给 -。
         public static string Snapshot(out long serial) {
@@ -115,53 +161,16 @@ static class CursorTracker {
                 return string.Join(",", parts);
             }
         }
-
-        static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam) {
-            if (code >= 0) {
-                int message = wParam.ToInt32();
-                bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-                bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
-                if (down || up) {
-                    var data = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                    int vk = (int)data.vkCode;
-                    lock (gate) {
-                        int index = held.IndexOf(vk);
-                        if (down) { if (index < 0) { held.Add(vk); seq++; } }
-                        else if (index >= 0) { held.RemoveAt(index); seq++; }
-                    }
-                }
-            }
-            // 原样往下传：只看，不吞。
-            return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
-        }
-
-        // 同样要有消息循环才回调；挂不上就退化成没有按键标签，其余效果照旧。
-        public static void Start() {
-            var thread = new Thread(() => {
-                callback = OnKey;
-                var hook = SetWindowsHookExW(WH_KEYBOARD_LL, callback, GetModuleHandleW(null), 0);
-                if (hook == IntPtr.Zero) return;
-                KEYMSG msg;
-                while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0) {
-                    TranslateMessage(ref msg);
-                    DispatchMessageW(ref msg);
-                }
-                UnhookWindowsHookEx(hook);
-            });
-            thread.IsBackground = true;
-            thread.Start();
-        }
     }
 
     static void Main(string[] args) {
         SetThreadDpiAwarenessContext(new IntPtr(-4));
-        TimeBeginPeriod(1);
+        // 不再调 TimeBeginPeriod(1)：那是全系统级别的定时器精度抬升，开销和副作用不只在本进程。
         int interval = 15;
         if (args.Length > 0) int.TryParse(args[0], out interval);
         if (interval < 5) interval = 5;
         if (interval > 200) interval = 200;
         Wheel.Start();
-        Keys.Start();
         var output = Console.Out;
         // 定时靠绝对时刻排：Thread.Sleep 本身不准，每个误差都累到下一条上，三秒就跑成 12ms 一行。
         // 每条都按「应该在什么时候轮到」睡，误差不累积。
@@ -179,6 +188,7 @@ static class CursorTracker {
             int left = (GetAsyncKeyState(0x01) & 0x8000) != 0 ? 1 : 0;
             int right = (GetAsyncKeyState(0x02) & 0x8000) != 0 ? 1 : 0;
             int middle = (GetAsyncKeyState(0x04) & 0x8000) != 0 ? 1 : 0;
+            Keys.Poll();
             long keySeq;
             string keyHeld = Keys.Snapshot(out keySeq);
             output.WriteLine(pt.X + " " + pt.Y + " " + left + " " + right + " " + middle + " " + showing

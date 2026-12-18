@@ -656,7 +656,7 @@ test('第 2 版：空目标与关系经真实保存重开后都还在，删最�
   assert.equal(afterDelete.schemaVersion, 2, '删最后一条关系也不自动降版');
 });
 
-test('成品导出：孤立空目标与空关系都拦下并指出缺项；两空框一条有字关系可导出', async () => {
+test('成品导出：孤立空目标拦下并指出缺项，空关系自身不拦；两空框一条有字关系可导出', async () => {
   const h = makeHarness();
   const a = entryFor(h.core, 90, 70);
   const b = entryFor(h.core, 60, 60);
@@ -670,7 +670,7 @@ test('成品导出：孤立空目标与空关系都拦下并指出缺项；两�
   await assert.rejects(() => begin(installEvent(win), { token: opened.token, kind: 'copy' }),
     /还有 1 处没写说明/);
 
-  // 再加一条空关系：两端未获说明，关系自己也空着，一起报出来。
+  // 再加一条空关系：两端本来就缺字，就按两处意见报，空关系自己不另计也不拦。
   const withRelation = JSON.parse((await h.store.getGroup(opened.groupId)).document);
   withRelation.notes.push({ id: 'note_second', text: '', linked: false, targets: [
     { id: 'target_second', imageId: withRelation.images[1].id, kind: 'point', point: { x: 20, y: 24 } }] });
@@ -678,7 +678,8 @@ test('成品导出：孤立空目标与空关系都拦下并指出缺项；两�
     { noteId: 'note_draft', targetId: 'target_draft' }, { noteId: 'note_second', targetId: 'target_second' }] }];
   saved = await save(installEvent(win), { token: opened.token, document: withRelation, baseRevision: saved.revision });
   await assert.rejects(() => begin(installEvent(win), { token: opened.token, kind: 'save' }),
-    error => /还有 3 处没写说明/.test(error.message) && /关系1/.test(error.message));
+    error => /还有 2 处没写说明/.test(error.message) && /意见1/.test(error.message)
+      && /意见2/.test(error.message) && !/关系1/.test(error.message));
 
   // 关系补上文字：两个空框不再逼着各写一句，直接可导出。
   const complete = JSON.parse((await h.store.getGroup(opened.groupId)).document);
@@ -763,4 +764,38 @@ test('复制说明读的是落库版本：刚保存的文字会出现在发布�
   const value = textPart ? Buffer.from(textPart.bytes).toString('utf16le').replace(/\u0000+$/, '') : '';
   assert.ok(textPart, '复制说明发出的是文字');
   assert.match(value, new RegExp(marker), value.slice(0, 200));
+});
+
+test('复制成品：两处各自有字、关系说明留空，图和说明一起走，说明不带空占位', async () => {
+  const h = makeHarness();
+  const a = entryFor(h.core, 80, 60);
+  const b = entryFor(h.core, 70, 50);
+  const opened = await h.workspace.openFromEntries([a.id, b.id]);
+  const win = h.windows[0];
+  const save = h.handlers.get('shot:workspace-save');
+  const begin = h.handlers.get('shot:workspace-export-begin');
+  const document = JSON.parse((await h.store.getGroup(opened.groupId)).document);
+  document.schemaVersion = 2;
+  document.notes.push({ id: 'note_a', text: '这里偏深', linked: false, targets: [
+    { id: 't_a', imageId: document.images[0].id, kind: 'point', point: { x: 10, y: 12 } }] });
+  document.notes.push({ id: 'note_b', text: '这里要同色', linked: false, targets: [
+    { id: 't_b', imageId: document.images[1].id, kind: 'point', point: { x: 20, y: 18 } }] });
+  // 只把两处连起来：关系文字留空，两处各有自己的正文。
+  document.relations = [{ id: 'rel_blank', text: '', ends: [
+    { noteId: 'note_a', targetId: 't_a' }, { noteId: 'note_b', targetId: 't_b' }] }];
+  await save(installEvent(win), { token: opened.token, document, baseRevision: 1 });
+  // 复制计划照常出图：总览 + 两张逐图，且总览里这条线还在。
+  const batch = await begin(installEvent(win), { token: opened.token, kind: 'copy' });
+  assert.equal(batch.canceled, undefined);
+  assert.equal(batch.plan.images.length, 2, '逐图两张都在');
+  assert.equal(batch.plan.overview.relations.length, 1, '总览保留这条线');
+  assert.ok(batch.plan.overview.relations[0].a && batch.plan.overview.relations[0].b, '两端位置都在');
+  await h.handlers.get('shot:workspace-export-abort')(installEvent(win), { token: opened.token, batch: batch.token }).catch(() => {});
+  // 复制说明读落库版本（Go 复制路径同源）：编号/类型/两端都在，不出现空说明占位。
+  await h.handlers.get('shot:workspace-copy-notes')(installEvent(win), { token: opened.token });
+  const textPart = (h.published.at(-1) || []).find(part => part.format === 'text');
+  const value = textPart ? Buffer.from(textPart.bytes).toString('utf16le').replace(/\u0000+$/, '') : '';
+  assert.ok(textPart, '复制说明发出的是文字');
+  assert.match(value, /关系1（两处有关：意见1 的 图1 点 \(10, 12\) ↔ 意见2 的 图2 点 \(20, 18\)）/, value);
+  assert.equal(/还没写|还没有写|undefined/.test(value), false, value);
 });

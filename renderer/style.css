@@ -126,6 +126,11 @@ button.primary:not(.switch):not(.window-button):not(.nav-item):active:not(:disab
 .path-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .folder-path { flex: 1 1 220px; min-width: 0; font: 12px/1.6 var(--font-code); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .path-actions { display: flex; gap: 6px; flex: none; }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--mint); border-radius: var(--radius-control); background: var(--soft); }
+.update-banner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.update-banner-text strong { font-size: 13px; font-weight: 600; }
+.update-banner-text span { font-size: 12px; color: var(--muted); }
+.update-banner-actions, .update-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
 /* —— 帮助：保留原段落结构，只调整排版 —— */
 .help { display: flex; flex-direction: column; gap: 12px; }
