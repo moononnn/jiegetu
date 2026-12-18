@@ -1,5 +1,28 @@
 # 发布检查表
 
+## v0.98.0 · 内核换成 Go + WebView2，名字收回「截个图」
+
+0.98.0 把运行内核从 Electron 44.9.2 换成 Go（界面用系统自带的 WebView2），界面与功能保持 0.97.x：普通截图、滚动长截图、批注编辑、GIF/有声录屏与视频剪辑、剪贴板历史、便签墙、托盘与设置。安装包从约 140 MB 降到约 36 MB，不再捆绑 Electron/Node 运行时。设置里多了「检查更新」（每天自动看一次 GitHub Releases，可关）与「反馈」（打开 GitHub Issues）。产品名与所有入口不再带「Go 版」：安装器/快捷方式/卸载器都叫「截个图」，固定装到 `%LOCALAPPDATA%\Programs\Jiegetu`，卸载登记 `HKCU\...\Uninstall\Jiegetu`。
+
+安装器在 HKCU 卸载登记里看到旧版 Electron（0.97.x）或旧候选「截个图 Go版」（安装位置不是本目录）时，提示先卸载旧版（保留数据）再装本版，不并排安装。旧版数据在 `%APPDATA%\截个长 · 捕获验证`，新版首次启动复制到 `%APPDATA%\截个图`，原件不动。更新检查按 `*-Portable-x64.zip` 资产认正式版发布（旧 Electron 的 Portable 是 .exe，不会被当成更新）。
+
+- [x] 版本：`package.json` / `package-lock.json` 根两处 / `goapp` 默认 `appVersion` 对齐 0.98.0；`update_service_test` 的版本对账通过。
+- [x] `go vet ./...` 干净；`go test ./...` 全过（goapp、cmd/verifysetup 与 8 个 internal 包）。第一次全量在 OpenIssues 改名之前跑过；改名后 `go vet` + 受影响单测再跑，均绿。
+- [x] Node 前端/核心回归：全量 2532 项 → 2515 通过、15 跳过、2 失败；两项单独复验通过（`gif-playback` 的 Electron 合成探针在并发满载下 60s 超时，单跑 17.7s 过；`generic-tool-boundary` 发现设置页「反馈」按钮的 `feedback` 命名撞了旧反馈链路断言，改名 `open-issues` / `openIssues` / `OpenIssues` 后该文件 10 项通过）。未再跑第二遍全量。
+- [x] 便携包 `Jiegetu-0.98.0-Portable-x64.zip`：从提交 `9637740` 构建（`go version -m` 看 `vcs.modified=false`、`vcs.revision=9637740`），426 个文件；解压后与打包目录逐文件哈希一致。`截个图.exe` 23,968,256 字节；便签墙 `huapan.exe` 取 12-16 22:35 那份（10,671,104 字节；已同步进私仓），配出厂 `config.json`、`paper/` 与 `managed-profile-v1`。
+- [x] 安装器 `Jiegetu-0.98.0-Setup-x64.exe`：NSIS 3.0.4.1 编译（`/WX`），36,058,983 字节；`python tools/verify-go-setup.py <installer> <portable>` → `PASS: CRC, manifest, verifier and 426 payload hashes. Runtime paths not exercised.`
+- [x] 公开源码白名单导出 619 个文件、11,176,098 字节，基线 `9637740`；`prepare-public-source.cjs` 内置扫描无命中；另扫「玥/哈娜/laotv/工作台绝对路径」无新增命中（余下为 0.97.x 已公开的测试字面量）。同步为公开提交 `e21fd61`（tag `v0.98.0` → `e7834c5`，annotated），`main/` 的 0.97.1 修复未回退。公开源码不含 `native/*.exe`、`companion/huapan`、`goapp/appicon_windows_amd64.syso`、`goapp/cmd/winstyprobe`。
+- [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.98.0`，`draft=false`、`prerelease=false`、latest 为 v0.98.0，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致。
+
+未验：没有在一台干净 Windows 上运行本版安装器（旧版检测弹框、卸载数据勾选、覆盖升级、卸载都只做了编译与静态检查）；多屏/混合 DPI/不同声卡未重跑实机验收；未签名。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Jiegetu-0.98.0-Setup-x64.exe | 36058983 | e6c56a5d78e58b918a42135302a4ba6ac6df4c3dd62c466b2ab7f027d68d94d6 |
+| Jiegetu-0.98.0-Portable-x64.zip | 35071190 | 28d0b779c95838dc2958a836d9d2a1589be911b612bf9275001b4fedf925fcc7 |
+
+预期附件：`Jiegetu-0.98.0-Setup-x64.exe`、`Jiegetu-0.98.0-Portable-x64.zip`、`SHA256SUMS.txt`。校验值以 Release 附件为准。
+
 ## v0.97.0 · 剪贴板整理、开机自启对齐与卸载数据勾选
 
 本版主要动剪贴板与安装器。剪贴板历史补上「网址」类型筛选（以前链接条目在“文字”里查不到），来源筛选换成带条数的自绘下拉；底部操作栏按状态切换，不再同时摆两套工具，并补上「取消勾选」；删条目与清旧记录不再弹系统对话框，改成页面内确认卡；便签墙（话盘）发出去的内容不再被记成一条历史。开机自启改成启动时按配置对齐注册表：配置说要而 Run 项没有就补写，补不上就把配置改回 false，设置页显示真实状态。首次引导的完成标记改记安装位置，换目录重装会再问一次。
