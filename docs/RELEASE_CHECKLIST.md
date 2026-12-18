@@ -13,6 +13,7 @@
 - [x] 安装器 `Jiegetu-0.98.0-Setup-x64.exe`：NSIS 3.0.4.1 编译（`/WX`），36,058,983 字节；`python tools/verify-go-setup.py <installer> <portable>` → `PASS: CRC, manifest, verifier and 426 payload hashes. Runtime paths not exercised.`
 - [x] 公开源码白名单导出 619 个文件、11,176,098 字节，基线 `9637740`；`prepare-public-source.cjs` 内置扫描无命中；另扫「玥/哈娜/laotv/工作台绝对路径」无新增命中（余下为 0.97.x 已公开的测试字面量）。同步为公开提交 `e21fd61`（tag `v0.98.0` → `e7834c5`，annotated），`main/` 的 0.97.1 修复未回退。公开源码不含 `native/*.exe`、`companion/huapan`、`goapp/appicon_windows_amd64.syso`、`goapp/cmd/winstyprobe`。
 - [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.98.0`，`draft=false`、`prerelease=false`、latest 为 v0.98.0，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致。
+- [x] 本机实装（2026-12-18 10:50）：旧 `Programs\Jiegetu-Go`（0.97.0-go-dev）先 `--quit` 正常退出，再用它自带的卸载器 `/S` 卸掉（数据 `%APPDATA%\截个图` 1444 个文件、`settings.json` 哈希原样，桌面「截个图 Go版」链接与 `Jiegetu.Go.Installed` 自启值一并清掉）；`Jiegetu-0.98.0-Setup-x64.exe /S` 退出码 0，装到 `Programs\Jiegetu`（427 个文件含卸载器），卸载键「截个图 0.98.0」、开始菜单 `截个图.lnk`、`welcome-pending` 已写；启动后 `截个图.exe` 与 `huapan.exe` 均来自新目录，Run 项 `Jiegetu.Go.Installed` 自动改指新 exe；桌面快捷方式留给首启引导让她自己勾。旧候选用过的 `Programs\Jiegetu-Go.previous-23276-28755359` 未动。
 
 未验：没有在一台干净 Windows 上运行本版安装器（旧版检测弹框、卸载数据勾选、覆盖升级、卸载都只做了编译与静态检查）；多屏/混合 DPI/不同声卡未重跑实机验收；未签名。
 
