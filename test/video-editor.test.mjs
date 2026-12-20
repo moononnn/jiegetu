@@ -549,7 +549,7 @@ test('浮条样式只有一份，两页共用同一份文件', async () => {
   assert.match(html, /href="video-indicator\.css"/);
   assert.match(surface, /href="video-indicator\.css"/, '两页必须共用同一份样式');
   assert.match(css, /html,body\{[^}]*background:transparent/, '根节点透明，圆角才透得出来');
-  assert.match(css, /\.bar\{[^}]*background:#f7faf6/, '卡片自己铺底色');
+  assert.match(css, /\.bar\{[^}]*background:#fbf8f2/, '卡片自己铺底色');
   assert.match(css, /\.bar\{[^}]*border-radius:10px/, '圆角由卡片自己画');
 });
 

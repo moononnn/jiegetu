@@ -3,6 +3,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'">
 <title>截个图 · 批注工作台</title>
 <link rel="stylesheet" href="workspace.css">
+<link rel="stylesheet" href="tooltip.css">
+<script src="tooltip.js" defer></script>
 <script src="../core/annotation-group.js" defer></script>
 <script src="workspace.js" defer></script>
 </head>
@@ -26,7 +28,7 @@
     <button type="button" id="redo" title="重做（Ctrl+Shift+Z）">重做</button>
   </div>
   <div class="ws-group" role="group" aria-label="视图">
-    <button type="button" id="fit" title="把整组放进窗口">适合窗口</button>
+    <button type="button" id="fit">适合窗口</button>
     <button type="button" id="zoomOut" aria-label="缩小">−</button>
     <span class="ws-zoom" id="zoomLabel">100%</span>
     <button type="button" id="zoomIn" aria-label="放大">+</button>

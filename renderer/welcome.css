@@ -1,17 +1,17 @@
 /* 首次运行引导页：配色与排版跟设置页同一套变量，不做第二套长相。 */
 :root {
   color-scheme: light;
-  --paper: #f7faf6;
-  --ink: #1e4935;
-  --muted: #4e7062;
-  --mint: #5dae8e;
-  --soft: #e6f1e9;
-  --line: #dbe6de;
-  --surface: #ffffff;
-  --hover: #eaf1eb;
-  --focus: #376b58;
-  --switch-off: #a6bbb0;
-  --checked-hover: #285442;
+  --paper: #fbf8f2;
+  --ink: #2f3a34;
+  --muted: #6d7d73;
+  --mint: #4f8f77;
+  --soft: #eaf2ec;
+  --line: #e3dccd;
+  --surface: #fffdf8;
+  --hover: #f4efe4;
+  --focus: #3f7561;
+  --switch-off: #c3c1b2;
+  --checked-hover: #2f5d4c;
   --font-body: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
   --radius-control: 6px;
 }
@@ -83,10 +83,10 @@ kbd {
 }
 .switch .knob {
   position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 3px rgba(30, 73, 53, .28);
+  background: var(--surface); box-shadow: 0 1px 3px rgba(47, 58, 52, .25);
   transition: transform .18s cubic-bezier(.23, 1, .32, 1);
 }
-.switch[aria-checked='true'] { background: var(--ink); }
+.switch[aria-checked='true'] { background: var(--focus); }
 .switch[aria-checked='true'] .knob { transform: translateX(18px); }
 .switch:active .knob { transform: scale(.94); }
 .switch[aria-checked='true']:active .knob { transform: translateX(18px) scale(.94); }
@@ -96,6 +96,27 @@ kbd {
 .foot { padding: 18px 34px 22px; }
 .primary {
   width: 100%; min-height: 38px; border: 0; border-radius: var(--radius-control);
-  background: var(--ink); color: var(--paper); font-weight: 600;
+  background: var(--mint); color: var(--surface); font-weight: 600;
 }
 .primary:active { background: var(--checked-hover); }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #17231f;
+    --ink: #e0eee5;
+    --muted: #acbfb4;
+    --mint: #7cc3a1;
+    --soft: #26362f;
+    --line: #405d4e;
+    --surface: #202f29;
+    --hover: #30483d;
+    --focus: #9ed3b6;
+    --switch-off: #4a6156;
+    --checked-hover: #2b4038;
+  }
+  .hero { box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+  .switch .knob { box-shadow: 0 1px 3px rgba(0, 0, 0, .35); }
+  .primary:active { color: #e0eee5; }
+}
+

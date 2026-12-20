@@ -1253,6 +1253,7 @@ func TestClipboardReleaseHiddenResumeNullAndDefaults(t *testing.T) {
 		{name: "无 resume 默认回收", resume: nil, tab: "history", page: 1, scroll: 0},
 		{name: "selectedId null 与面板", resume: map[string]any{"tab": "panel", "page": float64(1), "scrollTop": float64(0), "selectedId": nil}, tab: "panel", page: 1, scroll: 0},
 		{name: "边界值", resume: map[string]any{"tab": "groups", "page": float64(clipResumeMaxPage), "scrollTop": float64(clipResumeMaxScrollTop), "selectedId": float64(1)}, tab: "groups", page: clipResumeMaxPage, scroll: clipResumeMaxScrollTop},
+		{name: "一摞页签", resume: map[string]any{"tab": "stash", "page": float64(2), "scrollTop": float64(0), "selectedId": nil}, tab: "stash", page: 2, scroll: 0},
 	}
 	for _, tc := range subtests {
 		t.Run(tc.name, func(t *testing.T) {

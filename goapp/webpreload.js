@@ -30,6 +30,7 @@
     setClipboardEnabled: (enabled) => call('shot.SetClipboardEnabled', !!enabled),
     setWallHotkey: (value) => call('shot.SetWallHotkey', value),
     setPauseFullscreen: (enabled) => call('shot.SetPauseFullscreen', !!enabled),
+    setStashEnabled: (enabled) => call('shot.SetStashEnabled', !!enabled),
     setRoundedOutput: (enabled) => call('shot.SetRoundedOutput', !!enabled),
     openClipboard: () => call('shot.OpenClipboard'),
     openLast: () => call('shot.OpenLast'),

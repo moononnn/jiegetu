@@ -82,7 +82,7 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   const recognizePayloads = [];
   const scrolls = [], traces = [], cancelReasons = [], editSources = [], editStates = [], records = [], videos = [], exits = [], previews = [];
   let emitEditorPreview = () => {}, detailPulls = 0;
-  const nodes = Object.fromEntries(['desktop-canvas', 'desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
+  const nodes = Object.fromEntries(['desktop-canvas', 'desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'stash', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
     hidden: ['box', 'actions', 'image-viewer', 'retake', 'copy-rounded'].includes(id), style: {}, textContent: '', disabled: false,
     clientWidth: 900, clientHeight: 600, scrollLeft: 0, scrollTop: 0, focus() { this.focused = true; },
     offsetWidth: 236, offsetHeight: 54, naturalWidth: 2000, naturalHeight: 1600,
@@ -93,7 +93,7 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   nodes['long-preview'].decode = async () => { if (previewGate) await previewGate; if (previewDecodeFails) throw new Error('SECRET_PREVIEW_ERROR'); };
   const previewTokens = [], fullRequests = [];
   if (decodeFails) nodes.desktop.decode = async () => { throw new Error('SECRET_IMAGE_ERROR'); };
-  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes['copy-rounded'], nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
+  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes['copy-rounded'], nodes.stash, nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
   nodes['image-viewer'].contains = target => ['image-viewer','viewer-scroll','viewer-image','viewer-close','zoom-in','zoom-out','zoom-fit','zoom-original'].some(id => target === nodes[id]);
   const canvasPutSizes = [];
   nodes['desktop-canvas'].getContext = () => ({ putImageData(image) { canvasPutSizes.push([image.width, image.height]); } });
@@ -128,6 +128,7 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
       commits.push({ rect: JSON.parse(JSON.stringify(rect)), action, ...(longToken ? { longToken } : {}), ...(edited?{edited}: {}), ...(rounded?{rounded}: {}) });
       if (commitGate) await commitGate;
       if (commitResult) return commitResult;
+      if (action === 'stash') return { ok: true, action, count: commits.filter(row => row.action === 'stash').length };
       if (cancelOnce && commits.length === 1) return { ok: false, canceled: true, errors: [] };
       if (failOnce && commits.length === 1) return { ok: false, errors: ['暂时失败'] };
       return { ok: true };
@@ -565,7 +566,7 @@ test('候选按住后直接松手固定，以及按住时按Shift，都回到旧
 test('hover预览样式契约：保留蒙版时用内侧描边代替屏外阴影，并继续隐藏手柄', () => {
   const css = fs.readFileSync(path.join(__dirname, '../renderer/selection.css'), 'utf8');
   assert.match(css, /body\.window-hover #box\{box-shadow:none/);
-  assert.match(css, /body\.window-hover #box\{[^}]*outline:2px solid #bdf0d5/);
+  assert.match(css, /body\.window-hover #box\{[^}]*outline:2px solid #b5d9c4/);
   assert.match(css, /body\.window-hover #box\{[^}]*outline-offset:-3px/);
   assert.match(css, /body\.window-hover #box \.handle\{display:none\}/);
 });
@@ -946,6 +947,33 @@ test('无浮条确认返回只恢复框选操作，不记计算失败且可再�
  const h=await harness({scrollCanceled:true,diagnostic:true});h.drag(10,20,300,200);
  for(let i=1;i<=2;i++){h.emit('wheel',{clientX:100,clientY:100,deltaY:30});await tick();assert.equal(h.scrolls.length,i);assert.match(h.nodes.hint.textContent,/已返回框选/);assert.equal(h.nodes.copy.disabled,false);}
  assert.equal(h.traces.some(x=>x.event==='worker-error'),false);assert.equal(h.cancels(),0);
+});
+test('长截图中止（ok:false）后选区页交回提交锁，还能再滚轮开长截',async()=>{
+ const h=await harness();h.drag(10,20,300,200);
+ h.emit('wheel',{clientX:100,clientY:100,deltaY:30});await tick();
+ assert.equal(h.scrolls.length,1);assert.equal(h.nodes.copy.disabled,true);
+ const message='长截图已停止，未保存或复制。可继续框选或再试长截图。';
+ await h.completeScroll({ok:false,message});
+ assert.equal(h.nodes.hint.textContent,message);
+ assert.equal(h.nodes.copy.disabled,false);assert.equal(h.nodes.save.disabled,false);
+ h.emit('wheel',{clientX:100,clientY:100,deltaY:30});await tick();
+ assert.equal(h.scrolls.length,2,'复位后滚轮要能再次开启长截图');
+});
+test('普通框选按 Esc 取消这一轮截图；处理中不接 Esc',async()=>{
+ const h=await harness();
+ h.emit('keydown',{key:'Escape'});await tick();
+ assert.deepEqual(h.cancelReasons,['escape-key'],'空框选按 Esc 也退出');
+ const h2=await harness();h2.drag(10,20,300,200);
+ h2.emit('keydown',{key:'Escape'});await tick();
+ assert.deepEqual(h2.cancelReasons,['escape-key'],'有选框按 Esc 整轮退出');
+ let release;const gate=new Promise(resolve=>{release=resolve;});
+ const h3=await harness({recordGate:gate});h3.drag(10,20,300,200);
+ const clicking=h3.nodes['record-gif'].click({preventDefault(){}});
+ h3.emit('keydown',{key:'Escape'});
+ assert.equal(h3.cancels(),0,'录制启动处理中按 Esc 不取消');
+ release();await clicking;
+ h3.emit('keydown',{key:'Escape'});
+ assert.equal(h3.cancels(),0,'GIF 准备阶段 Esc 不归本页管');
 });
 test('完成长图缩略图恢复周边暗幕，隐藏选框而不遮住缩略图',async()=>{
  const h=await harness();h.drag(10,20,300,200);assert.equal(h.nodes.veil.hidden,true);
@@ -1732,15 +1760,27 @@ test('录制入口：保存/复制进行中一律禁用，取消保存后恢复'
   assert.equal(h.nodes['record-gif'].disabled, false, '取消保存后恢复录制入口');
   assert.equal(h.records.length, 0);
 });
-test('录制按钮文案与说明写明实时画面和 Esc，且不进 PNG 动作枚举', () => {
+test('录制按钮文案写明单屏与 30 秒限制，不堆基础说明，且不进 PNG 动作枚举', () => {
   const html = fs.readFileSync(path.join(__dirname, '../renderer/selection.html'), 'utf8');
   const button = html.match(/<button id="record-gif"[^>]*>([^<]*)<\/button>/);
   assert.ok(button, '工具栏里要有录制按钮');
   assert.equal(button[1].trim(), '录制 GIF');
-  assert.match(button[0], /title="[^"]*实时画面/);
-  assert.match(button[0], /Esc/);
+  assert.match(button[0], /title="[^"]*单屏内/);
+  assert.match(button[0], /30 秒/);
+  assert.doesNotMatch(button[0], /点这里才开始采屏|按 Esc 结束/, '基础操作不再写进气泡');
   const script = fs.readFileSync(path.join(__dirname, '../renderer/selection.js'), 'utf8');
   assert.doesNotMatch(script, /commit\('(record|gif)/i);
   assert.match(script, /beginRecord\(\{ x: rect\.x, y: rect\.y, width: rect\.width, height: rect\.height \}, rounded\)/);
   assert.doesNotMatch(script, /innerHTML/, '录制链路不拼 HTML');
+});
+
+test('一摞已改成自动攒、按 Ctrl+V 弹面板：选区工具栏不再有「摞一张」按钮', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../renderer/selection.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/selection.css'), 'utf8');
+  const script = fs.readFileSync(path.join(__dirname, '../renderer/selection.js'), 'utf8');
+  assert.equal(html.includes('id="stash"'), false, '选区页不该再留摞一张按钮');
+  assert.equal(html.includes('摞一张'), false, '选区页不该再出现摞一张文案');
+  assert.equal(css.includes('#stash'), false, '选区样式不该再留旧按钮规则');
+  assert.equal(/stash|摞/.test(script), false, '选区脚本不该再管旧摞图流程');
+  assert.ok(html.indexOf('id="save"') < html.indexOf('id="copy"'), '保存与复制仍在输出组里');
 });

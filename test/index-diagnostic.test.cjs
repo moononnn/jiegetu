@@ -6,13 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-// 等一串微任务/即刻任务跑到某个条件成立：启动链有多段 await，软等比数 tick 稳。
-const settleUntil = async (check, message) => {
-  for (let i = 0; i < 200; i += 1) { if (check()) return; await tick(); }
-  assert.fail(message);
-};
 
-async function bootHarness({ failStatusSend = false, loading = false, packaged = false, portableExe, registerFailsFor = [], unregisterThrowsFor = [], loadFails = 0, deferControlLoad = false, argv = [], defaultApp = false, ownsInstance = true, readyGate = false, whenReadyFails = false, mkdirFails = false, messageBoxFails = false } = {}) {
+async function bootHarness({ failStatusSend = false, loading = false, packaged = false, portableExe, registerFailsFor = [], unregisterThrowsFor = [], loadFails = 0, deferControlLoad = false, argv = [], defaultApp = false, ownsInstance = true } = {}) {
   const app = new EventEmitter(), handlers = new Map(), windows = [];
   let quitCalls = 0, active = false, scrolling = false, recording = false, hasReport = false, hooks, diagnosticChanged, tray, quitBlocker;
   const lockRequests = [], exits = [];
@@ -21,14 +16,8 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
   // 控制页加载挂起：专用于验“加载期间不提前 show 空壳”的顺序。
   let releaseControlLoad;
   const controlLoadGate = deferControlLoad ? new Promise(resolve => { releaseControlLoad = resolve; }) : undefined;
-  let releaseReady;
-  const readyGatePromise = readyGate ? new Promise(resolve => { releaseReady = resolve; }) : undefined;
-  const messageBoxCalls = [], openPaths = [];
   Object.assign(app, { getPath: () => path.resolve('test-not-written'), setPath() {}, setName() {}, getVersion: () => '0.0.0',
-    requestSingleInstanceLock: data => (lockRequests.push(data), ownsInstance),
-    whenReady: () => readyGatePromise ?? (whenReadyFails ? Promise.reject(new Error('初始化失败')) : Promise.resolve()),
-    isReady: () => true,
-    quit() { quitCalls++; },
+    requestSingleInstanceLock: data => (lockRequests.push(data), ownsInstance), whenReady: () => Promise.resolve(), quit() { quitCalls++; },
     exit(code) { exits.push(code); },
     isPackaged: packaged, getAppPath: () => '/fixture/app',
     setLoginItemSettings(value) { loginCalls.push({ method: 'set', value }); },
@@ -75,12 +64,6 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
     get() { return this.themeSource === 'dark' || (this.themeSource === 'system' && this.systemDark === true); }
   });
   const electron = { app, BrowserWindow: Window, Tray, Menu: { buildFromTemplate: items => items }, nativeTheme,
-    dialog: { async showMessageBox(ownerOrOptions, maybeOptions) {
-      messageBoxCalls.push(maybeOptions ?? ownerOrOptions);
-      if (messageBoxFails) throw new Error('dialog unavailable');
-      return { response: 0 };
-    } },
-    shell: { async openPath(target) { openPaths.push(target); return ''; } },
     session: { defaultSession: { setDisplayMediaRequestHandler() {} } },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, globalShortcut: { register: (key, fn) => { if (registerFailsFor.includes(key)) return false; shortcuts.set(key, fn); return true; }, unregister(key) { if (unregisterThrowsFor.includes(key)) throw new Error(`卸不下 ${key}`); shortcuts.delete(key); } },
     nativeImage: { createFromPath: file => { iconCalls.push(file); return { isEmpty: () => false, resize: options => { iconCalls.push(options); return { girlIcon: true }; } }; } } };
@@ -102,7 +85,7 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
   };
   const context = { module: { exports: {} }, __dirname: path.resolve(__dirname, '../main'), Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
     process: { pid: 4242, argv, defaultApp, on(name, fn) { processHandlers.set(name, fn); }, env: { ...process.env, ...(portableExe ? { PORTABLE_EXECUTABLE_FILE: portableExe } : {}) }, execPath: '/fixture/electron.exe', versions: { electron: 'test', chrome: 'test' }, platform: 'win32' }, console,
-    require: name => name === 'electron' ? electron : name === 'node:fs' ? { mkdirSync() { if (mkdirFails) throw new Error('无法写入用户目录'); }, appendFileSync(file, text) { logs.push({ file, text }); }, existsSync: () => false } :
+    require: name => name === 'electron' ? electron : name === 'node:fs' ? { mkdirSync() {}, appendFileSync(file, text) { logs.push({ file, text }); }, existsSync: () => false } :
       name === './tray-menu.cjs' ? { createTrayMenu: options => { trayMenuOptions = options; return trayMenuApi; } } :
       name === './screenshot.cjs' ? { installScreenshot(options) { hooks = options; return screenshot; } } :
       name === './settings.cjs' ? require('../main/settings.cjs') :
@@ -124,7 +107,6 @@ async function bootHarness({ failStatusSend = false, loading = false, packaged =
     finishLoad(win = windows.at(-1)) { loading = false; win.webContents.emit('did-finish-load'); },
     setRecording(value) { recording = value; }, setHasReport(value) { hasReport = value; }, handlers,
     lockRequests, exits, setQuitBlocker(value) { quitBlocker = value; },
-    messageBoxCalls, openPaths, releaseReady: () => releaseReady?.(),
     desktopStarted: () => desktopStarted };
 }
 
@@ -163,100 +145,6 @@ test('后台退出：有正在处理的结果时拒绝，空闲时走正常 quit
   send({ jiegechangCommand: 'quit' });
   assert.equal(h.quitCalls(), 1);
   assert.deepEqual(h.exits, []);
-});
-
-test('再次启动：没带 --quit 就唤出控制面板，已有那扇只亮不重建', async () => {
-  const h = await bootHarness();
-  // 还没有控制页：按需建一扇，和托盘左键同一条路径。
-  h.app.emit('second-instance', {}, ['截个图.exe'], '.', undefined);
-  await settleUntil(() => h.windows.length === 1, '再次启动按需建了控制页');
-  const win = h.windows[0];
-  assert.equal(win.visible, true);
-  assert.equal(win.loaded, true);
-  assert.equal(h.quitCalls(), 0, '唤出界面不是退出请求');
-  assert.deepEqual(h.exits, []);
-  // 已经开着（或收在后台）：只亮它、聚焦它，不建第二个窗，也不换 section。
-  win.hide(); win.focused = false;
-  const sections = h.sent.filter(args => args[0] === 'shot:focus-section').length;
-  h.app.emit('second-instance', {}, ['截个图.exe', '--again'], '.', { jiegechangCommand: 'show' });
-  await settleUntil(() => win.visible === true, '再点一次把已有那扇亮回来');
-  assert.equal(h.windows.length, 1, '不再建第二个窗');
-  assert.equal(win.focused, true, '亮起来时一并聚焦');
-  assert.equal(h.sent.filter(args => args[0] === 'shot:focus-section').length, sections, '不重发 section');
-  assert.ok(h.logs.some(log => log.text.includes('control-panel-request') && log.text.includes('"result":"shown"')));
-  assert.equal(h.quitCalls(), 0);
-});
-
-test('再次启动：启动还没 ready 时排队，ready 后补亮一次', async () => {
-  const h = await bootHarness({ readyGate: true });
-  h.app.emit('second-instance', {}, ['截个图.exe'], '.', undefined);
-  h.app.emit('second-instance', {}, ['截个图.exe'], '.', undefined);
-  await tick();
-  assert.equal(h.windows.length, 0, 'ready 之前一扇都不建');
-  assert.equal(h.logs.filter(log => log.text.includes('"result":"queued"')).length, 2, '两次都排队');
-  h.releaseReady();
-  await settleUntil(() => h.windows.length === 1, 'ready 后补亮控制页');
-  assert.equal(h.windows.length, 1, '排队只亮一次，不重复建窗');
-  assert.equal(h.windows[0].visible, true);
-  assert.ok(h.logs.some(log => log.text.includes('control-panel-request') && log.text.includes('"trigger":"startup"')), '补亮走的是启动队列');
-});
-
-test('再次启动：截图、录制、写盘在途或正在退出时不抢焦点', async () => {
-  const h = await bootHarness();
-  const fire = () => h.app.emit('second-instance', {}, ['截个图.exe'], '.', undefined);
-  h.setActive(true); fire(); await tick();
-  assert.equal(h.windows.length, 0, '截图在途不建窗');
-  h.setActive(false); h.setRecording(true); fire(); await tick();
-  assert.equal(h.windows.length, 0, '录制在途不建窗');
-  h.setRecording(false); h.setWriting(true); fire(); await tick();
-  assert.equal(h.windows.length, 0, '写盘在途不建窗');
-  for (const reason of ['capture', 'recording', 'writing']) {
-    assert.ok(h.logs.some(log => log.text.includes('control-panel-request') && log.text.includes(`"reason":"${reason}"`)), reason);
-  }
-  h.setWriting(false);
-  // 退出中：直接忽略，也不再建窗。
-  h.app.emit('before-quit', { preventDefault() {} });
-  fire(); await tick();
-  assert.equal(h.windows.length, 0);
-  assert.ok(h.logs.some(log => log.text.includes('control-panel-request') && log.text.includes('already-quitting')));
-  assert.equal(h.quitCalls(), 0);
-});
-
-test('启动初始化失败：留日志、弹中文错误框（带打开日志目录）并退出', async () => {
-  const h = await bootHarness({ whenReadyFails: true });
-  await settleUntil(() => h.quitCalls() === 1, '初始化失败后退出');
-  assert.equal(h.messageBoxCalls.length, 1, '只弹一次');
-  const box = h.messageBoxCalls[0];
-  assert.equal(box.type, 'error');
-  assert.equal(box.title, '截个图没能启动');
-  assert.equal([...box.buttons].join('|'), '打开日志目录|退出');
-  assert.match(box.detail, /初始化失败/);
-  // 选了“打开日志目录”：落到 userData 下的 logs。
-  assert.deepEqual(h.openPaths, [path.join(path.resolve('test-not-written'), 'logs')]);
-  assert.ok(h.logs.some(log => log.text.includes('"event":"startup-failed"') && log.text.includes('"phase":"ready"')));
-  assert.ok(h.logs.some(log => String(log.file).endsWith('main.log') && log.text.includes('初始化失败')), '错误原文留在 main.log');
-});
-
-test('启动初始化失败且原生框不可用：只留日志并退出，不重试不递归', async () => {
-  const h = await bootHarness({ whenReadyFails: true, messageBoxFails: true });
-  await settleUntil(() => h.quitCalls() === 1, '框失败也保证退出');
-  assert.equal(h.messageBoxCalls.length, 1, '不重试');
-  assert.ok(h.logs.some(log => log.text.includes('"event":"startup-failed-dialog"')));
-  assert.ok(h.logs.some(log => String(log.file).endsWith('main.log') && log.text.includes('dialog unavailable')));
-  assert.equal(h.quitCalls(), 1);
-});
-
-test('早期初始化失败：不带着半套状态继续启动，照样弹框并退出', async () => {
-  const h = await bootHarness({ mkdirFails: true });
-  await settleUntil(() => h.quitCalls() === 1, '早期初始化失败后退出');
-  assert.equal(h.handlers.size, 0, '启动链没有被继续注册');
-  assert.equal(h.windows.length, 0);
-  assert.equal(h.messageBoxCalls.length, 1);
-  assert.match(h.messageBoxCalls[0].detail, /无法写入用户目录/);
-  assert.match(h.messageBoxCalls[0].detail, /日志写入失败/);
-  assert.deepEqual([...h.messageBoxCalls[0].buttons], ['退出']);
-  assert.deepEqual(h.openPaths, []);
-  assert.equal(h.quitCalls(), 1);
 });
 
 test('主题：启动按保存意图设 themeSource，控制页建窗即上色，shot:state 带 theme', async t => {

@@ -47,6 +47,9 @@ type webGIFSession struct {
 	helper  string
 	rounded bool
 
+	// inBar 为真时窗口还是选区外的录制浮条（420×44），进预览要先等页面拿到 GIF 再撑成面板。
+	inBar bool
+
 	win  *mygo.Window
 	bar  *mygo.Window // 录制浮条就是这扇窗本身，保留字段便于统一收尾
 	mask *mygo.Window // 录制阶段压暗选区外的方角遮罩
@@ -171,6 +174,7 @@ func (svc *selectionService) BeginRecord(rect frameRect, rounded bool, innerW, i
 		cancel:  cancel,
 		finish:  make(chan struct{}),
 		mode:    "ready",
+		inBar:   true,
 	}
 	shell.gif = session
 	if err := shell.openGIFWindow(session, work, scale); err != nil {
@@ -219,13 +223,20 @@ func (svc *gifService) Action(action string) (map[string]any, error) {
 		shell.startGIFRecording(session)
 		return map[string]any{"started": true}, nil
 	case "stop":
+		session.mu.Lock()
+		if session.mode == "recording" {
+			session.mode = "finishing"
+		}
+		session.mu.Unlock()
+		// 立刻换成「正在生成 GIF…」：编码要时间，别让浮条还停在录制中。
+		shell.pushGIFStatus(session, gifStatus{Mode: "finishing", Width: session.roi.Dx(), Height: session.roi.Dy(), Message: "正在编码 GIF，请稍候"})
 		session.requestFinish()
 		return map[string]any{"stopped": true}, nil
 	case "cancel":
 		shell.finishGIF("cancel")
 		return map[string]any{"canceled": true}, nil
 	case "retry":
-		if session.mode == "recording" || session.mode == "encoding" {
+		if session.mode == "recording" || session.mode == "finishing" || session.mode == "encoding" {
 			return nil, errors.New("正在处理，稍后再试")
 		}
 		// 预览窗和录制条复用同一扇窗。重录时撤掉可拖动面板，回到取景区外。
@@ -258,6 +269,10 @@ func (svc *gifService) Action(action string) (map[string]any, error) {
 		return map[string]any{"ok": true}, nil
 	case "edit-close":
 		shell.layoutGIFPanel(session, gifPreviewPanel)
+		return map[string]any{"ok": true}, nil
+	case "preview-ready":
+		// 页面已拿到 GIF，现在才把浮条撑成预览面板。
+		shell.revealGIFPreview(session)
 		return map[string]any{"ok": true}, nil
 	default:
 		return nil, errors.New("不支持的录制操作")
@@ -330,10 +345,17 @@ func (s *webShell) scheduleGIFDone(session *webGIFSession, elapsed int, data []b
 		// 边框条与遮罩只属于录制阶段：进预览前先拆掉，否则会压在预览面板上。
 		s.destroyGIFBorders(session)
 		s.destroyGIFMask(session)
-		// 预览和剪辑都在同一扇窗里换内容，这里把窄条撑成整块面板。
-		s.layoutGIFPanel(session, gifPreviewPanel)
+		// 先把状态和 GIF 送给页面，等页面回 preview-ready 再撑窗；
+		// 页面没回话（脚本出错等）也要自己撑开，不能一直卡在小浮条上。
 		s.pushGIFStatus(session, gifStatus{Mode: "preview", ElapsedMs: elapsed, Width: session.roi.Dx(), Height: session.roi.Dy(), Message: "GIF 已生成，可保存或复制"})
 		s.pushGIFPreview(session)
+		time.AfterFunc(gifRevealFallback, func() {
+			shellRunOnMain(func() {
+				if s.gif == session {
+					s.revealGIFPreview(session)
+				}
+			})
+		})
 	})
 }
 
@@ -383,6 +405,7 @@ func (s *webShell) resetGIF(session *webGIFSession) {
 	session.elapsedMs = 0
 	session.finish = make(chan struct{})
 	session.once = sync.Once{}
+	session.inBar = true
 	session.mu.Unlock()
 	s.pushGIFStatus(session, gifStatus{Mode: "ready", Width: session.roi.Dx(), Height: session.roi.Dy(), Message: "点「开始」才开录，最长 30 秒"})
 }
@@ -644,6 +667,25 @@ var (
 	gifPreviewPanel = [2]int{900, 650}
 	gifEditPanel    = [2]int{1100, 850}
 )
+
+// gifRevealFallback 是页面没回 preview-ready 时的兜底：到点自己把浮条撑成面板。
+const gifRevealFallback = 1500 * time.Millisecond
+
+// revealGIFPreview 把还在录制浮条里的窗撑成预览面板，只做一次。
+// 页面拿到 GIF 并画好后才回 preview-ready，撑大时里面已经是预览而不是录制条。
+func (s *webShell) revealGIFPreview(session *webGIFSession) {
+	if session == nil {
+		return
+	}
+	session.mu.Lock()
+	if !session.inBar || session.mode != "preview" {
+		session.mu.Unlock()
+		return
+	}
+	session.inBar = false
+	session.mu.Unlock()
+	s.layoutGIFPanel(session, gifPreviewPanel)
+}
 
 // layoutGIFPanel 把浮条窗改成一整块面板，居中摆在工作区里。
 // 预览与剪辑都在同一扇窗里换内容，不撑开的话剪辑页会被挤进 44 高的小条。

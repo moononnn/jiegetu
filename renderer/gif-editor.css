@@ -43,6 +43,7 @@
 #gif-editor .image-editor button:hover:not(:disabled){background:var(--ge-hover)}
 #gif-editor .image-editor button:active:not(:disabled){background:var(--ge-mint-wash)}
 #gif-editor .image-editor button.ie-primary:hover:not(:disabled){background:var(--ge-mint-deep)}
+#gif-editor .image-editor button.ie-primary:active:not(:disabled){background:#35654f;border-color:#35654f;color:#fff}
 #gif-editor .ie-toolbar{background:transparent;border-bottom:1px solid var(--ge-line-soft);padding:6px 12px 8px;gap:6px 14px;max-height:min(24vh,150px)}
 #gif-editor .ie-tool-group+.ie-tool-group{border-left-color:var(--ge-line-soft)}
 #gif-editor .ie-group-label{color:var(--ge-muted)}

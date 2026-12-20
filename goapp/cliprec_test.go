@@ -128,6 +128,45 @@ func TestRecordClipEventDedupesSameContent(t *testing.T) {
 	}
 }
 
+func TestRecordClipEventFilesAndUserCopyOnly(t *testing.T) {
+	svc, helper := recTestService(t)
+	svc.rec = helper
+	stashSvc := &stashService{shell: svc.shell}
+	svc.shell.stash = stashSvc
+	t.Cleanup(func() {
+		stashSvc.mu.Lock()
+		stashSvc.clearLocked()
+		stashSvc.mu.Unlock()
+	})
+
+	filesFile, filesSize := writeSpool(t, helper, "clip-files.files", []byte("C:\\截图\\a.png\r\nC:\\截图\\b.txt\r\n"))
+	ev := makeClipEvent("files", filesFile, filesSize)
+	ev.UserCopy = true
+	ev.Source.Pid = 999999
+	svc.recordClipEvent(ev)
+
+	total, rows := countRows(t, svc)
+	if total != 1 || len(rows) != 1 || rows[0].Kind != "files" {
+		t.Fatalf("文件列表应记下并归为 files：total=%d rows=%+v", total, rows)
+	}
+	if stashSvc.count() != 1 {
+		t.Fatalf("人手复制的文件应进摞，实际 %d", stashSvc.count())
+	}
+	state := stashSvc.state()
+	if state.Items[0].Kind != stashKindFiles || state.Items[0].Preview != "a.png、b.txt" {
+		t.Fatalf("文件卡预览不对：%+v", state.Items[0])
+	}
+
+	// 后台程序写剪贴板：userCopy=false，不进摞。
+	backgroundFile, backgroundSize := writeSpool(t, helper, "clip-bg.txt", []byte("后台\u0000"))
+	bg := makeClipEvent("text", backgroundFile, backgroundSize)
+	bg.UserCopy = false
+	svc.recordClipEvent(bg)
+	if stashSvc.count() != 1 {
+		t.Fatalf("后台写入不该进摞，实际 %d", stashSvc.count())
+	}
+}
+
 func TestNormalizeSpoolFormat(t *testing.T) {
 	cases := map[string]string{
 		"text": "text", "HTML": "html", "rtf": "rtf", "png": "png", "dib": "dib", "files": "files",

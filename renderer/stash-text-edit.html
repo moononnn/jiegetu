@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'">
+<title>截个图 · 编辑文字</title>
+<link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="stash-text-edit.css"><link rel="stylesheet" href="theme.css"><script src="tooltip.js" defer></script><script src="stash-text-edit.js" defer></script>
+</head>
+<body><main id="text-editor" role="dialog" aria-label="编辑文字">
+<header class="editor-head"><strong>编辑文字</strong><button id="close" type="button" class="close" title="取消（Esc）" aria-label="取消">✕</button></header>
+<textarea id="text" spellcheck="false" aria-label="要编辑的文字" placeholder="在这里改文字…"></textarea>
+<footer class="editor-foot"><span id="status" role="status" hidden></span><div class="actions"><button id="save" type="button" title="存回这一摞；原来的那一项会被改掉，位置和勾选不变（Ctrl+Enter）">存回一摞</button><button id="cancel" type="button">取消</button></div></footer>
+</main></body></html>

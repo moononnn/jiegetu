@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'">
+<title>截个图 · 一摞</title>
+<link rel="stylesheet" href="stash-bar.css"><link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="theme.css"><script src="tooltip.js" defer></script><script src="stash-bar.js" defer></script>
+</head>
+<body><main id="stash-panel" role="dialog" aria-label="这一摞">
+<header id="bar-top"><strong id="summary" aria-live="polite">这一摞 · 0 项</strong><button id="clear" type="button" title="清空这一摞；已经记进剪贴板历史的还在">清空</button></header>
+<section id="cards" aria-label="这一摞的内容"></section>
+<footer id="bar-actions">
+<button id="paste" type="button" title="把勾选的内容粘到刚才的窗口：文字按顺序换行拼好，图片和文件作为附件">粘贴</button>
+<button id="latest" type="button" title="不理会勾选，只把最近这一条照常贴到刚才的窗口">只贴最新</button>
+<button id="cancel" type="button" title="收起面板，这一摞还留着；再按 Ctrl+V 还能叫出来">取消</button>
+</footer>
+</main></body></html>

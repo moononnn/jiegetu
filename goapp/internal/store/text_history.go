@@ -71,6 +71,7 @@ type RecordResult struct {
 // ThumbHash/BackupHash/AssetHash 为空时保持 nil（旧版返回 null）。
 type HistoryRow struct {
 	ID         int64
+	ContentKey string
 	Kind       string
 	Source     string
 	SourcePath string
@@ -522,7 +523,7 @@ func (s *Store) ListTextHistory(ctx context.Context, filter ListFilter) (ListRes
 			return ListResult{}, fmt.Errorf("store: 解析 history 行失败：%w", err)
 		}
 		row := HistoryRow{
-			ID: id, Kind: kind, Source: source, SourcePath: sourcePath,
+			ID: id, ContentKey: contentKey, Kind: kind, Source: source, SourcePath: sourcePath,
 			Text: text, Preview: preview, Files: parseFilesJSON(files),
 			Width: width, Height: height, Note: note,
 			Favorite: favorite == 1, Pinned: pinned == 1,

@@ -37,6 +37,7 @@
 
   window.editorHost = {
     onOpen: subscribe('shot:editor-open'),
+    onCloseRequested: subscribe('shot:editor-close-requested'),
     onExitConfirmation: subscribe('shot:exit-confirmation'),
     replyExitConfirmation: (id, choice) => call('editor.ReplyExitConfirmation', id, choice),
     onExportRequest: subscribe('shot:editor-export'),

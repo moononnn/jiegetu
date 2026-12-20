@@ -1,16 +1,16 @@
 /* 跨图批注工作台：手帐纸感，浅色偏暖米白 + 薄荷绿 + 少量粉色；深色跟随系统。
    不用虚线、霓虹或强渐变；图块只改摆位，不改像素。 */
 :root {
-  --ws-paper: #f7f7f0;
-  --ws-surface: #fffdf7;
-  --ws-ink: #24322c;
-  --ws-muted: #6d7f74;
+  --ws-paper: #fbf8f2;
+  --ws-surface: #fffdf8;
+  --ws-ink: #2f3a34;
+  --ws-muted: #6d7d73;
   --ws-mint: #4f8f77;
-  --ws-mint-soft: #e2efe7;
-  --ws-line: #d9ddcd;
-  --ws-accent: #d4778f;
-  --ws-shadow: 0 8px 22px rgba(48, 66, 55, .12);
-  --ws-marks: #d4778f;
+  --ws-mint-soft: #eaf2ec;
+  --ws-line: #e3dccd;
+  --ws-accent: #d98aa0;
+  --ws-shadow: 0 8px 22px rgba(47, 58, 52, .14);
+  --ws-marks: #d98aa0;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -25,6 +25,10 @@
     --ws-shadow: 0 10px 26px rgba(0, 0, 0, .35);
     --ws-marks: #e89bb0;
   }
+  button.primary { color: #17231f; }
+  .ws-image .ws-badge { background: rgba(32, 47, 41, .88); }
+  .ws-links .ws-relation, .ws-links .ws-pick { stroke: #e3a05c; }
+  .ws-links .ws-relation-text { fill: #f0bd7e; }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -41,8 +45,9 @@ button {
 }
 button:hover:not(:disabled) { background: var(--ws-mint-soft); }
 button:disabled { opacity: .45; cursor: default; }
-button.primary { background: var(--ws-mint); border-color: var(--ws-mint); color: #fffdf7; }
+button.primary { background: var(--ws-mint); border-color: var(--ws-mint); color: #fffdf8; }
 button.primary:hover:not(:disabled) { filter: brightness(1.05); }
+button.primary:active:not(:disabled) { filter: brightness(.92); }
 button[aria-pressed="true"] { background: var(--ws-mint-soft); border-color: var(--ws-mint); font-weight: 600; }
 
 /* 标题栏交给系统绘制（titleBarOverlay），右上角是原生最小化/关闭，和图片编辑窗一致。 */
@@ -93,7 +98,7 @@ button[aria-pressed="true"] { background: var(--ws-mint-soft); border-color: var
 }
 .ws-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .ws-images { position: relative; }
-.ws-image { position: absolute; border-radius: 6px; box-shadow: var(--ws-shadow); background: #fff; }
+.ws-image { position: absolute; border-radius: 6px; box-shadow: var(--ws-shadow); background: var(--ws-surface); }
 .ws-image[data-active="true"] { outline: 2px solid var(--ws-mint); outline-offset: 2px; }
 .ws-image .ws-pic { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 5px; }
 .ws-image .ws-marks { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 5px; }

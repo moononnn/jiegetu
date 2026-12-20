@@ -12,6 +12,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using System.Windows.Forms;
 
 internal static class ClipboardHelper {
@@ -70,6 +72,17 @@ internal static class ClipboardHelper {
     // 自身写入的抑制区间：发布前后各取一次序列号，区间内的事件不记。
     static uint OwnSeqStart = 0, OwnSeqEnd = 0;
     static uint OwnPid = 0;
+    // 剪贴板主人丢失（owner 为 0）时，要求事件发生前这么久内有键鼠输入，才当作人手复制；
+    // 挡住用户没在操作时后台脚本（clip.exe 这类 NULL 主人写入）偷偷写剪贴板。
+    const uint OwnerLostIdleLimitMs = 1500;
+    [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+    static uint IdleMillis() {
+        LASTINPUTINFO info = new LASTINPUTINFO();
+        info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (!GetLastInputInfo(ref info)) return uint.MaxValue;
+        return unchecked((uint)Environment.TickCount - info.dwTime);
+    }
 
     [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER {
         public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount;
@@ -110,6 +123,35 @@ internal static class ClipboardHelper {
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr handle);
     [DllImport("kernel32.dll")] static extern uint GlobalSize(IntPtr handle);
     [DllImport("shell32.dll")] static extern uint DragQueryFile(IntPtr hDrop, uint index, StringBuilder name, uint size);
+    // 输入框定位：只读前台窗口的焦点元素与光标矩形，不发送按键、不改焦点。
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    static bool dpiReady = false;
+    // 几何坐标统一用物理像素：不做这一步，高缩放下 GetWindowRect 会返回虚拟化坐标，
+    // 与 UIA 的输入框矩形对不上。只在进程启动时设置一次。
+    static void EnsureDpiAware() {
+        if (dpiReady) return;
+        dpiReady = true;
+        try {
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; // PER_MONITOR_AWARE_V2
+        } catch (Exception) { }
+        try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (Exception) { }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
 
     // —— 输出：窄 JSONL，单行，错误只回安全码 ——
     static void Emit(string json) {
@@ -342,6 +384,12 @@ internal static class ClipboardHelper {
             owner = GetClipboardOwner();
             uint pid = 0;
             if (owner != IntPtr.Zero) GetWindowThreadProcessId(owner, out pid);
+            // 浏览器等程序复制后剪贴板主人可能丢失（GetClipboardOwner 为 0）：退回用当时的前台窗口当来源。
+            // 这样来源显示、排除名单和「人手复制」判定都不至于整条落空。
+            if (pid == 0) {
+                IntPtr fg = GetForegroundWindow();
+                if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out pid);
+            }
             if (pid != 0 && pid == OwnPid) return; // 自己就是 owner（发布时的兜底抑制）
             // 来源排除在写 spool 之前判：被排除的内容不落盘，也不发事件。
             if (pid != 0 && IsExcludedProcess(pid)) return;
@@ -441,6 +489,11 @@ internal static class ClipboardHelper {
             }
         } finally { CloseClipboard(); }
 
+        // 只把“前台窗口那家程序自己写剪贴板”当作人手复制；后台程序偷偷写的不算。
+        IntPtr foreground = GetForegroundWindow();
+        uint foregroundPid = 0;
+        if (foreground != IntPtr.Zero) GetWindowThreadProcessId(foreground, out foregroundPid);
+        uint idleMs = IdleMillis();
         StringBuilder json = new StringBuilder();
         json.Append("{\"v\":").Append(ProtocolVersion).Append(",\"event\":\"clip\",\"seq\":").Append(seq);
         json.Append(",\"excluded\":").Append(ignored ? "true" : "false");
@@ -448,10 +501,31 @@ internal static class ClipboardHelper {
         string processName = "";
         uint ownerPid = 0;
         if (owner != IntPtr.Zero) GetWindowThreadProcessId(owner, out ownerPid);
-        if (ownerPid != 0) {
-            try { processName = System.Diagnostics.Process.GetProcessById((int)ownerPid).ProcessName; } catch (Exception) { processName = ""; }
+        uint sourcePid = ownerPid;
+        bool ownerMissing = ownerPid == 0;
+        if (ownerMissing && foregroundPid != 0) sourcePid = foregroundPid;
+        if (sourcePid != 0) {
+            try { processName = System.Diagnostics.Process.GetProcessById((int)sourcePid).ProcessName; } catch (Exception) { processName = ""; }
         }
-        json.Append("\"name\":\"").Append(Esc(processName == null ? "" : processName)).Append("\",\"pid\":").Append(ownerPid).Append("}");
+        json.Append("\"name\":\"").Append(Esc(processName == null ? "" : processName)).Append("\",\"pid\":").Append(sourcePid).Append("}");
+        bool userCopy = false;
+        if (ownerMissing) {
+            // 剪贴板主人丢了：CaptureClipboard 已按前台窗口兜底并排除了本工具与排除名单，
+            // 前台进程就是来源。再加一道「刚有键鼠输入」的旁证（Ctrl+C、右键菜单、点复制按钮都算输入），
+            // 挡住用户没在操作时后台脚本（clip.exe 这类 NULL 主人写入）偷偷写剪贴板。
+            userCopy = foregroundPid != 0 && sourcePid == foregroundPid && idleMs <= OwnerLostIdleLimitMs;
+        } else if (foregroundPid != 0) {
+            if (ownerPid == foregroundPid) userCopy = true;
+            else {
+                // 浏览器/Electron 偶尔把剪贴板主人挂在同名的子进程上：同名也算人手复制。
+                string ownerName = ProcessNameOf(ownerPid);
+                string fgName = ProcessNameOf(foregroundPid);
+                userCopy = ownerName.Length > 0 && ownerName == fgName;
+            }
+        }
+        json.Append(",\"foregroundPid\":").Append(foregroundPid);
+        json.Append(",\"idleMs\":").Append(idleMs);
+        json.Append(",\"userCopy\":").Append(userCopy ? "true" : "false");
         json.Append(",\"formats\":[");
         for (int i = 0; i < parts.Count; i++) {
             if (i > 0) json.Append(',');
@@ -595,6 +669,20 @@ internal static class ClipboardHelper {
         return GetForegroundWindow() == hwnd;
     }
 
+    // 只把焦点还给原窗口、不送键：面板取消或收起时用。
+    static string FocusTarget(long hwndValue, long pidValue) {
+        if (hwndValue <= 0 || pidValue <= 0) return "invalid";
+        IntPtr hwnd = new IntPtr(hwndValue);
+        if (!IsWindow(hwnd)) return "not-window";
+        uint pid = 0;
+        GetWindowThreadProcessId(hwnd, out pid);
+        if (pid == 0 || pid != (uint)pidValue) return "pid-mismatch";
+        if (pid == OwnPid) return "self";
+        bool restored = false;
+        if (!FocusWindow(hwnd, out restored)) return "no-foreground";
+        return restored ? "ok-restored" : "ok";
+    }
+
     // 定向粘贴：返回失败原因，好让上层区分“窗口没了”和“抢不到前台”。
     static string PasteTo(long hwndValue, long pidValue) {
         if (hwndValue <= 0 || pidValue <= 0) return "invalid";
@@ -618,6 +706,159 @@ internal static class ClipboardHelper {
             return restored ? "ok-restored" : "ok";
         }
         return "no-foreground";
+    }
+
+    // —— 输入框定位 ——
+    // 面板要贴在当前输入框上方。UIA 先看焦点元素：原生输入框 / 网页输入框 / contenteditable
+    // 容器给控件矩形；拿不到合适矩形时退到文本选区（光标）矩形，再退到 Win32 线程光标。
+    // 只读取几何，不写剪贴板、不发键、不改焦点；失败就回 input:null，绝不乱猜。
+    static bool RectFromUia(System.Windows.Rect r, out RECT rect) {
+        rect = new RECT();
+        if (double.IsNaN(r.X) || double.IsNaN(r.Y) || double.IsNaN(r.Width) || double.IsNaN(r.Height)) return false;
+        if (double.IsInfinity(r.X) || double.IsInfinity(r.Y) || double.IsInfinity(r.Width) || double.IsInfinity(r.Height)) return false;
+        int left = (int)Math.Floor(r.Left), top = (int)Math.Floor(r.Top);
+        int right = (int)Math.Ceiling(r.Right), bottom = (int)Math.Ceiling(r.Bottom);
+        if (right - left < 1 || bottom - top < 1) return false;
+        rect = new RECT { Left = left, Top = top, Right = right, Bottom = bottom };
+        return true;
+    }
+    static bool InputRectPlausible(RECT input, RECT window) {
+        int w = input.Right - input.Left, h = input.Bottom - input.Top;
+        if (w < 30 || h < 16) return false;
+        long winW = window.Right - window.Left, winH = window.Bottom - window.Top;
+        if (winW <= 0 || winH <= 0) return true;
+        if (input.Right <= window.Left || input.Left >= window.Right || input.Bottom <= window.Top || input.Top >= window.Bottom) return false;
+        // 整页文档 / 全窗编辑区不适合当“输入框”：面积占窗口八成以上时改走光标。
+        return (long)w * h * 5 <= winW * winH * 4;
+    }
+    static bool NonInputControlType(string typeName) {
+        return typeName.EndsWith(".Button") || typeName.EndsWith(".Hyperlink") || typeName.EndsWith(".ListItem")
+            || typeName.EndsWith(".MenuItem") || typeName.EndsWith(".CheckBox") || typeName.EndsWith(".RadioButton")
+            || typeName.EndsWith(".TabItem") || typeName.EndsWith(".Image") || typeName.EndsWith(".Text")
+            || typeName.EndsWith(".Header") || typeName.EndsWith(".HeaderItem") || typeName.EndsWith(".ToolBar")
+            || typeName.EndsWith(".MenuBar") || typeName.EndsWith(".StatusBar") || typeName.EndsWith(".ScrollBar");
+    }
+    static bool InspectInputCandidate(AutomationElement element, RECT window, out RECT input, out string source) {
+        input = new RECT(); source = "";
+        if (element == null) return false;
+        string typeName = "";
+        RECT bounds = new RECT();
+        bool hasBounds = false, focusable = false;
+        try {
+            typeName = element.Current.ControlType.ProgrammaticName;
+            focusable = element.Current.IsKeyboardFocusable;
+            hasBounds = RectFromUia(element.Current.BoundingRectangle, out bounds);
+        } catch (Exception) { return false; }
+        bool hasValue = false, editableValue = false;
+        object valueObj = null;
+        try {
+            hasValue = element.TryGetCurrentPattern(ValuePattern.Pattern, out valueObj);
+            if (hasValue) editableValue = !((ValuePattern)valueObj).Current.IsReadOnly;
+        } catch (Exception) { hasValue = false; editableValue = false; }
+        bool hasText = false;
+        object textObj = null;
+        try { hasText = element.TryGetCurrentPattern(TextPattern.Pattern, out textObj); } catch (Exception) { hasText = false; }
+        RECT caret = new RECT();
+        bool hasCaret = false;
+        if (hasText) {
+            try {
+                TextPatternRange[] selection = ((TextPattern)textObj).GetSelection();
+                if (selection != null && selection.Length > 0) {
+                    System.Windows.Rect[] rects = selection[0].GetBoundingRectangles();
+                    if (rects != null) {
+                        for (int i = rects.Length - 1; i >= 0; i--) {
+                            RECT candidate;
+                            if (RectFromUia(rects[i], out candidate) && candidate.Right - candidate.Left >= 1 && candidate.Bottom - candidate.Top >= 8) {
+                                caret = candidate; hasCaret = true; break;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception) { hasCaret = false; }
+        }
+        bool isEdit = typeName.EndsWith(".Edit") || typeName.EndsWith(".ComboBox");
+        bool plausible = hasBounds && InputRectPlausible(bounds, window);
+        if ((isEdit || editableValue) && plausible) { input = bounds; source = "uia-edit"; return true; }
+        if (hasText && plausible && hasCaret && !NonInputControlType(typeName)) { input = bounds; source = "uia-text"; return true; }
+        // 全窗编辑区 / 终端文档 / 大段正文：控件矩形不适合当输入框，跟着光标那一行走。
+        if ((isEdit || editableValue || typeName.EndsWith(".Document")) && hasCaret) { input = caret; source = "uia-caret"; return true; }
+        if (plausible && focusable && !NonInputControlType(typeName)) { input = bounds; source = "uia-focus"; return true; }
+        return false;
+    }
+    static bool InspectWithAncestors(AutomationElement start, RECT window, out RECT input, out string source) {
+        input = new RECT(); source = "";
+        if (start == null) return false;
+        // 焦点元素可能是输入框里的叶子节点：往上找几层，碰到可用的输入容器就停。
+        try {
+            TreeWalker walker = TreeWalker.ControlViewWalker;
+            AutomationElement current = start;
+            for (int depth = 0; depth < 4 && current != null; depth++) {
+                if (InspectInputCandidate(current, window, out input, out source)) return true;
+                current = walker.GetParent(current);
+            }
+        } catch (Exception) { }
+        return false;
+    }
+    static bool InspectFocusedForInput(IntPtr hwnd, uint pid, RECT window, out RECT input, out string source) {
+        input = new RECT(); source = "";
+        AutomationElement focused = null;
+        try { focused = AutomationElement.FocusedElement; } catch (Exception) { focused = null; }
+        if (focused != null) {
+            try {
+                if (focused.Current.ProcessId != (int)pid) focused = null;
+            } catch (Exception) { focused = null; }
+        }
+        if (focused != null && InspectWithAncestors(focused, window, out input, out source)) return true;
+        // 有些 Chromium/Electron 窗口的 FocusedElement 只给顶层 Pane：再按“有键盘焦点”的子元素找一次。
+        try {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            if (root != null) {
+                AutomationElement child = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.HasKeyboardFocusProperty, true));
+                if (child != null) {
+                    try {
+                        if (child.Current.ProcessId == (int)pid && InspectWithAncestors(child, window, out input, out source)) return true;
+                    } catch (Exception) { }
+                }
+            }
+        } catch (Exception) { }
+        return false;
+    }
+    static bool TryWin32Caret(IntPtr hwnd, uint pid, RECT window, out RECT input, out string source) {
+        input = new RECT(); source = "";
+        uint ignored;
+        uint thread = GetWindowThreadProcessId(hwnd, out ignored);
+        if (thread == 0) return false;
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(thread, ref info) || info.hwndCaret == IntPtr.Zero) return false;
+        uint caretPid = 0;
+        GetWindowThreadProcessId(info.hwndCaret, out caretPid);
+        if (caretPid == 0 || caretPid != pid) return false;
+        RECT caretWindow;
+        if (GetWindowRect(info.hwndCaret, out caretWindow) && InputRectPlausible(caretWindow, window)) {
+            input = caretWindow; source = "win32-edit"; return true;
+        }
+        POINT origin = new POINT();
+        origin.X = info.rcCaret.Left; origin.Y = info.rcCaret.Top;
+        if (!ClientToScreen(info.hwndCaret, ref origin)) return false;
+        int w = info.rcCaret.Right - info.rcCaret.Left;
+        int h = info.rcCaret.Bottom - info.rcCaret.Top;
+        if (w < 1) w = 1;
+        if (h < 8) h = 20;
+        input = new RECT { Left = origin.X, Top = origin.Y, Right = origin.X + w, Bottom = origin.Y + h };
+        source = "win32-caret";
+        return true;
+    }
+    static bool TryInputRect(IntPtr hwnd, long pidValue, out RECT input, out RECT window, out string source) {
+        input = new RECT(); window = new RECT(); source = "";
+        if (hwnd == IntPtr.Zero || pidValue <= 0 || !IsWindow(hwnd)) return false;
+        uint pid = 0;
+        GetWindowThreadProcessId(hwnd, out pid);
+        if (pid == 0 || pid != (uint)pidValue || pid == OwnPid) return false;
+        if (!GetWindowRect(hwnd, out window)) return false;
+        if (InspectFocusedForInput(hwnd, pid, window, out input, out source)) return true;
+        if (TryWin32Caret(hwnd, pid, window, out input, out source)) return true;
+        return false;
     }
 
     // —— 消息窗口 ——
@@ -705,6 +946,30 @@ internal static class ClipboardHelper {
                 string reason = PasteTo(hwnd, pid);
                 EmitOk(id, "\"pasted\":" + (reason == "ok" || reason == "ok-restored" ? "true" : "false") + ",\"reason\":\"" + reason + "\""
                     + ",\"fgwnd\":" + GetForegroundWindow().ToInt64());
+            } else if (cmd == "focus") {
+                // 面板取消：只把焦点还给呼出它的窗口，不送任何键。
+                long hwnd = command.ContainsKey("hwnd") ? Convert.ToInt64(command["hwnd"]) : 0;
+                long pid = command.ContainsKey("pid") ? Convert.ToInt64(command["pid"]) : 0;
+                string reason = FocusTarget(hwnd, pid);
+                EmitOk(id, "\"focused\":" + (reason == "ok" || reason == "ok-restored" ? "true" : "false") + ",\"reason\":\"" + reason + "\"");
+            } else if (cmd == "inputrect") {
+                // 当前输入框矩形（物理像素）：面板贴到它上方用。拿不到就回 input:null，上层退回屏幕居中。
+                long hwnd = command.ContainsKey("hwnd") ? Convert.ToInt64(command["hwnd"]) : 0;
+                long pid = command.ContainsKey("pid") ? Convert.ToInt64(command["pid"]) : 0;
+                RECT input, window;
+                string source;
+                bool found = TryInputRect(new IntPtr(hwnd), pid, out input, out window, out source);
+                StringBuilder extra = new StringBuilder();
+                extra.Append("\"window\":{\"x\":").Append(window.Left).Append(",\"y\":").Append(window.Top)
+                    .Append(",\"width\":").Append(window.Right - window.Left).Append(",\"height\":").Append(window.Bottom - window.Top).Append("}");
+                if (found) {
+                    extra.Append(",\"input\":{\"x\":").Append(input.Left).Append(",\"y\":").Append(input.Top)
+                        .Append(",\"width\":").Append(input.Right - input.Left).Append(",\"height\":").Append(input.Bottom - input.Top)
+                        .Append(",\"source\":\"").Append(Esc(source)).Append("\"}");
+                } else {
+                    extra.Append(",\"input\":null");
+                }
+                EmitOk(id, extra.ToString());
             } else if (cmd == "quit") {
                 EmitOk(id, "\"stopped\":true");
                 Stopped = true;
@@ -768,6 +1033,13 @@ internal static class ClipboardHelper {
         List<object> paths = second == null ? null : AsList(second["paths"]);
         Require(paths != null && paths.Count == 1 && Convert.ToString(paths[0]).EndsWith("a.txt"), "cmd-json-paths");
         Require(AsList(null) == null && AsList("x") == null, "cmd-json-reject");
+        // 7b) 输入框矩形的几何护栏：整窗大小的文档不算输入框，正常输入框能过。
+        RECT winRect = new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+        RECT fullRect = new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+        RECT editRect = new RECT { Left = 320, Top = 900, Right = 1600, Bottom = 1010 };
+        Require(!InputRectPlausible(fullRect, winRect), "input-full-window");
+        Require(InputRectPlausible(editRect, winRect), "input-edit-plausible");
+        Require(!InputRectPlausible(new RECT { Left = 0, Top = 0, Right = 20, Bottom = 10 }, winRect), "input-tiny");
         // 8) PNG 发布要额外给一份 CF_DIB：只发 "PNG" 时微信/画图/Office 粘贴读不到图。
         byte[] selfPng = MakePng();
         byte[] selfDib = PngToDib(selfPng);
@@ -840,6 +1112,7 @@ internal static class ClipboardHelper {
     [STAThread]
     static int Main(string[] args) {
         try {
+            EnsureDpiAware();
             if (args.Length == 1 && args[0] == "--self-test") {
                 SelfTest();
                 Emit("{\"v\":" + ProtocolVersion + ",\"ok\":true,\"selfTest\":true}");

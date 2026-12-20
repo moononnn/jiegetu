@@ -135,5 +135,9 @@ test('样式只落在控制页：标题栏深色走 body:has(> #titlebar)，不�
   assert.match(css, /kbd|--font-code: 'Cascadia Mono', Consolas/);
   assert.doesNotMatch(css, /img\s*\{[^}]*filter|canvas\s*\{[^}]*filter/, '控制页不给图片/画布加滤镜');
   const scripts = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(scripts, ['shot-control.js'], '普通设置页只留自己的脚本，不加载开发探针');
+  assert.deepEqual(scripts, ['tooltip.js', 'shot-control.js'], '普通设置页只留气泡脚本与自己的控制脚本，不加载开发探针');
+});
+
+test('一摞开关：使用偏好里有独立开关，默认开', () => {
+  assert.match(html, /id="stash-enabled"[^>]*class="switch"[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="一摞"/);
 });

@@ -179,7 +179,7 @@ function createFakeDom() {
   const byId = new Map();
   document.body.ownerDocument = document;
   document.body.ownerDocument = document;
-  const hiddenByDefault = new Set(['panel', 'settingsModal', 'textModal', 'confirmModal', 'lightbox', 'sourceMenu', 'staleRefresh', 'panelBoard', 'toast', 'clipTip']);
+  const hiddenByDefault = new Set(['panel', 'settingsModal', 'textModal', 'confirmModal', 'lightbox', 'sourceMenu', 'staleRefresh', 'panelBoard', 'toast', 'clipTip', 'stashModal']);
   document.getElementById = id => {
     if (!byId.has(id)) {
       const node = new Element(id.endsWith('Input') || id === 'search' ? 'input' : 'div', document);
@@ -191,7 +191,7 @@ function createFakeDom() {
     return byId.get(id);
   };
 
-  const tabs = ['history', 'favorite', 'panel', 'groups'].map((tab, i) => {
+  const tabs = ['history', 'favorite', 'panel', 'groups', 'stash'].map((tab, i) => {
     const node = document.createElement('button');
     node.dataset.tab = tab;
     node.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
@@ -783,4 +783,144 @@ test('webclipboard：onHidden 透传 visibility；releaseHidden 走 call 且严�
   for (const timer of [...noTokenTimers.values()]) timer.fn();
   await assert.rejects(pending, /剪贴板窗口已失效/);
   assert.equal(noTokenCalls.length, 0, '严格回执缺 token 时不得调用桥');
+});
+
+test('一摞分类：点行进预览，复制这一摞才激活；删除走确认', async () => {
+  const stashCalls = [];
+  const group = {
+    id: 7, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_100_000,
+    summary: '3 项 · 1 张图片 · 2 段文字 · 第一段 第二段', count: 3, missing: 1,
+    members: [
+      { kind: 'text', preview: '第一段', text: '第一段', historyId: 11 },
+      { kind: 'image', preview: '图片', historyId: 12, thumbHash: 't' },
+      { kind: 'text', preview: '第二段', deleted: true }
+    ]
+  };
+  const plainRow = { id: 1, kind: 'text', preview: 'hello', text: 'hello', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2, stashId: 7, stashPos: 1, stashCount: 3 };
+  const h = await readyHarness({
+    hostOverrides: {
+      list: async payload => payload.kind === 'stash'
+        ? { rows: [], stashes: [{ ...group, members: group.members.map(member => ({ ...member })) }], total: 1, pages: 1, page: 1 }
+        : { rows: [{ ...plainRow }], total: 1, pages: 1, page: 1 },
+      activateStash: async id => { stashCalls.push(['activate', id]); return { ok: true }; },
+      removeStash: async id => { stashCalls.push(['remove', id]); return { ok: true }; },
+      openEditor: async id => { stashCalls.push(['openEditor', id]); return { ok: true }; }
+    }
+  });
+  const row = h.list().querySelector('.clip-row');
+  assert.ok(row.classList.contains('in-stash'), '属于一摞的行要有绿边');
+  assert.equal(row.querySelector('.clip-stash-tag').textContent, '一摞 1/3');
+
+  const kinds = h.el('kinds');
+  const stashTab = h.dom.tabs.find(tab => tab.dataset.tab === 'stash');
+  assert.ok(stashTab, '页签栏要有「一摞」（和批注组同一排）');
+  assert.equal(kinds.querySelectorAll('button').some(button => button.dataset.kind === 'stash'), false, '类型筛选里不再有「一摞」');
+  stashTab.emit('click');
+  await h.settle();
+  assert.equal(kinds.hidden, true, '一摞页不显示类型筛选');
+  assert.equal(h.el('sourceFilter').hidden, true, '一摞页不显示来源筛选');
+  assert.match(h.el('pageInfo').textContent, /1 摞/);
+  const rows = h.list().querySelectorAll('.clip-row');
+  assert.equal(rows.length, 1);
+  const stashRow = rows[0];
+  assert.ok(stashRow.classList.contains('clip-stash-row'));
+  const cells = stashRow.querySelectorAll('.clip-stash-cell');
+  assert.equal(cells.length, 3, '成员小格按成员数渲染');
+  assert.equal(cells[2].textContent, '已删', '找不到历史行的成员标成已删');
+  assert.ok(cells[2].classList.contains('is-deleted'));
+  assert.match(stashRow.querySelector('.clip-preview').textContent, /3 项/);
+  const metaText = stashRow.querySelectorAll('.clip-meta span').map(node => node.textContent).join(' ');
+  assert.match(metaText, /1 项已删/);
+  assert.equal(stashRow.querySelector('[data-act="stash-copy"]'), null, '行内不再直接复制/粘贴');
+
+  stashRow.emit('click', { target: stashRow });
+  await h.settle();
+  assert.deepEqual(stashCalls, [], '点行不该直接激活或粘贴');
+  assert.equal(h.el('stashModal').hidden, false, '点行进入一摞预览');
+  assert.match(h.el('stashTitle').textContent, /3 项/);
+  const items = h.el('stashList').querySelectorAll('.clip-stash-item');
+  assert.equal(items.length, 3, '预览按成员逐项列出');
+  assert.ok(items[2].classList.contains('is-deleted'), '已删成员标灰');
+  assert.equal(items[0].querySelector('.clip-stash-item-text').textContent, '第一段');
+  assert.ok(items[0].classList.contains('is-editable'), '文字项可点进编辑');
+
+  // 图片：点图看大图，关掉回到预览；旁边有编辑按钮。
+  const imageHolder = items[1].querySelector('.clip-stash-item-image');
+  imageHolder.emit('click');
+  await h.settle();
+  assert.equal(h.el('lightbox').hidden, false, '点预览里的图应打开大图');
+  h.el('lightboxBack').emit('click');
+  await h.settle();
+  assert.equal(h.el('lightbox').hidden, true, '关掉大图');
+  assert.equal(h.el('stashModal').hidden, false, '关大图后回到预览');
+  const editImage = items[1].querySelector('.clip-stash-edit');
+  assert.ok(editImage, '图片项旁边要有编辑按钮');
+  editImage.emit('click');
+  await h.settle();
+  assert.deepEqual(stashCalls.at(-1), ['openEditor', 12], '点编辑图片开编辑页');
+  assert.equal(h.el('stashModal').hidden, true, '编辑图片后关预览');
+
+  // 文字：点一下进修改内容弹窗。
+  stashRow.emit('click', { target: stashRow });
+  await h.settle();
+  const textItem = h.el('stashList').querySelectorAll('.clip-stash-item')[0];
+  textItem.emit('click', { target: textItem });
+  await h.settle();
+  assert.equal(h.el('textModal').hidden, false, '点文字进修改内容弹窗');
+  assert.equal(h.el('stashModal').hidden, true, '改文字先关预览');
+  h.el('textCancel').emit('click');
+  await h.settle();
+  assert.equal(h.el('textModal').hidden, true);
+
+  // 再开预览 → 复制这一摞激活。
+  stashRow.emit('click', { target: stashRow });
+  await h.settle();
+  h.el('stashActivate').emit('click');
+  await h.settle();
+  assert.deepEqual(stashCalls.at(-1), ['activate', 7], '点复制这一摞才激活');
+  assert.equal(h.el('stashModal').hidden, true, '激活后关掉预览');
+
+  stashRow.emit('click', { target: stashRow });
+  await h.settle();
+  h.el('stashRemove').emit('click');
+  await h.settle();
+  assert.equal(h.el('confirmModal').hidden, false, '删摞记录要先确认');
+  h.el('confirmOk').emit('click');
+  await h.settle();
+  assert.deepEqual(stashCalls.at(-1), ['remove', 7], '确认后调 removeStash');
+});
+
+test('设置里关掉一摞：页签藏起来，停在一摞页也退回历史', async () => {
+  const h = await readyHarness();
+  const stashTab = h.dom.tabs.find(tab => tab.dataset.tab === 'stash');
+  assert.equal(stashTab.hidden, false, '默认一摞开关开着，页签在');
+  stashTab.emit('click');
+  await h.settle();
+  assert.equal(stashTab.getAttribute('aria-selected'), 'true');
+
+  // 主进程推送新状态：一摞关掉了。
+  const next = JSON.parse(JSON.stringify(BASE_STATE));
+  next.clipboard.stashEnabled = false;
+  h.setState(next);
+  h.fireState(next);
+  await h.settle();
+  assert.equal(stashTab.hidden, true, '关掉一摞后页签隐藏');
+  assert.equal(h.dom.tabs.find(tab => tab.dataset.tab === 'history').getAttribute('aria-selected'), 'true', '停在一摞页退回历史');
+  assert.equal(h.listCalls.at(-1).kind, '', '退回历史后按历史列表重查');
+});
+
+test('一摞开关关着时恢复页签不落在一摞页', async () => {
+  const h = await readyHarness({
+    hostOverrides: {
+      state: async () => ({
+        clipboard: { ...BASE_STATE.clipboard, stashEnabled: false },
+        phase: 'ready', historyRevision: 1,
+        resume: { tab: 'stash', page: 1, scrollTop: 0, selectedId: null }
+      })
+    }
+  });
+  const stashTab = h.dom.tabs.find(tab => tab.dataset.tab === 'stash');
+  assert.equal(stashTab.hidden, true, '关掉一摞时页签不显示');
+  assert.equal(h.dom.tabs.find(tab => tab.dataset.tab === 'history').getAttribute('aria-selected'), 'true', '恢复位置是一摞页也退回历史');
+  assert.equal(h.listCalls.at(-1).kind, '', '首查走历史列表');
 });

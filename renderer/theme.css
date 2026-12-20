@@ -25,12 +25,18 @@
   body:has(> #titlebar) *::-webkit-scrollbar-thumb{border-color:var(--paper)}
 
   /* —— 长截图浮条（scroll-bar.css 的 token；#height 在 header 里，不是 body 直接子元素）—— */
-  body:has(> header > #height){--bg:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--accent:#e89bb0}
+  body:has(> header > #height){--bg:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--accent:#e89bb0}
 
   /* —— GIF 录制控制（gif-recorder.css 的 token；主按钮按浅绿底深绿字）—— */
-  body:has(> #record){--bg:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--line:#405d4e;--line-soft:#486959;--accent:#e89bb0}
+  body:has(> #record){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--line:#405d4e;--line-soft:#486959;--hover:#30483d;--accent:#e89bb0}
   body:has(> #record) #copy,body:has(> #record) #start,body:has(> #record) #stop{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   body:has(> #record) #copy:not(:disabled):hover,body:has(> #record) #start:not(:disabled):hover,body:has(> #record) #stop:not(:disabled):hover{background:#c9e6d6}
+  body:has(> #record) #copy:not(:disabled):active,body:has(> #record) #start:not(:disabled):active,body:has(> #record) #stop:not(:disabled):active{background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> #record) .dot{background:#7cc3a1}
+  body:has(> #record) #gif-close-confirm{border-color:#486959;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+  body:has(> #record) #gif-close-confirm::backdrop{background:rgba(0,0,0,.5)}
+  body:has(> #record) #discard-gif{background:#3b2730;border-color:#6d4253;color:#f4a8b9}
+  body:has(> #record) #discard-gif:hover:not(:disabled){background:#4a2f3a}
 
   /* —— 录屏浮条（video-indicator.css 的固定色，与 GIF 控制条同一套明暗口径）—— */
   html:has(> body > main.bar),body:has(> main.bar){background:transparent;color:#e0eee5}
@@ -42,6 +48,8 @@
   body:has(> main.bar) button:hover:not(:disabled){background:#3e6552}
   body:has(> main.bar) #start,body:has(> main.bar) #pause,body:has(> main.bar) #stop{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   body:has(> main.bar) #start:hover:not(:disabled),body:has(> main.bar) #pause:hover:not(:disabled),body:has(> main.bar) #stop:hover:not(:disabled){background:#c9e6d6}
+  body:has(> main.bar) #start:active:not(:disabled),body:has(> main.bar) #pause:active:not(:disabled),body:has(> main.bar) #stop:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> main.bar) .dot{background:#7cc3a1}
 
   /* —— 独立编辑窗：窗口背景与原生标题栏安全区 —— */
   html:has(> body > #editor-root){background:#17231f}
@@ -58,8 +66,10 @@
   .image-editor button:active:not(:disabled){background:#355747}
   .image-editor button.ie-primary{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   .image-editor button.ie-primary:hover:not(:disabled){background:#c9e6d6}
+  .image-editor button.ie-primary:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd;color:#17231f}
   .image-editor button[aria-pressed=true]{background:#355747;color:#e0eee5}
   .image-editor button[aria-pressed=true]:hover:not(:disabled){background:#3e6552}
+  .image-editor button[aria-pressed=true]:active:not(:disabled){background:#3e6552;color:#e0eee5}
   .image-editor .ie-workspace{background:#12201b}
   .image-editor .ie-scroll{scrollbar-color:#486959 #23342c}
   .image-editor .ie-scroll::-webkit-scrollbar-track{background:#23342c}
@@ -70,6 +80,33 @@
   .image-editor .ie-marker{color:#f7faf6}
   .image-editor .ie-marker-ring{box-shadow:0 0 0 1px #f7faf6,inset 0 0 0 1px #f7faf6}
   .image-editor .ie-marker-leader{box-shadow:0 1px 0 0 #f7faf6}
+
+  /* —— 一摞快捷面板（stash-bar.css 的 token）—— */
+  body:has(> #stash-panel){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--mint-line:#486959;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--edge:#405d4e;--focus:#e89bb0}
+  body:has(> #stash-panel) #paste{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  body:has(> #stash-panel) #paste:hover:not(:disabled){background:#c9e6d6}
+  body:has(> #stash-panel) #paste:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> #stash-panel) .card:hover{border-color:#486959}
+  body:has(> #stash-panel) .card[aria-pressed="true"]{border-color:#b6dbc6;box-shadow:inset 0 0 0 1px #b6dbc6}
+  body:has(> #stash-panel) .card[aria-pressed="true"] .check{background:#b6dbc6;border-color:#b6dbc6}
+  body:has(> #stash-panel) .card[aria-pressed="true"] .check::after{border-color:#17231f}
+
+  /* —— 一摞编辑文字窗（stash-text-edit.css 的 token）—— */
+  body:has(> #text-editor){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--mint-line:#486959;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--edge:#405d4e;--focus:#e89bb0;--field:#202f29;--placeholder:#7f978b}
+  body:has(> #text-editor) #text-editor{box-shadow:0 8px 28px rgba(0,0,0,.45)}
+  body:has(> #text-editor) #close:hover:not(:disabled),body:has(> #text-editor) #cancel:hover:not(:disabled){background:#30483d}
+  body:has(> #text-editor) #save{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  body:has(> #text-editor) #save:hover:not(:disabled){background:#c9e6d6}
+  body:has(> #text-editor) #save:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> #text-editor) #text:focus{border-color:#486959}
+  body:has(> #text-editor) #text{scrollbar-color:#486959 transparent}
+
+  /* —— 一摞看大图窗（stash-preview.css 的 token；小窗不铺满屏）—— */
+  body:has(> #viewer){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--edge:#405d4e;--focus:#e89bb0}
+  body:has(> #viewer) #viewer{box-shadow:0 8px 28px rgba(0,0,0,.45)}
+  body:has(> #viewer) button:hover:not(:disabled){background:#30483d}
+  body:has(> #viewer) .image{background:#202f29;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+  body:has(> #viewer) .stage.zoomed{background:rgba(0,0,0,.18)}
 
   /* —— 框选页：提示、动作条、长图预览外壳（#veil/#box 的 rgba 遮罩与 alpha 一律不动）—— */
   #hint{background:#202f29;color:#e0eee5}
@@ -82,11 +119,15 @@
   #actions #save,#actions #save-as,#actions #retake{border-color:#405d4e}
   #actions #save,#actions #save-as{color:#e0eee5}
   #actions #retake{color:#acbfb4}
-  #actions #save:hover:not(:disabled),#actions #save-as:hover:not(:disabled),#actions #retake:hover:not(:disabled){background:#30483d}
-  #actions #record-gif{color:#e0eee5;border-color:#486959}
-  #actions #record-gif:hover:not(:disabled){background:#30483d}
+  #actions #save:hover:not(:disabled),#actions #save-as:hover:not(:disabled),#actions #copy-rounded:hover:not(:disabled),#actions #retake:hover:not(:disabled){background:#30483d}
+  #actions #record-gif,#actions #record-video{color:#e0eee5;border-color:#486959}
+  #actions #record-gif:hover:not(:disabled),#actions #record-video:hover:not(:disabled){background:#30483d}
   #actions #copy{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   #actions #copy:hover:not(:disabled){background:#c9e6d6}
+  #actions #copy:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  #actions .round-check{background:#202f29;border-color:#486959}
+  #actions #copy-rounded[aria-pressed="true"] .round-check{background:#b6dbc6;border-color:#b6dbc6}
+  #actions #copy-rounded[aria-pressed="true"] .round-check::after{border-color:#17231f}
   #long-preview{background:#202f29}
   #image-viewer{color:#e0eee5}
   .viewer-header strong{background:#202f29;color:#e0eee5}
@@ -112,6 +153,8 @@
   #gif-editor .image-editor{--ie-paper:#17231f;--ie-ink:#e0eee5;--ie-muted:#acbfb4;--ie-mint:#355747;--ie-edge:#486959;--ie-focus:#e89bb0;--ie-line:#405d4e;--ie-white:#202f29}
   #gif-editor .ie-header .ie-history .ie-tool,#gif-editor .ie-tool-quiet,#gif-editor .ie-help-toggle,#gif-editor .ie-outline,#gif-editor .ie-shape,#gif-editor .ge-transport button{background:#202f29;border-color:#486959;color:#e0eee5}
   #gif-editor .ie-exports .ie-primary{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  #gif-editor .ie-exports .ie-primary:hover:not(:disabled){background:#c9e6d6;border-color:#c9e6d6}
+  #gif-editor .image-editor button.ie-primary:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd;color:#17231f}
   #gif-editor .ge-time{border-top-color:#405d4e}
   .ge-caption{color:#acbfb4}
   #gif-editor .ge-row output{color:#e0eee5}
@@ -126,6 +169,9 @@
   #gif-editor .ge-segments .ge-segment:hover:not(:disabled){background:#30483d}
   #gif-editor .ge-segments .ge-segment[aria-pressed=true]{background:#355747;border-color:#b6dbc6;box-shadow:inset 0 0 0 1px #b6dbc6}
   #gif-editor .ge-segments .ge-segment[aria-pressed=true]>b{color:#e0eee5}
+  #gif-editor .ge-actions [data-ge="remove"]{background:#3b2730;border-color:#6d4253;color:#f4a8b9}
+  #gif-editor .ge-actions [data-ge="remove"]:hover:not(:disabled){background:#4a2f3a}
+  #gif-editor .ie-scroll{scrollbar-color:#486959 #23342c}
   .ge-track [data-ge=seek]:focus-visible,.ge-segment:focus-visible{outline-color:#e89bb0}
   .ge-time [data-ge=status]{color:#e89bb0}
 }

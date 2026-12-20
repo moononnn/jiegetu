@@ -33,6 +33,8 @@ type Clipboard struct {
 	MaxHistoryItems int      `json:"maxHistoryItems"`
 	MaxStorageBytes int64    `json:"maxStorageBytes"`
 	ExcludedApps    []string `json:"excludedApps"`
+	// StashEnabled 是「一摞」总开关；默认开，旧设置缺字段也按开。
+	StashEnabled bool `json:"stashEnabled"`
 }
 
 const (
@@ -69,6 +71,7 @@ func Defaults() Settings {
 			MaxHistoryItems: defaultMaxHistoryItems,
 			MaxStorageBytes: defaultMaxStorageBytes,
 			ExcludedApps:    []string{},
+			StashEnabled:    true,
 		},
 	}
 }
@@ -165,6 +168,9 @@ func normalizeClipboard(raw map[string]any) Clipboard {
 	}
 	if value, ok := raw["excludedApps"].([]any); ok {
 		next.ExcludedApps = normalizeApps(value)
+	}
+	if value, ok := raw["stashEnabled"].(bool); ok && !value {
+		next.StashEnabled = false
 	}
 	return next
 }

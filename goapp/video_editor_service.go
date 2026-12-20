@@ -96,7 +96,7 @@ func (s *webShell) openVideoEditor(original []byte, mimeType, extension string, 
 		TitleBarHeight:    40,
 		HideWindowButtons: true,
 		DisableMaximize:   true,
-		BackgroundColor:   "#f7faf6",
+		BackgroundColor:   "light-dark(#fbf8f2, #17231f)",
 		URL:               "/renderer/video-editor.html",
 		Page: mygo.PageOptions{
 			PreloadScript: webVideoEditorPreloadScript,

@@ -17,9 +17,9 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// 图片编辑窗：原版 `image-editor-window.html` 只负责画布和工具，主进程负责
-// 持有文档（裁好的原图）、开窗、收编辑结果、写盘或复制。编辑页的 DOM 一
-// 直留着，返回预览只是把窗口收起来。
+// 图片编辑窗：独立 `image-editor-window.html` 只负责画布和工具，主进程负责
+// 持有文档（裁好的原图）、开窗、收编辑结果、写盘或复制。点「编辑」后选区窗收起，
+// 编辑窗就是这一轮截图的唯一页面；关闭编辑窗等于退出这轮截图，不再回到框选页。
 
 type editorDoc struct {
 	token   string
@@ -30,9 +30,11 @@ type editorDoc struct {
 
 	win        *mygo.Window
 	ready      bool
-	inPreview  bool
 	renderLost atomic.Bool
 	done       chan struct{}
+
+	// stashItemID > 0 表示这扇编辑窗是从「一摞」的图片卡进来的，只存回那一项。
+	stashItemID int64
 
 	// segment 是当前这批分段导出；segmentMu 保护它整体（含在途写盘）。
 	segmentMu sync.Mutex
@@ -86,6 +88,13 @@ func (svc *selectionService) EditSource(rect frameRect, longToken, warning strin
 		shell.editor = nil
 		return editorSource{}, err
 	}
+	// 编辑窗已经接过这一轮：选区页立刻收起，不再留在下面等「返回预览」。
+	live.mu.Lock()
+	liveWin := live.win
+	live.mu.Unlock()
+	if liveWin != nil && !liveWin.IsDestroyed() {
+		liveWin.Hide()
+	}
 	return editorSource{Token: doc.token, Width: source.Bounds().Dx(), Height: source.Bounds().Dy()}, nil
 }
 
@@ -101,7 +110,6 @@ func (svc *selectionService) EditState(token, action string) (bool, error) {
 		if doc.win == nil {
 			return false, errors.New("编辑窗口已关闭")
 		}
-		doc.inPreview = false
 		doc.win.Show()
 		doc.win.Focus()
 		if shell.sel != nil && shell.sel.win != nil {
@@ -136,7 +144,7 @@ func (s *webShell) openEditorWindow(doc *editorDoc) error {
 		MinHeight:       480,
 		TitleBarStyle:   mygo.TitleBarHidden,
 		TitleBarHeight:  36,
-		BackgroundColor: "#f7faf6",
+		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
 		URL:             "/renderer/image-editor-window.html",
 		Page: mygo.PageOptions{
 			PreloadScript: nestedEscapePreload + "\n" + webEditorPreloadScript,
@@ -148,11 +156,21 @@ func (s *webShell) openEditorWindow(doc *editorDoc) error {
 	}
 	doc.win = win
 	win.OnClose(func(e *mygo.CloseEvent) {
-		// 关窗等同返回预览：窗口只收起，编辑草稿留着。
 		e.PreventDefault()
-		if s.editor == doc {
-			s.returnEditorToPreview(doc)
+		if s.editor != doc {
+			return
 		}
+		if doc.stashItemID > 0 {
+			s.cancelStashEditor(doc)
+			return
+		}
+		// 普通截图：原生 X 也只申请退出，由页面弹确认；不再回到选区预览页。
+		if page := doc.win.Page(); page != nil {
+			if err := editorCloseRequestEvent.EmitPage(page, struct{}{}); err == nil {
+				return
+			}
+		}
+		s.closeSelection("exit")
 	})
 	win.Page().OnRenderProcessGone(func(string) {
 		doc.renderLost.Store(true)
@@ -184,6 +202,9 @@ func (s *webShell) sendEditorOpen(doc *editorDoc) {
 		DataURL:        "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()),
 		Warning:        doc.warning,
 	}
+	if doc.stashItemID > 0 {
+		payload.Mode = "stash"
+	}
 	_ = editorOpenEvent.EmitPage(doc.win.Page(), payload)
 }
 
@@ -195,6 +216,57 @@ type editorOpenPayload struct {
 	RoundedDefault bool      `json:"roundedDefault"`
 	DataURL        string    `json:"dataUrl"`
 	Warning        string    `json:"warning"`
+	Mode           string    `json:"mode,omitempty"`
+}
+
+// openStashEditor 给「一摞」面板的图片卡开编辑窗：源图取自这一项，存回时替换该项。
+func (s *webShell) openStashEditor(id int64) error {
+	if s == nil || s.stash == nil {
+		return errors.New("一摞还没准备好")
+	}
+	if s.editor != nil {
+		return errors.New("编辑窗正在使用，先把它关掉")
+	}
+	data, err := s.stash.imageSnapshot(id)
+	if err != nil {
+		return err
+	}
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return errors.New("这张图读不出来了")
+	}
+	img := nrgbaOf(decoded)
+	// 从一摞打开的新文档：圆角初始值跟「默认圆角」设置走，和新建截图/新图的初始状态一致。
+	rounded := false
+	if s.profile != nil && s.profile.state.RoundedOutput {
+		rounded = true
+	}
+	doc := &editorDoc{
+		token:       newLeaseToken(),
+		source:      img,
+		rect:        img.Bounds(),
+		rounded:     rounded,
+		done:        make(chan struct{}),
+		stashItemID: id,
+	}
+	s.editor = doc
+	if err := openEditorWindowFunc(s, doc); err != nil {
+		s.editor = nil
+		return err
+	}
+	return nil
+}
+
+// cancelStashEditor 取消一摞的编辑：丢掉这次编辑稿，回到面板（那一项原样不动）。
+func (s *webShell) cancelStashEditor(doc *editorDoc) {
+	if doc == nil || doc.stashItemID <= 0 || s.editor != doc {
+		return
+	}
+	id := doc.stashItemID
+	s.closeEditor("stash-cancel")
+	if s.stash != nil {
+		s.stash.finishEditing(id)
+	}
 }
 
 // Ready 由编辑页在成功解码后调用；首次就绪前选区页要等这一步。
@@ -223,12 +295,21 @@ func (svc *editorService) OpenFailed(token, message string) (bool, error) {
 	if doc == nil || doc.token != token {
 		return false, nil
 	}
-	shell.closeEditor("open-failed")
+	if doc.stashItemID > 0 {
+		shell.cancelStashEditor(doc)
+	} else {
+		// 打开失败：把刚收起的选区页放回来，让她还能重试或直接复制。
+		if live := shell.sel; live != nil && live.win != nil && !live.win.IsDestroyed() {
+			live.win.Show()
+			live.win.Focus()
+		}
+		shell.closeEditor("open-failed")
+	}
 	shell.setStatus("编辑原图没能打开："+message, true)
 	return true, nil
 }
 
-// Close 返回预览：收起编辑窗，把缩略图交回选区页。
+// Close 是旧「返回预览」入口的收口：普通截图不再回选区页，直接结束这一轮（一摞仍回面板）。
 func (svc *editorService) Close(payload map[string]any) (bool, error) {
 	shell := svc.shell
 	doc := svc.doc()
@@ -240,7 +321,11 @@ func (svc *editorService) Close(payload map[string]any) (bool, error) {
 		return false, errors.New("编辑文档已失效")
 	}
 	defer shell.endSelectionCall()
-	shell.returnEditorToPreview(doc)
+	if doc.stashItemID > 0 {
+		shell.cancelStashEditor(doc)
+		return true, nil
+	}
+	shell.closeSelection("exit")
 	return true, nil
 }
 
@@ -269,6 +354,39 @@ func (svc *editorService) Commit(action string, edited map[string]any) (commitRe
 		return commitResult{}, errors.New("编辑结果解码失败")
 	}
 	img := nrgbaOf(decoded)
+	if action == "stash" {
+		if doc.stashItemID <= 0 {
+			return commitResult{}, errors.New("这一摞不在编辑状态")
+		}
+		if shell.stash == nil {
+			return commitResult{OK: false, Message: "这一摞还没准备好"}, nil
+		}
+		if err := shell.stash.replaceImage(doc.stashItemID, img); err != nil {
+			return commitResult{OK: false, Message: "存回一摞失败：" + err.Error()}, nil
+		}
+		id := doc.stashItemID
+		shell.closeEditor("stash-saved")
+		shell.stash.finishEditing(id)
+		return commitResult{OK: true, Copied: true, Message: "已存回这一摞"}, nil
+	}
+	// 一摞编辑窗里的「保存 / 另存」只写文件：不复制到剪贴板（免得把一摞的临时 Ctrl+V 和剪贴板历史搅乱），
+	// 也不改这一摞；存回一摞仍然走上面的「存回一摞」主按钮。
+	if doc.stashItemID > 0 && (action == "save" || action == "save-quick") {
+		id := doc.stashItemID
+		path, canceled, err := shell.saveImageTo(img, action == "save", doc.win, func() bool { return shell.editor == doc })
+		if err != nil {
+			return commitResult{OK: false, Message: "保存失败：" + err.Error()}, nil
+		}
+		if canceled {
+			return commitResult{Canceled: true, Message: "已取消保存，编辑保留，可重新保存"}, nil
+		}
+		shell.lastFile = path
+		shell.closeEditor("stash-saved-file")
+		if shell.stash != nil {
+			shell.stash.finishEditing(id)
+		}
+		return commitResult{OK: true, Saved: true, File: path, Message: "已保存到 " + path}, nil
+	}
 	if action == "copy" {
 		if err := shell.copyImageToClipboard(img); err != nil {
 			return commitResult{OK: false, Message: "复制失败：" + err.Error()}, nil
@@ -308,6 +426,10 @@ func (svc *editorService) RequestExit(token, source string) (bool, error) {
 		return false, errors.New("编辑文档已失效")
 	}
 	defer svc.shell.endSelectionCall()
+	if doc.stashItemID > 0 {
+		svc.shell.cancelStashEditor(doc)
+		return true, nil
+	}
 	if !svc.shell.askExit(doc.win, source) || svc.doc() != doc {
 		return false, nil
 	}
@@ -631,27 +753,7 @@ func jsonInt(value any) int {
 	}
 }
 
-// returnEditorToPreview 收起编辑窗、恢复选区窗，并把缩略图交给选区页。
-func (s *webShell) returnEditorToPreview(doc *editorDoc) {
-	if doc == nil {
-		return
-	}
-	doc.inPreview = true
-	if doc.win != nil {
-		doc.win.Hide()
-	}
-	if s.sel != nil && s.sel.win != nil {
-		s.sel.win.Show()
-		s.sel.win.Focus()
-	}
-	_ = editorPreviewEvent.EmitPage(s.selWindowPage(), editorPreviewPayload{
-		Token:      doc.token,
-		Thumbnail:  "",
-		OutputSize: rectSizeOf(doc.source),
-	})
-}
-
-// closeEditor 销毁编辑窗并清文档；不触发返回预览。
+// closeEditor 销毁编辑窗并清文档。
 func (s *webShell) closeEditor(reason string) {
 	doc := s.editor
 	if doc == nil {
@@ -674,24 +776,6 @@ func releaseEditor(doc *editorDoc) {
 			close(doc.done)
 		}
 	}
-}
-
-type editorPreviewPayload struct {
-	Token      string   `json:"token"`
-	Thumbnail  string   `json:"thumbnail"`
-	OutputSize sizeRect `json:"outputSize"`
-}
-
-type sizeRect struct {
-	Width  int `json:"width"`
-	Height int `json:"height"`
-}
-
-func rectSizeOf(img *image.NRGBA) sizeRect {
-	if img == nil {
-		return sizeRect{}
-	}
-	return sizeRect{Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}
 }
 
 // nrgbaOf 把任意解码结果转成 NRGBA 副本。
@@ -723,8 +807,8 @@ func (s *webShell) selWindowPage() *mygo.Page {
 }
 
 var (
-	editorOpenEvent    = mygo.NewEvent[editorOpenPayload]("shot:editor-open")
-	editorPreviewEvent = mygo.NewEvent[editorPreviewPayload]("shot:editor-preview")
+	editorOpenEvent         = mygo.NewEvent[editorOpenPayload]("shot:editor-open")
+	editorCloseRequestEvent = mygo.NewEvent[struct{}]("shot:editor-close-requested")
 )
 
 var _ = fmt.Sprintf

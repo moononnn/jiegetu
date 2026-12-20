@@ -19,6 +19,7 @@ func baselineDefaults() Settings {
 			MaxHistoryItems: 1000,
 			MaxStorageBytes: 2 * 1024 * 1024 * 1024,
 			ExcludedApps:    []string{},
+			StashEnabled:    true,
 		},
 	}
 }
@@ -37,6 +38,24 @@ func TestDefaults(t *testing.T) {
 	}
 	if got.Clipboard.ExcludedApps == nil || second.Clipboard.ExcludedApps == nil {
 		t.Fatal("默认排除名单必须是非 nil 空切片")
+	}
+}
+
+func TestStashEnabledDefaultsOnAndKeepsExplicitOff(t *testing.T) {
+	if !Defaults().Clipboard.StashEnabled {
+		t.Fatal("一摞默认应开启")
+	}
+	on := DecodeLegacy([]byte(`{"clipboard":{"enabled":true}}`))
+	if !on.Clipboard.StashEnabled {
+		t.Fatalf("缺 stashEnabled 字段应按默认开：%+v", on.Clipboard)
+	}
+	off := DecodeLegacy([]byte(`{"clipboard":{"stashEnabled":false}}`))
+	if off.Clipboard.StashEnabled {
+		t.Fatalf("显式关掉应保留：%+v", off.Clipboard)
+	}
+	bad := DecodeLegacy([]byte(`{"clipboard":{"stashEnabled":"no"}}`))
+	if !bad.Clipboard.StashEnabled {
+		t.Fatalf("类型错应回默认开：%+v", bad.Clipboard)
 	}
 }
 
@@ -189,6 +208,7 @@ func TestDecodeLegacyValidFull(t *testing.T) {
 			MaxHistoryItems: 200,
 			MaxStorageBytes: 1 << 30,
 			ExcludedApps:    []string{"Chrome.exe", "WeChat", "钉钉"},
+			StashEnabled:    true,
 		},
 	}
 	if got := DecodeLegacy([]byte(legacyFullJSON)); !reflect.DeepEqual(got, want) {
@@ -216,6 +236,7 @@ func legacyBaseWant() Settings {
 			MaxHistoryItems: 500,
 			MaxStorageBytes: 1 << 30,
 			ExcludedApps:    []string{"Chrome.exe"},
+			StashEnabled:    true,
 		},
 	}
 }

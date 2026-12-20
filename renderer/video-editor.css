@@ -131,4 +131,49 @@ footer button{min-height:32px}
 #close-confirm h2{margin:0 0 6px;font-size:17px}#close-confirm p{margin:0;color:var(--muted)}
 .confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 #discard-video{background:#f8e7eb;border-color:#ebc9d4;color:#85465c}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #17231f;
+    --surface: #202f29;
+    --ink: #e0eee5;
+    --muted: #acbfb4;
+    --mint: #7cc3a1;
+    --mint-deep: #b6dbc6;
+    --mint-wash: #26362f;
+    --mint-line: #486959;
+    --line: #405d4e;
+    --line-soft: #2c4036;
+    --hover: #30483d;
+    --pink: #f4a8b9;
+    --pink-soft: #3b2730;
+    --pink-line: #6d4253;
+    --focus: #f4a8b9;
+    --rail: #2b4038;
+    --keep: #355747;
+    --play: #e0eee5;
+  }
+  .stage, #video { background: #12201b; }
+  .tray { box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+  .icon { background: #26362f; }
+  .tick { background: #486959; }
+  .tick.major { background: #5a7b69; }
+  .rail { box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35); }
+  .rail-keep { box-shadow: inset 0 -1px 0 #4f7a65; }
+  .cut-block { background: repeating-linear-gradient(135deg, #f4a8b91f 0 1.5px, transparent 1.5px 6px), var(--pink-soft); }
+  .rail-draft { background: repeating-linear-gradient(135deg, #7cc3a11f 0 1.5px, transparent 1.5px 6px), var(--surface); }
+  .playhead-knob { box-shadow: 0 0 0 2px var(--surface), 0 1px 2px rgba(0, 0, 0, .4); }
+  .handle::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 1px 1px rgba(0, 0, 0, .3); }
+  .handle.draft::before { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 1px 1px rgba(0, 0, 0, .3); }
+  .handle:hover::before, .handle:focus-visible::before,
+  .handle.draft:hover::before, .handle.draft:focus-visible::before { background: #30483d; }
+  #confirm-cut { background: var(--pink-soft); border-color: var(--pink-line); color: var(--pink); }
+  #confirm-cut:hover:not(:disabled) { background: #4a2f3a; }
+  #save { color: #17231f; }
+  #close-confirm { border-color: #486959; background: var(--surface); color: var(--ink); box-shadow: 0 10px 28px rgba(0, 0, 0, .45); }
+  #close-confirm::backdrop { background: rgba(0, 0, 0, .5); }
+  #discard-video { background: #3b2730; border-color: #6d4253; color: #f4a8b9; }
+}
+
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

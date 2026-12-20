@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self' blob:; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
-<title>截个图</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="theme.css">
-<script src="shot-control.js" defer></script>
+<title>截个图</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="theme.css">
+<script src="tooltip.js" defer></script><script src="shot-control.js" defer></script>
 </head>
 <body class="settings-page">
 <header id="titlebar" class="titlebar">
 <h1><img class="app-icon" src="../assets/app-icon.png" alt="" draggable="false">截个图</h1>
 <div class="window-controls" aria-label="窗口控制">
-<button id="window-minimize" class="window-button" type="button" aria-label="最小化" title="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
-<button id="window-maximize" class="window-button" type="button" aria-label="最大化" title="最大化"><svg id="window-maximize-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg><svg id="window-restore-icon" viewBox="0 0 16 16" aria-hidden="true" hidden><path d="M5.5 5.5v-3h8v8h-3"/><rect x="2.5" y="5.5" width="8" height="8" rx=".5"/></svg></button>
+<button id="window-minimize" class="window-button" type="button" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+<button id="window-maximize" class="window-button" type="button" aria-label="最大化"><svg id="window-maximize-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg><svg id="window-restore-icon" viewBox="0 0 16 16" aria-hidden="true" hidden><path d="M5.5 5.5v-3h8v8h-3"/><rect x="2.5" y="5.5" width="8" height="8" rx=".5"/></svg></button>
 <button id="window-close" class="window-button" type="button" aria-label="关闭窗口，回到托盘" title="关闭窗口（回到托盘，继续运行）"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
 </div>
 </header>
@@ -103,6 +103,10 @@
 <div class="pref-row">
 <div class="pref-text"><strong>记录剪贴板历史</strong><span>在本机保存复制过的文字、图片和文件路径，不上传</span></div>
 <button id="clipboard-enabled" class="switch" type="button" role="switch" aria-checked="false" aria-label="记录剪贴板历史"><span aria-hidden="true"></span></button>
+</div>
+<div class="pref-row">
+<div class="pref-text"><strong>一摞</strong><span>连续复制的文字、图片自动攒成一摞，按 Ctrl+V 弹面板挑着贴</span></div>
+<button id="stash-enabled" class="switch" type="button" role="switch" aria-checked="true" aria-label="一摞"><span aria-hidden="true"></span></button>
 </div>
 <div class="pref-row">
 <div class="pref-text"><strong>剪贴板历史</strong><span id="clipboard-phase">记录未开启</span></div>

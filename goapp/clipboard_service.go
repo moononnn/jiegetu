@@ -72,15 +72,44 @@ type clipRow struct {
 	Animation    bool     `json:"animation,omitempty"`
 	MissingFiles []string `json:"missingFiles,omitempty"`
 	UsingBackup  bool     `json:"usingBackup,omitempty"`
+	// 这条历史属于哪一摞（最近的一摞）、排第几；不在摞里就省略。
+	StashID    int64 `json:"stashId,omitempty"`
+	StashPos   int   `json:"stashPos,omitempty"`
+	StashCount int   `json:"stashCount,omitempty"`
+}
+
+// clipStashMember 是一摞里的成员（对应一条历史）；HistoryID 为 0 表示历史里已被删除。
+type clipStashMember struct {
+	Kind      string   `json:"kind"`
+	Preview   string   `json:"preview,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Files     []string `json:"files,omitempty"`
+	HistoryID int64    `json:"historyId,omitempty"`
+	Deleted   bool     `json:"deleted,omitempty"`
+	ThumbHash string   `json:"thumbHash,omitempty"`
+	Width     int64    `json:"width,omitempty"`
+	Height    int64    `json:"height,omitempty"`
+}
+
+// clipStashGroup 是「一摞」分类里的一行。
+type clipStashGroup struct {
+	ID        int64             `json:"id"`
+	CreatedAt int64             `json:"createdAt"`
+	UpdatedAt int64             `json:"updatedAt"`
+	Summary   string            `json:"summary"`
+	Count     int               `json:"count"`
+	Missing   int               `json:"missing,omitempty"`
+	Members   []clipStashMember `json:"members"`
 }
 
 type clipListResult struct {
-	Rows     []clipRow `json:"rows"`
-	Total    int64     `json:"total"`
-	Page     int       `json:"page"`
-	PageSize int       `json:"pageSize"`
-	Pages    int       `json:"pages"`
-	Offset   int       `json:"offset"`
+	Rows     []clipRow        `json:"rows"`
+	Stashes  []clipStashGroup `json:"stashes,omitempty"`
+	Total    int64            `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"pageSize"`
+	Pages    int              `json:"pages"`
+	Offset   int              `json:"offset"`
 }
 
 type clipSettings struct {
@@ -89,6 +118,7 @@ type clipSettings struct {
 	Hotkey          string   `json:"hotkey"`
 	WallHotkey      string   `json:"wallHotkey"`
 	PauseFullscreen bool     `json:"pauseFullscreen"`
+	StashEnabled    bool     `json:"stashEnabled"`
 	RetentionDays   int      `json:"retentionDays"`
 	MaxHistoryItems int      `json:"maxHistoryItems"`
 	MaxStorageBytes int64    `json:"maxStorageBytes"`
@@ -476,6 +506,7 @@ func clipSettingsOf(c settings.Clipboard) clipSettings {
 		Hotkey:          c.Hotkey,
 		WallHotkey:      c.WallHotkey,
 		PauseFullscreen: c.PauseFullscreen,
+		StashEnabled:    c.StashEnabled,
 		RetentionDays:   c.RetentionDays,
 		MaxHistoryItems: c.MaxHistoryItems,
 		MaxStorageBytes: c.MaxStorageBytes,
@@ -610,7 +641,7 @@ func clipResumePayload(payload map[string]any) (*clipResume, error) {
 		}
 	}
 	tab, ok := clipString(obj["tab"])
-	if !ok || (tab != "history" && tab != "favorite" && tab != "groups" && tab != "panel") {
+	if !ok || (tab != "history" && tab != "favorite" && tab != "groups" && tab != "panel" && tab != "stash") {
 		return nil, errors.New("恢复位置无效")
 	}
 	page, ok := clipInt64(obj["page"])
@@ -683,6 +714,7 @@ func (svc *clipboardService) queryRow(ctx context.Context, id int64) (*store.His
 		return nil, fmt.Errorf("读取历史失败：%w", err)
 	}
 	row.Kind = kind
+	row.ContentKey = contentKey
 	row.Source = source
 	row.SourcePath = sourcePath
 	row.Text = text
@@ -787,6 +819,13 @@ func (svc *clipboardService) List(payload map[string]any) (clipListResult, error
 	favorite, _ := clipBool(payload["favorite"])
 	page, _ := clipInt64(payload["page"])
 	pageSize, _ := clipInt64(payload["pageSize"])
+	// 「一摞」分类不是历史单条，改查摞记录；开关关着就当作没有。
+	if kind == "stash" {
+		if !svc.clipboardSettings().StashEnabled {
+			return clipListResult{Rows: []clipRow{}, Stashes: []clipStashGroup{}, Page: 1, PageSize: 50, Pages: 1}, nil
+		}
+		return svc.listStashes(context.Background(), query, int(page), int(pageSize))
+	}
 	result, err := st.ListTextHistory(context.Background(), store.ListFilter{
 		Query: query, Kind: kind, Source: source, Tag: tag, Favorite: favorite,
 		Page: int(page), PageSize: int(pageSize),
@@ -794,17 +833,70 @@ func (svc *clipboardService) List(payload map[string]any) (clipListResult, error
 	if err != nil {
 		return clipListResult{}, err
 	}
+	index, _ := st.StashIndex(context.Background())
+	stashOn := svc.clipboardSettings().StashEnabled
 	rows := make([]clipRow, 0, len(result.Rows))
 	for i := range result.Rows {
 		row := clipRowOf(&result.Rows[i])
 		if _, ok := clipboard.GifFileOf(row.Files); ok {
 			row.Animation = true
 		}
+		if stashOn {
+			asset := ""
+			if result.Rows[i].AssetHash != nil {
+				asset = *result.Rows[i].AssetHash
+			}
+			if ref, ok := index.Lookup(result.Rows[i].ContentKey, asset); ok {
+				row.StashID, row.StashPos, row.StashCount = ref.GroupID, ref.Pos, ref.Count
+			}
+		}
 		rows = append(rows, row)
 	}
 	return clipListResult{
 		Rows: rows, Total: result.Total, Page: result.Page,
 		PageSize: result.PageSize, Pages: result.Pages, Offset: result.Offset,
+	}, nil
+}
+
+// listStashes 列出摞记录：成员补上对应历史行的信息，找不到历史行的标成已删除。
+func (svc *clipboardService) listStashes(ctx context.Context, query string, page, pageSize int) (clipListResult, error) {
+	st, err := svc.db()
+	if err != nil {
+		return clipListResult{}, err
+	}
+	res, err := st.ListStashGroups(ctx, store.StashListFilter{Query: query, Page: page, PageSize: pageSize})
+	if err != nil {
+		return clipListResult{}, err
+	}
+	groups := make([]clipStashGroup, 0, len(res.Rows))
+	for _, g := range res.Rows {
+		view := clipStashGroup{ID: g.ID, CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt, Summary: g.Summary, Count: len(g.Members), Members: make([]clipStashMember, 0, len(g.Members))}
+		for _, m := range g.Members {
+			mv := clipStashMember{Kind: m.Kind, Preview: m.Preview}
+			row, err := st.HistoryByAssetOrKey(ctx, m.Asset, m.Key)
+			if err == nil && row != nil {
+				mv.HistoryID = row.ID
+				mv.Kind = row.Kind
+				if row.Preview != "" {
+					mv.Preview = row.Preview
+				}
+				mv.Text = row.Text
+				mv.Files = append([]string(nil), row.Files...)
+				if row.ThumbHash != nil {
+					mv.ThumbHash = *row.ThumbHash
+				}
+				mv.Width, mv.Height = row.Width, row.Height
+			} else {
+				mv.Deleted = true
+				view.Missing++
+			}
+			view.Members = append(view.Members, mv)
+		}
+		groups = append(groups, view)
+	}
+	return clipListResult{
+		Rows: []clipRow{}, Stashes: groups, Total: res.Total, Page: res.Page,
+		PageSize: res.PageSize, Pages: res.Pages, Offset: res.Offset,
 	}, nil
 }
 
@@ -1305,6 +1397,7 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 			return clipCopyResult{}, err
 		}
 		svc.touch(ctx, id)
+		svc.noteStashHistoryCopy(ctx, id)
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsGif: true}, nil
 	}
@@ -1322,6 +1415,7 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 			return clipCopyResult{}, err
 		}
 		svc.touch(ctx, id)
+		svc.noteStashHistoryCopy(ctx, id)
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsImage: true}, nil
 	}
@@ -1333,8 +1427,33 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 		return clipCopyResult{}, err
 	}
 	svc.touch(ctx, id)
+	svc.noteStashHistoryCopy(ctx, id)
 	svc.emitState()
 	return clipCopyResult{OK: true, Copied: true}, nil
+}
+
+// noteStashHistoryCopy 用户在剪贴板历史面板里主动复制（或粘贴）了一条记录：
+// 和别的程序里 Ctrl+C 一样算人手复制，这条也进一摞。
+// 本工具自己的内部写入（一摞粘贴、编辑存回等）不走 copyOne，不会误进。
+// 成员引用直接用这条历史的内容键，摞里点开时能按它找回原记录。
+func (svc *clipboardService) noteStashHistoryCopy(ctx context.Context, id int64) {
+	if svc == nil || svc.shell == nil || svc.shell.stash == nil {
+		return
+	}
+	st, err := svc.db()
+	if err != nil {
+		return
+	}
+	content, err := st.ContentOf(ctx, id)
+	if err != nil {
+		return
+	}
+	item, ok := stashItemFromParts(content.Parts)
+	if !ok {
+		return
+	}
+	item.Key = content.Key
+	svc.shell.stash.observeUserCopy(item)
 }
 
 func clipMultiCopyDir() (string, error) {
@@ -1474,6 +1593,106 @@ func (svc *clipboardService) Paste(payload map[string]any) (clipCopyResult, erro
 	return result, nil
 }
 
+// —— 一摞记录 ——
+
+// ActivateStash 把历史里的一条摞记录恢复成当前一摞（随时可按 Ctrl+V 弹出面板来贴）。
+// 已删除的成员跳过；窗口收起并把焦点还给呼出前的窗口。
+func (svc *clipboardService) ActivateStash(payload map[string]any) (clipCopyResult, error) {
+	if err := svc.authorize(payload, true); err != nil {
+		return clipCopyResult{}, err
+	}
+	id, err := clipIDPayload(payload, "id")
+	if err != nil {
+		return clipCopyResult{}, err
+	}
+	ctx := context.Background()
+	st, err := svc.db()
+	if err != nil {
+		return clipCopyResult{}, err
+	}
+	group, err := st.GetStashGroup(ctx, id)
+	if err != nil {
+		return clipCopyResult{}, err
+	}
+	if group == nil {
+		return clipCopyResult{}, errors.New("这一摞记录已经不在了")
+	}
+	if !svc.clipboardSettings().StashEnabled {
+		return clipCopyResult{}, errors.New("一摞功能已关闭，可在设置里重新打开")
+	}
+	shell := svc.shell
+	if shell == nil || shell.stash == nil {
+		return clipCopyResult{}, errors.New("一摞还没准备好")
+	}
+	items := make([]*stashItem, 0, len(group.Members))
+	missing := 0
+	for _, member := range group.Members {
+		row, err := st.HistoryByAssetOrKey(ctx, member.Asset, member.Key)
+		if err != nil || row == nil {
+			missing++
+			continue
+		}
+		parts, err := svc.contentParts(ctx, row.ID)
+		if err != nil || len(parts) == 0 {
+			missing++
+			continue
+		}
+		item, ok := stashItemFromParts(parts)
+		if !ok {
+			missing++
+			continue
+		}
+		item.Key = member.Key
+		item.Asset = member.Asset
+		fillStashItemRefs(&item)
+		items = append(items, &item)
+	}
+	if len(items) == 0 {
+		return clipCopyResult{}, errors.New("这一摞的内容都已经不在历史里了")
+	}
+	if err := shell.stash.activate(items, group.ID); err != nil {
+		return clipCopyResult{}, err
+	}
+	// 激活完就收起剪贴板窗，把焦点还给呼出前的窗口；接下来随时按 Ctrl+V 弹一摞面板。
+	target := shell.clipboardPasteTarget()
+	_ = svc.hideWindow()
+	if target.hwnd > 0 && target.pid > 0 {
+		if helper := svc.currentRecorder(); helper != nil {
+			_, _ = helper.send(map[string]any{"cmd": "focus", "hwnd": target.hwnd, "pid": target.pid})
+		}
+	}
+	message := ""
+	if missing > 0 {
+		message = fmt.Sprintf("有 %d 项已经不在历史里了，已跳过", missing)
+	}
+	return clipCopyResult{OK: true, Message: message}, nil
+}
+
+// RemoveStash 只删这条摞记录，里面的单条历史不动。
+func (svc *clipboardService) RemoveStash(payload map[string]any) (clipOK, error) {
+	if err := svc.authorize(payload, true); err != nil {
+		return clipOK{}, err
+	}
+	id, err := clipIDPayload(payload, "id")
+	if err != nil {
+		return clipOK{}, err
+	}
+	st, err := svc.db()
+	if err != nil {
+		return clipOK{}, err
+	}
+	ok, err := st.DeleteStashGroup(context.Background(), id)
+	if err != nil {
+		return clipOK{}, err
+	}
+	if !ok {
+		return clipOK{}, errors.New("这一摞记录已经不在了")
+	}
+	svc.bumpRevision()
+	svc.emitState()
+	return clipOK{OK: true}, nil
+}
+
 func clipInt64Slice(value any) ([]int64, bool) {
 	items, ok := value.([]any)
 	if !ok {
@@ -1585,10 +1804,16 @@ func (svc *clipboardService) SetText(payload map[string]any) (*clipRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := st.SetText(context.Background(), id, value); err != nil {
+	ctx := context.Background()
+	beforeRow, _ := svc.queryRow(ctx, id)
+	if err := st.SetText(ctx, id, value); err != nil {
 		return nil, err
 	}
-	after, err := svc.getRow(context.Background(), id)
+	// 改文字会换内容键：把摞记录里指向旧键的成员改到新键，不然一摞里那项会变成已删。
+	if afterRow, _ := svc.queryRow(ctx, id); beforeRow != nil && afterRow != nil && beforeRow.ContentKey != afterRow.ContentKey {
+		_ = st.RewriteStashMemberKey(ctx, beforeRow.ContentKey, afterRow.ContentKey, afterRow.Preview)
+	}
+	after, err := svc.getRow(ctx, id)
 	if err != nil {
 		return nil, err
 	}

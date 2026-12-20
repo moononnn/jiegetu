@@ -1,0 +1,25 @@
+:root{--bg:#fbf8f2;--surface:#fffdf8;--ink:#2f3a34;--muted:#6d7d73;--mint:#eaf2ec;--mint-line:#b5d9c4;--primary:#4f8f77;--primary-hover:#3f7561;--on-primary:#fffdf8;--edge:#e3dccd;--focus:#d98aa0;--shadow:0 10px 28px rgba(47,58,52,.16);--field:#fffdf8;--placeholder:#9a9c8e}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;user-select:none}
+body{color:var(--ink);font:13px/1.45 'Microsoft YaHei UI',system-ui,sans-serif}
+#text-editor{width:100%;height:100%;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--bg);border:1px solid var(--edge);border-radius:14px;box-shadow:var(--shadow);cursor:default}
+.editor-head{flex:none;height:32px;display:flex;align-items:center;justify-content:space-between;gap:8px;--app-region:drag}
+.editor-head strong{padding-left:4px;font-size:13px;font-weight:600}
+button{--app-region:no-drag;font:inherit;color:var(--ink);border:1px solid transparent;border-radius:8px;background:transparent;cursor:pointer}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+button:disabled{opacity:.5;cursor:default}
+#close{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border-radius:8px;font-size:14px;line-height:1;color:var(--muted)}
+#close:hover:not(:disabled){background:var(--mint);color:var(--ink)}
+#text{flex:1;min-height:0;width:100%;padding:10px 12px;border:1px solid var(--edge);border-radius:10px;outline:none;background:var(--field);color:var(--ink);font:13px/1.55 'Microsoft YaHei UI',system-ui,sans-serif;resize:none;user-select:text;white-space:pre-wrap;word-break:break-word;scrollbar-width:thin;scrollbar-color:#c6d4ca transparent;--app-region:no-drag}
+#text:focus{border-color:var(--mint-line)}
+#text::placeholder{color:var(--placeholder)}
+#text:disabled{opacity:.7}
+.editor-foot{flex:none;display:flex;flex-direction:column;gap:6px}
+#status{font-size:12px;line-height:1.4;color:var(--muted)}
+.actions{display:flex;gap:8px;height:34px}
+#save{flex:1.5;min-height:34px;background:var(--primary);border-color:var(--primary);color:var(--on-primary);white-space:nowrap}
+#save:hover:not(:disabled){background:var(--primary-hover)}
+#save:active:not(:disabled){background:#35654f;border-color:#35654f}
+#cancel{flex:1;min-height:34px;border-color:var(--edge);color:var(--muted);white-space:nowrap}
+#cancel:hover:not(:disabled){background:var(--mint)}

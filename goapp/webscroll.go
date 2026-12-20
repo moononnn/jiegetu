@@ -34,6 +34,8 @@ const (
 	scrollPreviewMaxW    = 1000
 	scrollPreviewMaxH    = 800
 	scrollSampleMaxBytes = 64 * 1024 * 1024
+	// 启动长截图时等选区页 startScrollCapture() 的最长时限；页面答应了却没动静不能一直挂着。
+	scrollStartTimeout = 20 * time.Second
 
 	// 浮条进度负载的边界，对齐原版 main/scrolling.cjs 的预览与参照限制。
 	scrollMaxHeight          = 30_000
@@ -389,10 +391,20 @@ func (svc *selectionService) BeginScroll(rect frameRect, innerW, innerH float64)
 	}
 	diag.Record("scroll-start", map[string]any{"width": pixels.Dx(), "height": pixels.Dy(), "bar": barMode})
 	if win != nil {
-		if _, err := win.Page().Eval("window.startScrollCapture()"); err != nil {
-			shell.closeScroll("start-failed")
-			shell.restoreSelectionWindow()
+		ctx, cancel := context.WithTimeout(context.Background(), scrollStartTimeout)
+		_, err := win.Page().EvalContext(ctx, "window.startScrollCapture()")
+		cancel()
+		if err != nil {
+			shell.abortScrollSession(session, "start-failed")
+			if errors.Is(err, context.DeadlineExceeded) {
+				return false, errors.New("长截图启动超时，请重新框选重试")
+			}
 			return false, fmt.Errorf("长截图没能开始：%w", err)
+		}
+		// 启动途中被取消（右键、Ctrl+Alt+Esc、拓扑变化等）时如实回“没有开始”：
+		// 选区页据此把提交锁还回去，不能停在「正在开启长截图」上。
+		if shell.scroll != session {
+			return false, nil
 		}
 	}
 	return true, nil
@@ -871,7 +883,15 @@ func (s *webShell) abortScrollSession(session *webScrollSession, reason string) 
 	token := session.token
 	s.closeScroll(reason)
 	s.restoreSelectionWindow()
-	_ = scrollAbortEvent.EmitPage(s.selWindowPage(), token)
+	page := s.selWindowPage()
+	_ = scrollAbortEvent.EmitPage(page, token)
+	// 选区页在长截图开始前就把 committing 置上了。取消后主进程把窗亮回来，
+	// 必须同时给一条 ok:false 的结束消息：页面收到才会交回提交锁、把按钮和滚轮放开，
+	// 否则整屏只剩一张点不动的选区画面（「正在开启长截图」一直不消失）。
+	_ = scrollCompleteEvent.EmitPage(page, scrollCompletePayload{
+		OK:      false,
+		Message: "长截图已停止，未保存或复制。可继续框选或再试长截图。",
+	})
 }
 
 // —— 窗口与桥 ——

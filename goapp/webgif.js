@@ -23,6 +23,7 @@
   window.gifRecorder = {
     ready: () => call('gifrec.Ready'),
     action: (action) => call('gifrec.Action', String(action ?? '')),
+    previewReady: () => call('gifrec.Action', 'preview-ready'),
     edit: (action, payload) => {
       const request = payload && typeof payload === 'object' ? { ...payload } : {};
       if (action === 'frame' && request.rgba) request.rgba = toBase64(request.rgba);

@@ -95,6 +95,8 @@
       paste: Boolean(options && options.paste),
     }),
     paste: id => call('clipboard.Paste', { id }),
+    activateStash: id => call('clipboard.ActivateStash', { id }),
+    removeStash: id => call('clipboard.RemoveStash', { id }),
     favorite: (id, value) => call('clipboard.Favorite', { id, value: value === true }),
     pinned: (id, value) => call('clipboard.Pinned', { id, value: value === true }),
     note: (id, text) => call('clipboard.Note', { id, text: String(text ?? '') }),

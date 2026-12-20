@@ -24,7 +24,7 @@ import (
 // appVersion 是当前运行的版本号。默认值跟仓库 package.json 的 version 保持一致
 // （update_service_test.go 会核对）；打包时 build-portable.ps1 用 -X main.appVersion=...
 // 把同一个号注入进来。
-var appVersion = "0.98.0"
+var appVersion = "0.99.0"
 
 const (
 	// 不用 GitHub API：匿名调用每小时只有 60 次，挂共享代理时经常被同一个出口 IP 耗光（实测 403）。

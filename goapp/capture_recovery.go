@@ -96,7 +96,7 @@ func (s *webShell) recoverCapture(live *webSelectionSession) bool {
 		l.mu.Unlock()
 	}()
 	win, script := live.window(), selectionHealth
-	if doc != nil && !doc.inPreview {
+	if doc != nil {
 		win, script = doc.win, editorHealth
 	}
 	current := func() bool {
@@ -110,7 +110,7 @@ func (s *webShell) recoverCapture(live *webSelectionSession) bool {
 		if live.closed || live.committing || !live.revealed {
 			return false
 		}
-		if doc != nil && !doc.inPreview {
+		if doc != nil {
 			return script == editorHealth && doc.win == win
 		}
 		return script == selectionHealth && live.win == win

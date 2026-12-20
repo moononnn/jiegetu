@@ -12,6 +12,7 @@
   // 宿主自己的显示状态：'long-result' 的文档默认预览，其它文档就是原来的编辑页。
   // 同 token 重开/唤回不再覆盖这里，草稿和当前模式都留在本页。
   let presentation = '';
+  let mode = '';
   let exiting = false;
   let busy = false;
 
@@ -31,6 +32,7 @@
   });
 
   const isLongResult = () => presentation === 'long-result';
+  const isStash = () => mode === 'stash';
   // 只读诊断：给隐藏窗口验收核对批注与关系当前状态；不暴露任何可写接口。
   window.__imageEditorDebug = () => editor.debug();
 
@@ -49,10 +51,53 @@
     if (editButton) editButton.hidden = !preview;
   }
 
+  // 从「一摞」图片卡进来的编辑窗：保留圆角勾选与「保存 / 另存…」（只写文件，不复制到剪贴板），
+  // 不叫「保存并复制 / 另存并复制」，也不改这一摞；主按钮「复制」改成「存回一摞」。
+  function applyStashChrome() {
+    const backButton = root.querySelector('[data-action="close"]');
+    if (!isStash()) {
+      // 普通截图编辑窗就是这轮截图的唯一页面：返回/关闭即申请退出，不再回到带「重新框选」的框选页。
+      if (!isLongResult() && backButton) {
+        backButton.textContent = '‹ 关闭';
+        backButton.title = '关闭编辑并结束这轮截图；未保存的改动会先确认';
+      }
+      return;
+    }
+    const segmentsButton = root.querySelector('[data-action="segments"]');
+    if (segmentsButton) { segmentsButton.hidden = true; segmentsButton.style.display = 'none'; }
+    const roundedButton = root.querySelector('[data-action="rounded"]');
+    if (roundedButton) {
+      roundedButton.hidden = false; roundedButton.style.display = '';
+      roundedButton.title = '勾上后，画面和保存/另存的图片四角透明；裁切后的新边也自动带圆角；存回一摞也带圆角';
+    }
+    const saveAsButton = root.querySelector('[data-action="save-as"]');
+    if (saveAsButton) {
+      saveAsButton.hidden = false; saveAsButton.style.display = '';
+      saveAsButton.textContent = '另存…';
+      saveAsButton.title = '把这一张另存到指定位置；只保存文件，不复制到剪贴板，也不改这一摞';
+    }
+    const saveButton = root.querySelector('[data-action="save"]');
+    if (saveButton) {
+      saveButton.hidden = false; saveButton.style.display = '';
+      saveButton.textContent = '保存';
+      saveButton.title = '保存到设置的文件夹；只保存文件，不复制到剪贴板，也不改这一摞';
+    }
+    const copyButton = root.querySelector('[data-action="copy"]');
+    if (copyButton) {
+      copyButton.textContent = '存回一摞';
+      copyButton.title = '把编辑好的这一张存回这一摞，回到面板后可和其他内容一起粘贴';
+    }
+    if (backButton) {
+      backButton.textContent = '‹ 取消';
+      backButton.title = '放弃这次编辑，回到这一摞；这一项原样不变';
+    }
+  }
+
   function enterPreview() {
     if (!isLongResult()) {
-      // 普通编辑窗：仍是原来的「返回预览」——收起本窗、回到原选区页。
-      editor.close();
+      // 一摞：关闭编辑窗回到面板；普通截图：该页已取代选区页，关闭前走退出确认。
+      if (isStash()) { editor.close(); return false; }
+      void requestExit('close-request');
       return false;
     }
     if (editor.setPreviewMode(true) !== true) {
@@ -76,14 +121,18 @@
     busy = true;
     try {
       editor.setBusy(true);
-      setStatus(action === 'copy' ? '正在复制…' : action === 'save' ? '正在另存并复制…' : '正在保存并复制…');
+      const commitAction = isStash() && action === 'copy' ? 'stash' : action;
+      const stashFileSave = isStash() && (action === 'save' || action === 'save-quick');
+      setStatus(commitAction === 'stash' ? '正在存回一摞…'
+        : stashFileSave ? (action === 'save' ? '正在另存…' : '正在保存…')
+          : action === 'copy' ? '正在复制…' : action === 'save' ? '正在另存并复制…' : '正在保存并复制…');
       // 三个动作共用同一条合成出口：写盘与发布用同一份字节。
       const edited = await editor.exportClipboard();
       // 实际裁切过才带 crop；主进程会按文档尺寸再严格校验一次。
       const crop = editor.cropRect;
       if (crop) edited.crop = crop;
-      const result = await host.commit(action, edited);
-      if (result && result.canceled === true) setStatus(`${result.message || '已取消保存'} · 编辑保留，可重新保存或复制`);
+      const result = await host.commit(commitAction, edited);
+      if (result && result.canceled === true) setStatus(result.message || `已取消保存 · 编辑保留，可重新${isStash() ? '保存或存回一摞' : '保存或复制'}`);
       else if (result && result.ok === false) setStatus(`${result.message || (result.errors || []).join('；') || '操作未完成，请重试'} · 编辑保留，可重试`);
       else if (result && result.message) setStatus(result.message);
     } catch (error) {
@@ -197,6 +246,7 @@
     const reopening = token === payload.token;
     token = payload.token;
     presentation = typeof payload.presentation === 'string' ? payload.presentation : '';
+    mode = typeof payload.mode === 'string' ? payload.mode : '';
     try {
       await editor.open(payload);
       // 同一份文档重开/唤回不覆盖宿主本地模式；只有新文档才按 presentation 决定进不进预览。
@@ -204,11 +254,14 @@
         throw new Error('结果页没能进入预览');
       }
       syncChrome();
+      applyStashChrome();
       await host.ready(token);
       // 报送出口只有「复制」：批注会连同坐标和全文画在图片下方，粘到哪里由用户自己决定。
-      setStatus(editor.previewMode === true
-        ? '长截图预览 · 滚轮查看、Ctrl＋滚轮缩放；要标注就点右上角的「编辑图片」。'
-        : '保存各条批注后点「复制」：批注附在图片下方，复制后可粘贴到其他应用。');
+      setStatus(isStash()
+        ? '改好后点「存回一摞」更新这一摞；「保存 / 另存」只写文件、不改这一摞；点「取消」不改这一张。'
+        : editor.previewMode === true
+          ? '长截图预览 · 滚轮查看、Ctrl＋滚轮缩放；要标注就点右上角的「编辑图片」。'
+          : '保存各条批注后点「复制」：批注附在图片下方，复制后可粘贴到其他应用。');
     } catch (error) {
       setStatus(`编辑页打开失败：${error?.message || error}`);
       await host.openFailed(token, error?.message || String(error)).catch(() => {});
@@ -239,6 +292,14 @@
     event.stopPropagation();
     requestExit('context-menu');
   }, true);
+
+  // 原生窗口 X 由主进程转过来，和页内关闭按钮走同一套退出确认。
+  if (typeof host.onCloseRequested === 'function') {
+    host.onCloseRequested(() => {
+      if (isStash()) { editor.close(); return; }
+      void requestExit('window-close');
+    });
+  }
 
   host.onOpen(payload => { handleOpen(payload); });
   host.onExportRequest(request => { if (request && typeof request.id === 'string') handleExport(request); });

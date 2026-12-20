@@ -780,7 +780,13 @@ func (s *webShell) copyImageToClipboard(img *image.NRGBA) error {
 		return err
 	}
 	data := transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes())))
-	return clipboardWrite(data)
+	if err := clipboardWrite(data); err != nil {
+		return err
+	}
+	if s.stash != nil {
+		s.stash.observeOwnCopy(buf.Bytes())
+	}
+	return nil
 }
 
 // clipboardWrite 生产走系统剪贴板；测试里换成假的。
@@ -791,9 +797,16 @@ var saveDialogFunc = func(opts mygo.SaveDialogOptions) (string, error) {
 	return mygo.Dialog.Save(opts)
 }
 
-// saveImage 落地一张 PNG：quick=true 直接写设置里的文件夹，否则弹另存框。
+// saveImage 落地一张 PNG：askPath=true 直接写设置里的文件夹，否则弹另存框。
 // 返回的 canceled 表示用户在对话框里取消。
 func (s *webShell) saveImage(img *image.NRGBA, askPath bool) (string, bool, error) {
+	owner := s.sel
+	return s.saveImageTo(img, askPath, owner.window(), func() bool { return s.sel == owner })
+}
+
+// saveImageTo 与 saveImage 同一套命名、目录与独占写入，但可由调用方指定对话框父窗口与失效校验；
+// 一摞编辑窗没有选会话，也要能弹自己的「另存」框（只存文件，不走剪贴板）。
+func (s *webShell) saveImageTo(img *image.NRGBA, askPath bool, parent *mygo.Window, stillValid func() bool) (string, bool, error) {
 	folder := s.resolveSaveFolder()
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return "", false, err
@@ -801,9 +814,8 @@ func (s *webShell) saveImage(img *image.NRGBA, askPath bool) (string, bool, erro
 	name := screenshotFileName(time.Now(), img.Bounds().Dx(), img.Bounds().Dy())
 	target := filepath.Join(folder, name)
 	if askPath {
-		owner := s.sel
 		chosen, err := saveDialogFunc(mygo.SaveDialogOptions{
-			Parent:      s.sel.window(),
+			Parent:      parent,
 			Title:       "保存截图",
 			ButtonLabel: "保存",
 			DefaultPath: target,
@@ -812,7 +824,7 @@ func (s *webShell) saveImage(img *image.NRGBA, askPath bool) (string, bool, erro
 		if err != nil {
 			return "", false, err
 		}
-		if chosen == "" || s.sel != owner {
+		if chosen == "" || (stillValid != nil && !stillValid()) {
 			return "", true, nil
 		}
 		target = chosen

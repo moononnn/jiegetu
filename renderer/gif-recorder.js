@@ -26,6 +26,9 @@ const saveAsButton = document.querySelector('#save-as');
 const copyButton = document.querySelector('#copy');
 const retryButton = document.querySelector('#retry');
 const closeButton = document.querySelector('#close');
+const closeDialog = document.querySelector('#gif-close-confirm');
+const keepGifButton = document.querySelector('#keep-gif');
+const discardGifButton = document.querySelector('#discard-gif');
 
 let mode = 'starting';
 let elapsedMs = 0;
@@ -36,6 +39,10 @@ let sizeLabel = '等待选区';
 let blobUrl = '';
 let shot = null;
 let previewBytes = null;
+// 浮条窗只有 420×44：预览数据到了先不切页，等主进程把窗口撑成面板（resize）再画。
+const SMALL_WINDOW_WIDTH = 600;
+const smallWindow = () => typeof window.innerWidth === 'number' && window.innerWidth < SMALL_WINDOW_WIDTH;
+let pendingPreviewRender = false;
 const editButton = document.querySelector('#edit');
 const editorRoot = document.querySelector('#gif-editor');
 let gifEditor = null;
@@ -60,6 +67,8 @@ function revokeShot() {
 }
 
 function render() {
+  // 等撑窗期间 DOM 停在「正在生成 GIF…」，不让预览先挤进浮条里。
+  if (pendingPreviewRender) return;
   const inPreview = mode === 'preview' || mode === 'saving';
   // 生成/保存中只留一个取消出口，让主进程判断能不能打断；不靠本地猜测。
   const disabled = busy || mode === 'saving' || Boolean(gifEditor?.isOpen);
@@ -98,11 +107,13 @@ function render() {
 
 function applyStatus(status) {
   if (!status || typeof status !== 'object' || !MODES.has(status.mode)) return;
-  mode = status.mode;
+  // 预览数据还没到就先留在「正在生成 GIF…」，等 applyPreview 一次切好，不闪空预览。
+  mode = status.mode === 'preview' && !shot ? 'finishing' : status.mode;
   if (Number.isFinite(status.elapsedMs)) elapsedMs = Math.max(0, status.elapsedMs);
   if (isEdge(status.width) && isEdge(status.height)) sizeLabel = `${status.width} × ${status.height} 像素`;
   serverMessage = typeof status.message === 'string' ? status.message : '';
   if (mode !== 'error') actionError = '';
+  if (closeDialog?.open && mode !== 'preview') closeDialog.close?.();
   // 状态通知不能抢先释放尚未回包的动作；busy 由 request 的 finally 收尾。
   render();
 }
@@ -125,8 +136,23 @@ function applyPreview(payload) {
     elapsedMs: Number.isFinite(payload.elapsedMs) && payload.elapsedMs > 0 ? payload.elapsedMs : elapsedMs };
   mode = 'preview';
   actionError = '';
-  render();
+  if (smallWindow()) pendingPreviewRender = true;
+  else { pendingPreviewRender = false; render(); }
+  notifyPreviewReady();
   return true;
+}
+
+// 告诉主进程可以撑窗了；等图解出第一帧再回话，撑开后第一眼就有画面。
+function notifyPreviewReady() {
+  if (!bridge) return;
+  const send = () => {
+    try {
+      const done = typeof bridge.previewReady === 'function' ? bridge.previewReady() : bridge.action && bridge.action('preview-ready');
+      if (done && typeof done.catch === 'function') done.catch(() => {});
+    } catch { /* 主进程有兜底撑窗 */ }
+  };
+  if (previewImage && typeof previewImage.decode === 'function') previewImage.decode().catch(() => {}).then(send);
+  else send();
 }
 
 async function request(action) {
@@ -162,6 +188,14 @@ editButton?.addEventListener('click', async () => {
   editButton.disabled=true;
   await gifEditor.open({ ...shot, bytes:previewBytes }); render();
 });
+function requestPreviewClose() {
+  if (closeDialog && typeof closeDialog.showModal === 'function') {
+    if (!closeDialog.open) closeDialog.showModal();
+    return;
+  }
+  return request('cancel');
+}
+
 stopButton.addEventListener('click', () => request('stop'));
 if (startButton) startButton.addEventListener('click', () => request('start'));
 cancelButton.addEventListener('click', () => request('cancel'));
@@ -170,16 +204,23 @@ saveButton.addEventListener('click', () => request('save-quick'));
 saveAsButton.addEventListener('click', () => request('save'));
 copyButton.addEventListener('click', () => request('copy'));
 retryButton.addEventListener('click', requestRetry);
-closeButton.addEventListener('click', () => request('cancel'));
+closeButton.addEventListener('click', () => requestPreviewClose());
+keepGifButton?.addEventListener('click', () => closeDialog?.close());
+discardGifButton?.addEventListener('click', () => { closeDialog?.close(); request('cancel'); });
 
 // Esc 只在录制中停止、预览中关闭；其余阶段交给主进程判断，也不抢默认 Tab 焦点。
 document.addEventListener('keydown', event => {
-  if (gifEditor?.isOpen || gifEditor?.busy) return;
+  if (gifEditor?.isOpen || gifEditor?.busy || closeDialog?.open) return;
   if (event.key !== 'Escape' || event.repeat) return;
   if (mode === 'recording') { event.preventDefault(); request('stop'); return; }
-  if (mode === 'preview') { event.preventDefault(); request('cancel'); }
+  if (mode === 'preview') { event.preventDefault(); requestPreviewClose(); }
 });
 window.addEventListener('beforeunload', revokeShot);
+window.addEventListener('resize', () => {
+  if (!pendingPreviewRender || smallWindow()) return;
+  pendingPreviewRender = false;
+  render();
+});
 
 if (!bridge) {
   mode = 'error';

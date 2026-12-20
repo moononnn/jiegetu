@@ -1,21 +1,21 @@
 /* 设置 / 帮助页（仅控制页）：左窄导航 + 右可滚内容。共用深色规则在 theme.css，按 body.settings-page 作用域。 */
 :root {
   color-scheme: light;
-  --paper: #f7faf6;
-  --ink: #1e4935;
-  --muted: #4e7062;
-  --mint: #5dae8e;
-  --soft: #e6f1e9;
-  --line: #dbe6de;
-  --surface: #ffffff;
-  --hover: #eaf1eb;
-  --warning: #934357;
+  --paper: #fbf8f2;
+  --ink: #2f3a34;
+  --muted: #6d7d73;
+  --mint: #4f8f77;
+  --soft: #eaf2ec;
+  --line: #e3dccd;
+  --surface: #fffdf8;
+  --hover: #f4efe4;
+  --warning: #b45f74;
   --warning-soft: #f8e9ed;
-  --focus: #376b58;
-  --switch-off: #a6bbb0;
-  --switch-hover: #92aa9d;
-  --checked-hover: #285442;
-  --scroll: #c9dfd3;
+  --focus: #3f7561;
+  --switch-off: #c3c1b2;
+  --switch-hover: #aeb3a3;
+  --checked-hover: #2f5d4c;
+  --scroll: #cfe0d6;
   --font-body: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
   --font-title: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
   --font-code: 'Cascadia Mono', Consolas, ui-monospace, monospace;
@@ -86,7 +86,7 @@ h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 .capture-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }
 .capture-copy p { margin-top: 4px; font-size: 12px; color: var(--muted); }
 .capture-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
-button.primary:not(.switch):not(.window-button):not(.nav-item) { border-color: transparent; background: var(--ink); color: var(--paper); font-weight: 600; }
+button.primary:not(.switch):not(.window-button):not(.nav-item) { border-color: transparent; background: var(--mint); color: var(--surface); font-weight: 600; }
 button.primary:not(.switch):not(.window-button):not(.nav-item):active:not(:disabled) { background: var(--checked-hover); }
 .badge { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .badge.warning { color: var(--warning); }

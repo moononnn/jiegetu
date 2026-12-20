@@ -93,6 +93,14 @@ CREATE TABLE IF NOT EXISTS group_assets (
   asset_hash TEXT NOT NULL,
   PRIMARY KEY (group_id, asset_hash)
 );
+CREATE TABLE IF NOT EXISTS stash_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  members TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS stash_groups_updated ON stash_groups (updated_at DESC, id DESC);
 `
 
 // Store 是一个已打开的剪贴板库。

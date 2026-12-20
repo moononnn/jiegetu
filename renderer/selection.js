@@ -40,6 +40,7 @@ function setPreviewFromEditor(payload) {
       longPreview.alt = '当前成图，点击继续编辑';
       longPreview.title = '点击继续编辑完整原图，保存和复制包含当前标注';
       box.hidden = true; veil.hidden = false;
+      retake.hidden = false;
     }
     // 裁切后成图尺寸是编辑窗给的输出尺寸，不是原始文档尺寸（缺字段时回退源尺寸）。
     const outputSize = payload.outputSize && Number.isInteger(payload.outputSize.width) && Number.isInteger(payload.outputSize.height)
@@ -69,10 +70,9 @@ async function openEditor() {
       editorDocument = { token: source.token, width: source.width, height: source.height };
     }
     // 主进程已把编辑窗上屏、收起本页；本页不再持有编辑器。
-    hint.textContent = '编辑在独立窗口中进行 · 返回预览后保存或复制';
+    hint.textContent = '编辑在独立窗口中进行 · 保存或复制成功后退出';
     // 原尺寸浏览与编辑不同时保留两个解码副本。
     viewerImage.src = ''; fullSize = loadedToken = undefined;
-    retake.hidden = false;
     document.body.style.cursor = 'default';
   } catch (error) {
     hint.textContent = `编辑未能打开：${error.message} · 成图仍保留`;
@@ -1002,10 +1002,18 @@ document.addEventListener('keydown', event => {
   if (editorDocument && event.key === 'Escape') {
     event.preventDefault(); if (!event.repeat && !committing) requestExit('escape-key'); return;
   }
+  // 普通框选（还没有成图、没有编辑稿）按 Esc 整轮退出：旧 Electron 版由主进程的
+  // before-input-event 接这根线，Go 版没有，补在页面里；重复键与处理中不重复发。
+  if (event.key === 'Escape' && !longToken && !editorDocument) {
+    event.preventDefault();
+    if (event.repeat || committing || recording) return;
+    window.selection.cancel('escape-key');
+    return;
+  }
   if (event.target === editButton) return;
   if (!viewer.hidden && event.key === 'Tab') {
     const controls = [zoomOut, zoomIn, zoomFit, zoomOriginal, document.querySelector('#viewer-close'), viewport, retake, editButton, save, copy]
-      .filter(node => !node.hidden && !node.disabled);
+      .filter(node => node && !node.hidden && !node.disabled);
     const at = controls.indexOf(event.target);
     if (at < 0 || (!event.shiftKey && at === controls.length - 1) || (event.shiftKey && at === 0)) {
       event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus();
@@ -1022,7 +1030,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); if (!event.repeat) openViewer(); return;
   }
   if (event.key !== 'Enter' || event.repeat || viewer.contains(event.target) || event.target === retake) return;
-  // 焦点在保存按钮时，保留原生回车激活保存；其余位置默认复制。
+  // 焦点在保存按钮时，保留原生回车激活对应按钮；其余位置默认复制。
   if (event.target === save || event.target === saveAs) return;
   // 焦点在「圆角」开关上：普通回车只切换，修饰键不做副作用。
   if (event.target === copyRounded) {

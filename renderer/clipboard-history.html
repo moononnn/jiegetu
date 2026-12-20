@@ -2,8 +2,8 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'">
 <title>截个图 · 剪贴板</title>
-<link rel="stylesheet" href="clipboard-history.css"><link rel="stylesheet" href="theme.css">
-<script src="clipboard-history.js" defer></script>
+<link rel="stylesheet" href="clipboard-history.css"><link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="theme.css">
+<script src="tooltip.js" defer></script><script src="clipboard-history.js" defer></script>
 </head>
 <body>
 <template id="iconTemplates">
@@ -16,7 +16,7 @@
 </template>
 <header class="window-titlebar">
   <div class="window-titlebar-drag"><span class="window-titlebar-text">剪贴板</span></div>
-  <button type="button" class="window-titlebar-action" id="close" data-tip="关闭剪贴板面板" aria-label="关闭剪贴板面板">
+  <button type="button" class="window-titlebar-action" id="close" aria-label="关闭剪贴板面板">
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
   </button>
 </header>
@@ -39,6 +39,7 @@
         <button type="button" role="tab" data-tab="favorite" aria-selected="false">收藏</button>
         <button type="button" role="tab" data-tab="panel" aria-selected="false">便签墙</button>
         <button type="button" role="tab" data-tab="groups" aria-selected="false">批注组</button>
+        <button type="button" role="tab" data-tab="stash" aria-selected="false" data-tip="最近攒成一摞的几条，能整摞再贴">一摞</button>
       </nav>
       <div class="clip-filters">
         <div class="clip-kinds" id="kinds" role="group" aria-label="只看某一类">
@@ -227,6 +228,24 @@
       <footer class="clip-modal-foot">
         <button type="button" class="primary" id="textSave">保存修改</button>
         <button type="button" class="ghost" id="textCancel">取消</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- 一摞预览：点开一摞先看里面具体有什么；点「复制这一摞」把它装回当前一摞，随时 Ctrl+V 弹出面板。 -->
+  <div class="clip-modal" id="stashModal" hidden>
+    <section class="clip-modal-card clip-stash-card" role="dialog" aria-modal="true" aria-labelledby="stashTitle">
+      <header class="clip-modal-head">
+        <h2 id="stashTitle">一摞</h2>
+        <button type="button" class="clip-modal-close" id="stashClose" aria-label="关闭">×</button>
+      </header>
+      <div class="clip-modal-body">
+        <p class="clip-hint" id="stashInfo"></p>
+        <div class="clip-stash-list" id="stashList"></div>
+      </div>
+      <footer class="clip-modal-foot clip-stash-foot">
+        <button type="button" class="primary" id="stashActivate">复制这一摞</button>
+        <button type="button" class="danger" id="stashRemove">删除这摞记录</button>
       </footer>
     </section>
   </div>

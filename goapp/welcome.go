@@ -116,7 +116,7 @@ func (s *webShell) openWelcome() {
 		DisableResize:     true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
-		BackgroundColor:   "#f7faf6",
+		BackgroundColor:   "light-dark(#fbf8f2, #17231f)",
 		URL:               "/renderer/welcome.html",
 		Page: mygo.PageOptions{
 			PreloadScript: webWelcomePreloadScript,

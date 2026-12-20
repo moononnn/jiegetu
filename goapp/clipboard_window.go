@@ -103,7 +103,7 @@ func (svc *clipboardService) openWindow() error {
 		MinWidth:        560,
 		MinHeight:       460,
 		Frameless:       true,
-		BackgroundColor: "#f7faf6",
+		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
 		URL:             "/renderer/clipboard-history.html",
 		Page: mygo.PageOptions{
 			PreloadScript: webClipboardPreloadScript,

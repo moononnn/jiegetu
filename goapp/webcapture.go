@@ -107,6 +107,10 @@ func (s *webShell) captureWithControlHidden(hideControl bool) {
 		controlWin.Hide()
 	}
 	foreground := scrollForegroundTarget()
+	// 截图前先把一摞面板收起来，别把面板截进冻结底图；摞本身留着。
+	if s.stash != nil {
+		s.stash.dismissPanelForCapture()
+	}
 	// 普通热键没有可叠加的父层、也不隐藏设置窗：后台整帧采集和主线程隐藏建窗并行。
 	// 叠截、托盘/设置页入口以及枚举失败仍走原顺序流程。
 	if live == nil && !hideControl {

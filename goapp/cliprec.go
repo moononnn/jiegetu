@@ -29,7 +29,11 @@ type clipEvent struct {
 	Event    string `json:"event"`
 	Seq      int64  `json:"seq"`
 	Excluded bool   `json:"excluded"`
-	Source   struct {
+	// UserCopy 是 helper 看到「剪贴板主人进程 == 当时前台窗口进程」时给的旁证，
+	// 用来区分人手复制与后台程序偷偷写剪贴板；旧 helper 没有这个字段时为 false。
+	UserCopy      bool  `json:"userCopy"`
+	ForegroundPID int64 `json:"foregroundPid"`
+	Source        struct {
 		Name string `json:"name"`
 		Pid  int64  `json:"pid"`
 	} `json:"source"`
@@ -38,6 +42,23 @@ type clipEvent struct {
 		File   string `json:"file"`
 		Size   int64  `json:"size"`
 	} `json:"formats"`
+}
+
+// clipInputRect 是 inputrect 回执里的锚点矩形（物理像素）。
+type clipInputRect struct {
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Source string `json:"source"`
+}
+
+// clipWindowRect 是目标窗口的物理矩形；输入框没找到时用它做居中兜底。
+type clipWindowRect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // clipReply 是命令回执。
@@ -52,6 +73,9 @@ type clipReply struct {
 	// 定向粘贴的回执。
 	Pasted bool   `json:"pasted"`
 	Reason string `json:"reason"`
+	// 输入框定位的回执（一撂面板贴到输入框上方用）。
+	Window *clipWindowRect `json:"window"`
+	Input  *clipInputRect  `json:"input"`
 }
 
 // clipHelper 管一个常驻的监听子进程：命令按 id 等回执，事件走回调。
@@ -170,6 +194,15 @@ func (h *clipHelper) handleLine(line string) {
 
 // send 发一条命令并等回执；超时或进程已死都返回错误。
 func (h *clipHelper) send(cmd map[string]any) (clipReply, error) {
+	return h.sendTimeout(cmd, clipHelperReplyTimeout)
+}
+
+// sendTimeout 是带自定义等待上限的 send：输入框定位是在热键里临时问的，
+// 不能让一个卡住的 UIA 调用拖太久。
+func (h *clipHelper) sendTimeout(cmd map[string]any, timeout time.Duration) (clipReply, error) {
+	if timeout <= 0 {
+		timeout = clipHelperReplyTimeout
+	}
 	h.mu.Lock()
 	if h.stopped || h.stdin == nil {
 		dead := h.dead
@@ -200,7 +233,7 @@ func (h *clipHelper) send(cmd map[string]any) (clipReply, error) {
 			return reply, fmt.Errorf("剪贴板监听拒绝了这一步：%s", reply.Code)
 		}
 		return reply, nil
-	case <-time.After(clipHelperReplyTimeout):
+	case <-time.After(timeout):
 		h.mu.Lock()
 		delete(h.waiters, id)
 		h.mu.Unlock()
@@ -396,6 +429,15 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 		if format == "" {
 			continue
 		}
+		if format == "files" {
+			paths := splitClipFilePaths(string(data))
+			if len(paths) == 0 {
+				continue
+			}
+			total += int64(len(data))
+			entries = append(entries, store.RecordEntry{Format: format, Paths: paths})
+			continue
+		}
 		total += int64(len(data))
 		entries = append(entries, store.RecordEntry{Format: format, Bytes: data})
 	}
@@ -406,6 +448,12 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 	}()
 	if len(entries) == 0 || total == 0 {
 		return
+	}
+	// 「一摞」只收人手复制：来源是当前前台那家程序本身；后台进程或本工具自己的写入不进摞。
+	if ev.UserCopy && svc.shell != nil && svc.shell.stash != nil && ev.Source.Pid != int64(os.Getpid()) {
+		if item, ok := stashItemFromEntries(entries); ok {
+			svc.shell.stash.observeUserCopy(item)
+		}
 	}
 	st, err := svc.db()
 	if err != nil {
@@ -440,6 +488,21 @@ func traceClipEvent(ev clipEvent) {
 	}
 	_, _ = f.WriteString(line)
 	_ = f.Close()
+}
+
+// splitClipFilePaths 把 helper 的 files 负载（UTF-8、每行一个路径、CRLF）还原成路径列表。
+func splitClipFilePaths(raw string) []string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	lines := strings.Split(raw, "\n")
+	paths := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		paths = append(paths, line)
+	}
+	return paths
 }
 
 // normalizeSpoolFormat 只认历史库认识的几种格式。

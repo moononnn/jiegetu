@@ -279,7 +279,7 @@ function createContext(canvas) {
   const record = name => (...args) => {
     calls.push({ name, args: args.map(arg => (arg && typeof arg === 'object' ? label(arg) : arg)) });
   };
-  for (const name of ['save', 'restore', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'arc', 'clip', 'stroke',
+  for (const name of ['save', 'restore', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'arc', 'arcTo', 'clip', 'stroke',
     'fill', 'fillRect', 'strokeRect', 'setTransform', 'clearRect', 'rect', 'scale', 'fillText', 'setLineDash',
     'translate', 'rotate']) context[name] = record(name);
   context.getImageData = (x,y,width,height) => ({data:new Uint8ClampedArray(width*height*4)});

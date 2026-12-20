@@ -297,7 +297,7 @@ func (s *webShell) openVideoIndicator(session *videoSession) (*mygo.Window, erro
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		SkipTaskbar:     true,
-		BackgroundColor: "#f7faf6",
+		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
 		URL:             "/renderer/video-indicator.html",
 		Page: mygo.PageOptions{
 			PreloadScript: videoRegionPreload + "\n" + webVideoPreloadScript,

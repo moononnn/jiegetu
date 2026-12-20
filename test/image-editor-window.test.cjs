@@ -419,7 +419,13 @@ function pageHarness({ openFails = false, closeFails = false, commitResult = { o
   const editButton = { hidden: true, addEventListener(type, fn) { this.click = fn; } };
   // 编辑器根与输出组的桩：页面建好编辑器后会把 #host-edit 插到输出组最前。
   const exportsGroup = { children: [], prepend(node) { this.children.unshift(node); } };
-  const rootStub = { id: 'editor-root', querySelector: selector => (selector === '.ie-exports' ? exportsGroup : null) };
+  const actionButtons = Object.fromEntries(['rounded', 'segments', 'save-as', 'save', 'copy', 'close'].map(action => [action,
+    { hidden: false, style: {}, textContent: '', title: '', dataset: { action } }]));
+  const rootStub = { id: 'editor-root', querySelector: selector => {
+    if (selector === '.ie-exports') return exportsGroup;
+    const match = /^\[data-action="([^"]+)"\]$/.exec(selector);
+    return match ? (actionButtons[match[1]] || null) : null;
+  } };
   const editorInstance = {
     isOpen: false,
     previewMode: false,
@@ -456,10 +462,11 @@ function pageHarness({ openFails = false, closeFails = false, commitResult = { o
     },
     endSegmentExport() { this.segmentActive = false; this.segmentStopped = false; }
   };
-  let openCallback, exportCallback;
+  let openCallback, exportCallback, closeRequestedCallback;
   const windowListeners = new Map();
   const hostBridge = {
     onOpen: callback => { openCallback = callback; },
+    onCloseRequested: callback => { closeRequestedCallback = callback; },
     onExportRequest: callback => { exportCallback = callback; },
     ready: async token => { readies.push(token); order.push(`ready:${token}`); return true; },
     openFailed: async (token, message) => { failures.push({ token, message }); return true; },
@@ -486,11 +493,12 @@ function pageHarness({ openFails = false, closeFails = false, commitResult = { o
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../core/segment-export.js'), 'utf8'), sandbox);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/image-editor-window.js'), 'utf8'), sandbox);
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  return { opens, statuses, readies, failures, closed, commits, replies, exits, order, exportCalls, segments, editorInstance, editButton, exportsGroup, options: () => sandbox.options,
+  return { opens, statuses, readies, failures, closed, commits, replies, exits, order, exportCalls, segments, editorInstance, editButton, exportsGroup, actionButtons, options: () => sandbox.options,
     open: async payload => { openCallback(payload); await tick(); },
     exportRequest: async request => { exportCallback(request); await tick(); },
     commit: async action => { sandbox.options.onCommit(action); await tick(); await tick(); },
     close: async () => { sandbox.options.onClose(); await tick(); await tick(); },
+    requestWindowClose: async () => { closeRequestedCallback?.(); await tick(); },
     // 编辑器里的「返回预览」/末端 Esc：走引擎给宿主的两个回调。
     previewRequest: async () => { const value = await sandbox.options.onPreviewRequest(); await tick(); return value; },
     exitRequest: async () => { const value = await sandbox.options.onExitRequest(); await tick(); return value; },
@@ -516,6 +524,38 @@ test('页面打开失败：明确回报主进程，不改说成功', async () =>
   assert.equal(p.failures.length, 1);
   assert.equal(p.failures[0].token, 'doc-1');
   assert.match(p.failures[0].message, /画布加载失败/);
+});
+
+test('一摞模式页面：保留圆角、另存和保存；只写文件的按钮不叫保存并复制，主按钮仍是存回一摞', async () => {
+  const p = pageHarness();
+  await p.open({ token: 'doc-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src', mode: 'stash' });
+  const buttons = p.actionButtons;
+  assert.equal(buttons.rounded.hidden, false, '一摞编辑窗也显示输出带圆角');
+  assert.match(buttons.rounded.title, /存回一摞也带圆角/);
+  assert.equal(buttons.segments.hidden, true, '分段导出在一摞里仍收起');
+  assert.equal(buttons['save-as'].hidden, false, '一摞编辑窗显示另存');
+  assert.equal(buttons.save.hidden, false, '一摞编辑窗显示保存');
+  assert.equal(buttons['save-as'].textContent, '另存…');
+  assert.equal(buttons.save.textContent, '保存');
+  assert.doesNotMatch(buttons.save.textContent, /复制/);
+  assert.doesNotMatch(buttons['save-as'].textContent, /复制/);
+  assert.match(buttons.save.title, /不复制到剪贴板/);
+  assert.match(buttons['save-as'].title, /不复制到剪贴板/);
+  assert.equal(buttons.copy.textContent, '存回一摞');
+  assert.equal(buttons.close.textContent, '‹ 取消');
+  assert.match(p.statuses.at(-1), /保存 \/ 另存.*只写文件/);
+
+  await p.commit('copy');
+  assert.equal(p.commits.at(-1).action, 'stash', '一摞里的主按钮提交 stash 动作');
+  assert.match(p.statuses.at(-1), /正在存回一摞/);
+  await p.commit('save-quick');
+  assert.equal(p.commits.at(-1).action, 'save-quick', '一摞里的保存仍交给主进程做只写文件');
+  assert.match(p.statuses.at(-1), /正在保存…/);
+  assert.doesNotMatch(p.statuses.at(-1), /复制/);
+  await p.commit('save');
+  assert.equal(p.commits.at(-1).action, 'save');
+  assert.match(p.statuses.at(-1), /正在另存…/);
+  assert.doesNotMatch(p.statuses.at(-1), /复制/);
 });
 
 test('页面提交：三个动作都走 exportClipboard（同一张完整成图），crop 实际存在才带上', async () => {
@@ -720,7 +760,7 @@ test('普通编辑文档仍从编辑页开始，不出现「编辑图片」', as
   assert.match(p.statuses.at(-1), /复制/);
 });
 
-test('编辑态返回预览：长截图结果回同窗预览，普通文档仍交回选区页', async () => {
+test('编辑态返回预览：长截图结果回同窗预览，普通文档改为退出确认、不再交回选区页', async () => {
   const long = pageHarness();
   await long.open({ token: 'long-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src', presentation: 'long-result' });
   await long.clickEdit();
@@ -731,10 +771,19 @@ test('编辑态返回预览：长截图结果回同窗预览，普通文档仍�
 
   const normal = pageHarness();
   await normal.open({ token: 'doc-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src' });
+  assert.equal(normal.actionButtons.close.textContent, '‹ 关闭', '普通编辑窗不再叫返回预览');
   await normal.previewRequest();
-  assert.equal(normal.editorInstance.closeCalls, 1, '普通编辑页仍调引擎的收起义');
-  assert.equal(normal.closed.length, 1, '普通编辑页仍是原来的返回预览');
-  assert.equal(normal.closed[0].token, 'doc-1');
+  assert.equal(normal.editorInstance.closeCalls, undefined, '普通编辑页不收起回选区');
+  assert.equal(normal.closed.length, 0, '不再交回缩略图');
+  assert.deepEqual(normal.exits.at(-1), { token: 'doc-1', source: 'close-request' }, '关闭走退出确认');
+});
+
+test('普通编辑窗原生 X 也走退出确认，不再返回选区页', async () => {
+  const p = pageHarness();
+  await p.open({ token: 'doc-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src' });
+  await p.requestWindowClose();
+  assert.deepEqual(p.exits.at(-1), { token: 'doc-1', source: 'window-close' });
+  assert.equal(p.closed.length, 0);
 });
 
 test('批注没写完时不肯切预览：留在编辑态并说明，不悄悄丢字', async () => {

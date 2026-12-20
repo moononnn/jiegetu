@@ -262,7 +262,7 @@ func (s *webShell) openWorkspaceWindow(record *workspaceRecord) error {
 		Height:          820,
 		MinWidth:        860,
 		MinHeight:       600,
-		BackgroundColor: "#f7faf6",
+		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
 		URL:             "/renderer/workspace.html?token=" + record.token,
 		Page: mygo.PageOptions{
 			PreloadScript: webWorkspacePreloadScript,

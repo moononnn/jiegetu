@@ -87,6 +87,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 }
 .clip-tabs button:hover { background: var(--hover); color: var(--ink); }
 .clip-tabs button[aria-selected="true"] { background: var(--mint); color: #fff; font-weight: 600; }
+.clip-tabs button[hidden] { display: none; }
 
 .clip-kinds { display: flex; gap: 4px; }
 .clip-kinds button {
@@ -211,6 +212,47 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 .clip-pick { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--mint); opacity: 0; transition: opacity .12s ease; }
 .clip-row:hover .clip-pick, .clip-pick:checked, .clip-pick:focus-visible { opacity: 1; }
 
+/* —— 一摞分类与归属标注 —— */
+.clip-stash-members { flex: none; display: flex; gap: 3px; }
+.clip-stash-cell {
+  width: 30px; height: 46px; border-radius: 8px; overflow: hidden;
+  background: var(--mint-wash); color: var(--mint-deep);
+  display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none;
+}
+.clip-stash-cell img { width: 100%; height: 100%; object-fit: cover; }
+.clip-stash-cell.is-deleted { background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 10px; font-weight: 400; }
+.clip-stash-label { color: var(--mint-deep); font-weight: 600; }
+.clip-stash-tag {
+  background: var(--mint-wash); color: var(--mint-deep); border-radius: 99px;
+  padding: 0 7px; font-weight: 600; white-space: nowrap;
+}
+/* 属于一摞的单条历史：左侧一道绿边，不抢眼但一眼能看出它在一摞里。 */
+.clip-row.in-stash { border-left: 3px solid var(--mint); padding-left: 10px; }
+
+/* 一摞预览：先看里面具体有什么，再决定要不要复制激活。
+   卡片里不画头/底分割线（标题下与按钮上那两条细线太碎），靠留白分段。 */
+.clip-stash-card { width: min(560px, 100%); max-height: min(640px, 100%); }
+.clip-stash-card .clip-modal-head { border-bottom: none; padding-bottom: 2px; }
+.clip-stash-card .clip-modal-foot { border-top: none; padding-top: 4px; }
+.clip-stash-list { display: flex; flex-direction: column; gap: 8px; }
+.clip-stash-item { border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 10px; background: var(--surface); }
+.clip-stash-item.is-editable { cursor: pointer; }
+.clip-stash-item.is-editable:hover { border-color: var(--mint); }
+.clip-stash-item.is-deleted { border-style: dashed; color: var(--muted); font-size: 12px; }
+.clip-stash-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.clip-stash-item-kind { font-size: 11.5px; color: var(--muted); }
+.clip-stash-edit {
+  border: 1px solid var(--line); background: var(--surface); color: var(--mint-deep);
+  border-radius: 8px; padding: 2px 10px; font-size: 11.5px; cursor: pointer; white-space: nowrap;
+}
+.clip-stash-edit:hover { background: var(--mint-wash); border-color: var(--mint); }
+.clip-stash-item-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.55; max-height: 180px; overflow: auto; user-select: text; }
+.clip-stash-item-image { border-radius: 8px; overflow: hidden; background: var(--mint-wash); display: grid; place-items: center; min-height: 60px; color: var(--muted); font-size: 12px; cursor: zoom-in; }
+.clip-stash-item-image img { display: block; max-width: 100%; max-height: 280px; object-fit: contain; }
+.clip-stash-foot { align-items: center; }
+.clip-stash-foot .primary { flex: 1.5; }
+.clip-stash-foot .danger { flex: none; }
+
 .clip-empty {
   flex: 1; margin: 0 18px; padding: 34px 10px; display: flex; align-items: center; justify-content: center;
   text-align: center; color: var(--muted); font-size: 13px; line-height: 1.9;
@@ -322,6 +364,7 @@ button.primary {
   border-radius: 10px; padding: 7px 18px;
 }
 button.primary:hover:not(:disabled) { background: var(--mint-deep); }
+button.primary:active:not(:disabled) { background: #35654f; }
 button.primary:disabled { opacity: .45; cursor: default; }
 button.primary.small { padding: 5px 14px; font-size: 12.5px; border-radius: 9px; }
 button.primary[hidden] { display: none; }
@@ -466,5 +509,13 @@ button.danger.strong:hover:not(:disabled) { background: #f3dbe2; border-color: #
   }
   .clip-tabs button[aria-selected="true"] { color: #14211c; }
   button.primary { color: #14211c; }
+  button.primary:active:not(:disabled) { background: #6fb595; }
   .clip-modal { background: rgba(0, 0, 0, .4); }
+  /* 深色下悬停/选中/提示不能掉回浅底浅字。 */
+  .clip-toast { color: #14211c; }
+  .clip-stale, .clip-kinds button[aria-selected="true"] { border-color: #486959; }
+  .clip-stale:hover { background: #30483d; }
+  .clip-seg button:hover { border-color: #486959; }
+  button.danger:hover:not(:disabled) { border-color: #6d4253; }
+  button.danger.strong:hover:not(:disabled) { background: #4a2f3a; border-color: #6d4253; }
 }

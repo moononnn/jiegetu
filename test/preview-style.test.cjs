@@ -15,18 +15,18 @@ test('长图预览仅背景半透明，不降低整层或截图的不透明度',
   assert.match(viewer, /background:rgba\(10,31,25,\.34\)/);
   assert.doesNotMatch(viewer, /(?:^|;)opacity:/);
   const image = block('#viewer-image');
-  assert.match(image, /background:#f7faf6/);
+  assert.match(image, /background:#fbf8f2/);
   assert.doesNotMatch(image, /(?:^|;)opacity:/);
 });
 test('顶栏不再整屏铺实色，控件和提示各保留可读底色', () => {
   assert.match(block('.viewer-header'), /background:transparent/);
-  assert.match(block('.viewer-controls'), /background:#f7faf6/);
+  assert.match(block('.viewer-controls'), /background:#fbf8f2/);
   assert.match(block('#viewer-status'), /width:max-content/);
 });
 test('仅移除滚动区整屏系统焦点边线，保留局部键盘焦点提示与按钮轮廓', () => {
   assert.match(block('#viewer-scroll:focus'), /outline:none/);
-  assert.match(block('body:has(#viewer-scroll:focus-visible) #viewer-status'), /box-shadow:0 0 0 2px #a8cbb9/);
-  assert.match(block('.viewer-controls button:focus-visible'), /outline:3px solid #e89bb0/);
+  assert.match(block('body:has(#viewer-scroll:focus-visible) #viewer-status'), /box-shadow:0 0 0 2px #b5d9c4/);
+  assert.match(block('.viewer-controls button:focus-visible'), /outline:3px solid #d98aa0/);
   assert.match(block('#viewer-scroll'), /cursor:grab/);
   // 图片编辑窗的画布滚动区也不画整屏焦框：滚轮滚动时内容会盖过焦框，看起来像图片穿过了边框。
   assert.match(editorCss, /\.image-editor \.ie-scroll:focus-visible\{outline:none\}/, '编辑画布焦点不出粉框');
@@ -127,9 +127,9 @@ test('预览与 GIF 预览把动作、输出、退出分组，输出统一为保
   const flatCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const ruleOf = selector => [...flatCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .find(([, head]) => head.trim() === selector)?.[2] || '';
-  assert.match(block('#actions #copy'), /background:#244e43/);
+  assert.match(block('#actions #copy'), /background:#4f8f77/);
   assert.match(ruleOf('#actions #save,#actions #retake'), /border:1px solid/, '保存与退出用同一层细边');
-  assert.match(recorderCss, /#copy[^{}]*#stop\{[^}]*background:var\(--ink\)/, '录制条主按钮与预览同层：墨绿实心（含两段式的 #start）');
+  assert.match(recorderCss, /#copy[^{}]*#stop\{[^}]*background:var\(--primary\)/, '录制条主按钮与预览同层：薄荷实心（含两段式的 #start）');
   assert.match(recorderCss, /#cancel,#record-retry\{[^}]*background:var\(--mint\)/, '退出组要看得见');
   assert.match(recorderHtml, /id="close" class="preview-close"/, 'GIF 预览关闭与标题栏同款叉图标');
   assert.match(recorderCss, /\.preview-close\{[^}]*border-color:transparent[^}]*color:var\(--muted\)/, '关闭按钮按预览叉样式，不高亮成主按钮');
@@ -183,10 +183,23 @@ test('各页灰色禁用按钮使用普通箭头，不把不可用状态显示�
 test('编辑器用可见的原生双轴滚动条，控件与标记层避开滚动条', () => {
   assert.match(editorCss, /\.ie-scroll\{[^}]*scrollbar-width:auto/);
   assert.match(editorCss, /\.ie-scroll::-webkit-scrollbar\{width:14px;height:14px\}/);
-  assert.match(editorCss, /\.ie-scroll::-webkit-scrollbar-track\{background:#e3ece7/);
-  assert.match(editorCss, /\.ie-scroll::-webkit-scrollbar-thumb\{background:#7fa898/);
+  assert.match(editorCss, /\.ie-scroll::-webkit-scrollbar-track\{background:#efe9dd/);
+  assert.match(editorCss, /\.ie-scroll::-webkit-scrollbar-thumb\{background:#b5c8b8/);
   // 缩放控件已停靠到底栏：不再靠 right/bottom 躲滚动条，也不会浮在画布上盖图。
   assert.doesNotMatch(editorCss, /\.ie-view-actions\{[^}]*position:absolute/);
   assert.doesNotMatch(editorCss, /\.ie-view-actions\{[^}]*(right|bottom):/);
   assert.match(editorCss, /\.ie-marker-layer\{[^}]*inset:0 14px 14px 0/);
+});
+
+test('图片编辑器主按钮平时就是绿色，悬停与按下逐级加深', () => {
+  assert.match(editorCss, /\.image-editor button\.ie-primary\{background:#4f8f77;border-color:#4f8f77;color:#fffdf8\}/);
+  assert.match(editorCss, /\.image-editor button\.ie-primary:hover:not\(:disabled\)\{background:#3f7561;border-color:#3f7561\}/);
+  assert.match(editorCss, /\.image-editor button\.ie-primary:active:not\(:disabled\)\{background:#35654f;border-color:#35654f/);
+  assert.doesNotMatch(editorCss, /\.image-editor button\.ie-primary[^{]*\{[^}]*background:var\(--ie-ink\)/, '主按钮不能平时墨黑、悬停才变绿');
+  const theme = fs.readFileSync(path.join(__dirname, '../renderer/theme.css'), 'utf8');
+  assert.match(theme, /\.image-editor button\.ie-primary:active:not\(:disabled\)\{background:#a9d5bd/, '深色按下也要比悬停深一档');
+  for (const [file, selector] of [['selection.css', '#actions #copy:active:not\\(:disabled\\)'], ['gif-recorder.css', '#copy:not\\(:disabled\\):active'], ['stash-bar.css', '#paste:active:not\\(:disabled\\)'], ['stash-text-edit.css', '#save:active:not\\(:disabled\\)'], ['clipboard-history.css', 'button\\.primary:active:not\\(:disabled\\)'], ['video-indicator.css', '#start:active:not\\(:disabled\\)']]) {
+    const code = fs.readFileSync(path.join(__dirname, '../renderer', file), 'utf8');
+    assert.match(code, new RegExp(selector), `${file} 主按钮要按下态`);
+  }
 });

@@ -47,6 +47,8 @@
   const textInput = el('textInput');
   const textHint = el('textHint');
   const staleRefresh = el('staleRefresh');
+  const stashModal = el('stashModal');
+  const stashList = el('stashList');
   const lightbox = el('lightbox');
   const stage = el('lightboxStage');
   const lightboxImage = el('lightboxImage');
@@ -66,6 +68,7 @@
     sources: [],
     page: 1,
     rows: [],
+    stashes: [],
     total: 0,
     pages: 1,
     selectedId: null,
@@ -93,7 +96,10 @@
     // 正在改文字的那条记录；关弹窗就置空，回包对不上时不算数。
     editingId: null,
     // 正在便签墙的空格子上写新的（跟“改已有的那条”共用同一个输入框）。
-    writingNew: false
+    writingNew: false,
+    // 一摞预览里正在看的那一摞，以及预览图片的 blob URL（关预览时一起回收）。
+    stashDetail: null,
+    stashUrls: []
   };
   let searchTimer = null;
   let hidden = false;
@@ -104,7 +110,7 @@
   let pendingResume;
   let deferredRefresh = false;
   let pendingOps = 0;
-  const KIND_MARK = { text: '字', link: '链', image: '图', files: '件' };
+  const KIND_MARK = { text: '字', link: '链', image: '图', files: '件', stash: '摞' };
   const fileName = value => String(value || '').split(/[\\/]/).pop() || String(value || '');
   const iconTemplates = el('iconTemplates');
   function iconNode(name) {
@@ -247,7 +253,21 @@
     sourceTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
+  // 设置里关掉「一摞」时，页签藏起来、不在那一页上停留；已有摞记录还在库里。
+  const stashTabButton = [...document.querySelectorAll('.clip-tabs button')].find(tab => tab.dataset.tab === 'stash') || null;
+  function syncStashTab() {
+    const on = !(state.clipboard && state.clipboard.stashEnabled === false);
+    if (stashTabButton) stashTabButton.hidden = !on;
+    if (on || state.tab !== 'stash') return;
+    state.tab = 'history';
+    state.page = 1;
+    for (const tab of document.querySelectorAll('.clip-tabs button')) {
+      tab.setAttribute('aria-selected', tab.dataset.tab === 'history' ? 'true' : 'false');
+    }
+  }
+
   function syncChrome() {
+    syncStashTab();
     const clipboard = state.clipboard;
     const enabled = Boolean(clipboard && clipboard.enabled);
     gate.hidden = enabled;
@@ -256,6 +276,7 @@
 
     const selected = state.rows.find(row => row.id === state.selectedId);
     const isGroups = state.tab === 'groups';
+    const isStash = state.tab === 'stash';
     // 面板和批注组都不是“一页历史”：不翻页、不勾选、不筛选。
     const noRowsView = isGroups || state.tab === 'panel';
     const pickedCount = state.picked.size;
@@ -273,6 +294,7 @@
     next.hidden = state.tab === 'panel';
     pageInfo.textContent = isGroups ? `共 ${state.groups.length} 个批注组`
       : state.tab === 'panel' ? `便签墙 ${state.panelRows.length} / ${state.panelMax} 格`
+      : isStash ? `${state.page} / ${state.pages} 页 · ${state.total} 摞`
       : `${state.page} / ${state.pages} 页 · ${state.total} 条`;
 
     // 只有历史/收藏吃列表数据，其它页面上那个“有新复制”按了也没用。
@@ -287,9 +309,9 @@
     sendManyButton.disabled = state.busy;
     clearPickButton.disabled = state.busy;
     pickInfo.textContent = pickedCount ? `已勾 ${pickedCount} 条` : '';
-    kinds.hidden = noRowsView;
-    // 批注组和便签墙不是“一页历史”，来源筛选在这里没意义。
-    sourceFilter.hidden = noRowsView;
+    kinds.hidden = noRowsView || isStash;
+    // 批注组和便签墙不是“一页历史”，来源筛选在这里没意义；一摞页也不按类型/来源筛。
+    sourceFilter.hidden = noRowsView || isStash;
     sourceFilter.classList.toggle('is-filtered', Boolean(state.source));
     sourceLabel.textContent = state.source ? sourceText(state.source) : '来源';
     maybeReleaseHidden();
@@ -339,23 +361,27 @@
         return;
       }
       const result = await host.list({
-        query: state.query, kind: state.kind, source: state.source || undefined,
+        query: state.query,
+        kind: state.tab === 'stash' ? 'stash' : state.kind,
+        source: state.tab === 'stash' ? undefined : (state.source || undefined),
         favorite: state.tab === 'favorite', page: state.page
       });
       if (seq !== state.requestSeq) return; // 旧查询结果直接丢弃
       if (hidden) { deferredRefresh = true; return; }
       state.rows = Array.isArray(result.rows) ? result.rows : [];
+      state.stashes = Array.isArray(result.stashes) ? result.stashes : [];
       state.total = result.total || 0;
       state.pages = result.pages || 1;
       state.page = result.page || 1;
-      render();
+      if (state.tab === 'stash') renderStashes(); else render();
       loadSources();
       if (resume?.selectedId && state.rows.some(row => row.id === resume.selectedId)) select(resume.selectedId);
-      if (state.tab === 'history' || state.tab === 'favorite') staleRefresh.hidden = true;
+      if (state.tab === 'history' || state.tab === 'favorite' || state.tab === 'stash') staleRefresh.hidden = true;
     } catch (error) {
       if (seq !== state.requestSeq) return;
       if (hidden) { deferredRefresh = true; return; }
       state.rows = [];
+      state.stashes = [];
       state.total = 0;
       state.pages = 1;
       render();
@@ -381,7 +407,7 @@
     if (state.query || search.value || searchTimer) return 'search';
     if (state.kind || state.source || !sourceMenu.hidden) return 'filter';
     if (state.picked.size) return 'picked';
-    if (!panel.hidden || !textModal.hidden || !settingsModal.hidden || !confirmModal.hidden || confirmResolve ||
+    if (!panel.hidden || !textModal.hidden || !settingsModal.hidden || !confirmModal.hidden || !stashModal.hidden || confirmResolve ||
         state.editingId !== null || state.writingNew || textInput.value) return 'editing';
     if (state.slotDrag || panelImageBusy || state.busy || pendingOps > 0) return 'busy';
     if (!initialStateReady) return 'transition';
@@ -510,8 +536,8 @@
     const rect = stage.getBoundingClientRect();
     return { x: rect.width / 2, y: rect.height / 2, rect };
   }
-  async function openLightbox(id) {
-    const row = state.rows.find(item => item.id === id);
+  async function openLightbox(id, fallbackRow) {
+    const row = state.rows.find(item => item.id === id) || fallbackRow;
     if (!row || (row.kind !== 'image' && !row.thumbHash && !isAnimation(row))) return;
     const seq = ++state.previewSeq;
     const animated = isAnimation(row);
@@ -667,6 +693,15 @@
       const time = document.createElement('span');
       time.textContent = formatTime(row.lastUsedAt || row.createdAt);
       meta.append(time);
+      if (row.stashId) {
+        // 这条属于一摞：在行尾标上「一摞 n/N」，左侧加一道绿边。
+        item.classList.add('in-stash');
+        const stashTag = document.createElement('span');
+        stashTag.className = 'clip-stash-tag';
+        stashTag.textContent = `一摞 ${row.stashPos}/${row.stashCount}`;
+        stashTag.dataset.tip = '这条属于一摞，可到「一摞」分类里整摞粘贴';
+        meta.append(stashTag);
+      }
       if (row.kind === 'image' && row.width && row.height) {
         const size = document.createElement('span');
         size.textContent = `${row.width} × ${row.height}`;
@@ -700,6 +735,109 @@
     syncChrome();
   }
 
+  // 一摞分类：每条摞记录是一组引用，点一下整摞粘到刚才的窗口。
+  function renderStashes() {
+    list.textContent = '';
+    panelBoard.hidden = true;
+    list.hidden = state.stashes.length === 0;
+    for (const id of [...state.objectUrls.keys()]) revokeFor(id);
+    if (!state.stashes.length) {
+      empty.hidden = false;
+      empty.textContent = state.query ? '这个搜索下还没有一摞。' : '还没有一摞。连续复制或截图两样，就会记在这里。';
+    } else empty.hidden = true;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const node = entry.target;
+        observer.unobserve(node);
+        const id = Number(node.dataset.historyId);
+        if (id) loadStashThumb(id, node);
+      }
+    }, { root: list, threshold: 0.01 });
+    for (const group of state.stashes) {
+      const item = document.createElement('article');
+      item.className = 'clip-row clip-stash-row';
+      item.setAttribute('role', 'option');
+      item.dataset.id = String(group.id);
+      item.dataset.stash = 'true';
+      item.setAttribute('aria-selected', 'false');
+      item.setAttribute('tabindex', '-1');
+      const strip = document.createElement('div');
+      strip.className = 'clip-stash-members';
+      for (const member of group.members || []) {
+        const cell = document.createElement('span');
+        cell.className = 'clip-stash-cell' + (member.deleted ? ' is-deleted' : '');
+        if (!member.deleted && member.kind === 'image' && member.historyId) {
+          cell.dataset.historyId = String(member.historyId);
+          observer.observe(cell);
+        } else {
+          cell.textContent = member.deleted ? '已删' : (KIND_MARK[member.kind] || '字');
+        }
+        strip.append(cell);
+      }
+      const main = document.createElement('div');
+      main.className = 'clip-main';
+      const preview = document.createElement('p');
+      preview.className = 'clip-preview';
+      preview.textContent = group.summary || `一摞 · ${group.count} 项`;
+      const meta = document.createElement('div');
+      meta.className = 'clip-meta';
+      const label = document.createElement('span');
+      label.className = 'clip-stash-label';
+      label.textContent = `一摞 · ${group.count} 项`;
+      meta.append(label);
+      if (group.missing) {
+        const gone = document.createElement('span');
+        gone.className = 'warn';
+        gone.textContent = `${group.missing} 项已删`;
+        meta.append(gone);
+      }
+      const time = document.createElement('span');
+      time.textContent = formatTime(group.updatedAt || group.createdAt);
+      meta.append(time);
+      main.append(preview, meta);
+      const actions = document.createElement('div');
+      actions.className = 'clip-actions';
+      const makeAct = (act, title, icon) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'clip-act' + (act === 'stash-remove' ? ' clip-act-danger' : '');
+        button.dataset.act = act;
+        button.dataset.tip = title;
+        button.setAttribute('aria-label', title);
+        const node = icon ? iconNode(icon) : null;
+        if (node) button.append(node);
+        return button;
+      };
+      actions.append(makeAct('stash-remove', '删除这一摞记录（单条历史还在）', 'remove'));
+      item.append(strip, main, actions);
+      // 点一下先看预览，再决定要不要复制激活。
+      item.addEventListener('click', event => {
+        if (event.target instanceof Element && event.target.closest('.clip-act')) return;
+        openStashPreview(group);
+      });
+      list.append(item);
+    }
+    syncChrome();
+  }
+
+  async function loadStashThumb(id, node) {
+    let url = state.objectUrls.get(id);
+    if (!url) {
+      try {
+        const bytes = await host.thumb(id);
+        if (!bytes || !bytes.length) return;
+        url = URL.createObjectURL(new Blob([bytes], { type: blobType(bytes) }));
+        state.objectUrls.set(id, url);
+      } catch { return; }
+    }
+    node.textContent = '';
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    node.append(image);
+  }
+
   // 行内动作统一走委托：按钮是每次渲染新建的，不逐个挂监听。
   list.addEventListener('click', event => {
     const action = event.target instanceof Element ? event.target.closest('.clip-act') : null;
@@ -708,6 +846,8 @@
     const item = action.closest('.clip-row');
     const id = Number(item?.dataset.id);
     if (!id) return;
+    const act = action.dataset.act;
+    if (act === 'stash-remove') { removeStashById(id); return; }
     const row = state.rows.find(entry => entry.id === id);
     if (!row) return;
     switch (action.dataset.act) {
@@ -1337,6 +1477,164 @@
     pasteById(state.selectedId);
   }
 
+  // —— 一摞预览：先看里面具体有什么，点「复制这一摞」才装回当前一摞 ——
+  function closeStashPreview() {
+    if (stashModal.hidden) return false;
+    stashModal.hidden = true;
+    state.stashDetail = null;
+    for (const url of state.stashUrls) { try { URL.revokeObjectURL(url); } catch { /* 已释放。 */ } }
+    state.stashUrls = [];
+    stashList.textContent = '';
+    return true;
+  }
+
+  async function loadStashPreviewImage(holder, historyId) {
+    try {
+      const bytes = await host.image(historyId);
+      if (!bytes || !bytes.length) { holder.textContent = '图片读不出来'; return; }
+      const url = URL.createObjectURL(new Blob([bytes], { type: blobType(bytes) }));
+      state.stashUrls.push(url);
+      holder.textContent = '';
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = '';
+      holder.append(image);
+    } catch { holder.textContent = '图片读不出来'; }
+  }
+
+  function openStashPreview(group) {
+    if (!group) return;
+    closeStashPreview();
+    state.stashDetail = group;
+    el('stashTitle').textContent = `一摞 · ${group.count} 项`;
+    el('stashInfo').textContent = group.missing
+      ? `有 ${group.missing} 项已经不在历史里了，复制时会跳过。点「复制这一摞」后，随时按 Ctrl+V 弹出面板来贴。`
+      : '点「复制这一摞」把它装回当前一摞，之后随时按 Ctrl+V 弹出面板来贴。';
+    stashList.textContent = '';
+    for (const member of group.members || []) {
+      const item = document.createElement('div');
+      item.className = 'clip-stash-item' + (member.deleted ? ' is-deleted' : '');
+      if (member.deleted) {
+        item.textContent = '这一项已经不在历史里了';
+      } else {
+        const head = document.createElement('div');
+        head.className = 'clip-stash-item-head';
+        const kind = document.createElement('span');
+        kind.className = 'clip-stash-item-kind';
+        kind.textContent = member.kind === 'image' ? '图片' : member.kind === 'files' ? '文件' : '文字';
+        head.append(kind);
+        if (member.kind === 'image' && member.historyId) {
+          const edit = document.createElement('button');
+          edit.type = 'button';
+          edit.className = 'clip-stash-edit';
+          edit.textContent = '编辑图片';
+          edit.dataset.tip = '在编辑页里批注、裁切、遮盖';
+          edit.addEventListener('click', event => { event.stopPropagation(); editStashImage(member); });
+          head.append(edit);
+          const holder = document.createElement('div');
+          holder.className = 'clip-stash-item-image';
+          holder.textContent = '图片';
+          holder.dataset.tip = '点一下看大图';
+          holder.addEventListener('click', () => openStashMemberLightbox(member, group));
+          item.append(head, holder);
+          loadStashPreviewImage(holder, member.historyId);
+        } else if (member.kind === 'files') {
+          const body = document.createElement('p');
+          body.className = 'clip-stash-item-text';
+          body.textContent = (member.files || []).join('\n') || member.preview || '文件';
+          item.append(head, body);
+        } else {
+          item.classList.add('is-editable');
+          item.dataset.tip = '点一下编辑这段文字';
+          item.addEventListener('click', event => {
+            if (event.target instanceof Element && event.target.closest('.clip-stash-edit')) return;
+            editStashText(member);
+          });
+          const edit = document.createElement('button');
+          edit.type = 'button';
+          edit.className = 'clip-stash-edit';
+          edit.textContent = '编辑文字';
+          edit.dataset.tip = '改这段文字';
+          edit.addEventListener('click', event => { event.stopPropagation(); editStashText(member); });
+          head.append(edit);
+          const body = document.createElement('p');
+          body.className = 'clip-stash-item-text';
+          body.textContent = member.text || member.preview || '';
+          item.append(head, body);
+        }
+      }
+      stashList.append(item);
+    }
+    stashModal.hidden = false;
+    el('stashClose').focus?.();
+  }
+
+  // 预览里点图片看大图（灯箱里也有编辑按钮）。
+  function openStashMemberLightbox(member, group) {
+    if (!member || member.deleted || !member.historyId) return;
+    openLightbox(member.historyId, {
+      id: member.historyId, kind: member.kind, width: member.width, height: member.height,
+      thumbHash: member.thumbHash, files: member.files || [],
+      createdAt: group?.createdAt, lastUsedAt: group?.updatedAt
+    });
+  }
+
+  // 预览里点文字：先关预览，再用现有的「修改内容」弹窗改这条历史。
+  function editStashText(member) {
+    if (!member || member.deleted || !member.historyId) return;
+    closeStashPreview();
+    openTextEditor(member.historyId, {
+      id: member.historyId, kind: member.kind, text: member.text || member.preview || '', preview: member.preview || ''
+    });
+  }
+
+  // 预览里点「编辑图片」：关预览，开图片编辑窗（与历史列表灯箱里的编辑一致）。
+  async function editStashImage(member) {
+    if (!member || member.deleted || !member.historyId) return;
+    if (typeof host.openEditor !== 'function') { setResult('当前版本不支持编辑图片。', 'warn'); return; }
+    closeStashPreview();
+    try { await host.openEditor(member.historyId); }
+    catch (error) { setResult(`没打开编辑页：${error?.message || error}`, 'warn'); }
+  }
+
+  // 复制这一摞：激活成当前一摞（窗口会收起、焦点回到原窗口），之后随时 Ctrl+V 弹面板。
+  async function activateStashById(id) {
+    if (state.busy) return;
+    if (typeof host.activateStash !== 'function') { setResult('当前版本不支持激活这一摞。', 'warn'); return; }
+    state.busy = true;
+    syncChrome();
+    try {
+      const result = await host.activateStash(id);
+      if (result && result.ok === false) throw new Error(result.message || '没能激活这一摞');
+      closeStashPreview();
+    } catch (error) {
+      const message = `激活没有完成：${error?.message || error}`;
+      setResult(message, 'warn');
+      showToast(message, 'warn');
+    } finally {
+      state.busy = false;
+      syncChrome();
+    }
+  }
+
+  async function removeStashById(id) {
+    beginPendingOp();
+    try {
+      const ok = await askConfirm({
+        title: '删除这一摞记录？',
+        message: '只删这条摞记录，里面的单条历史还在。',
+        detail: '以后不能再整摞粘贴，单条照常能复制。'
+      });
+      if (!ok) return;
+      try {
+        await host.removeStash(id);
+        closeStashPreview();
+        await refresh();
+        setResult('已删除这一摞记录。', 'ok');
+      } catch (error) { setResult(`删除失败：${error?.message || error}`, 'warn'); }
+    } finally { endPendingOp(); }
+  }
+
   // 多条合并复制：文本拼成一段，多张图只能作为文件，粘进聊天窗就是多个文件。
   // send=true 时复制完直接粘到呼出历史窗前的那个窗口。
   async function copyPicked(send = false) {
@@ -1397,7 +1695,7 @@
     confirmDetail.hidden = !detail;
     confirmOk.textContent = okText;
     // 叠在别的模态上时去掉自己那层遮罩，不然两层一叠就发灰。
-    const stacked = !settingsModal.hidden || !panel.hidden || !textModal.hidden || !lightbox.hidden;
+    const stacked = !settingsModal.hidden || !panel.hidden || !textModal.hidden || !lightbox.hidden || !stashModal.hidden;
     confirmModal.classList.toggle('over-modal', stacked);
     // 焦点先落在“取消”：框后面跟着的事不可撤销，不能一回车就删。
     confirmModal.hidden = false;
@@ -1427,9 +1725,9 @@
   function closePanel() { panel.hidden = true; }
 
   // —— 改文字内容 ——
-  async function openTextEditor(id) {
-    // 便签墙上的格子取自 panelRows，历史页取自 rows，两处都找一下。
-    const row = state.rows.find(item => item.id === id) || state.panelRows.find(item => item.id === id);
+  async function openTextEditor(id, fallbackRow) {
+    // 便签墙上的格子取自 panelRows，历史页取自 rows，两处都找一下；一摞预览里传进来的行作兜底。
+    const row = state.rows.find(item => item.id === id) || state.panelRows.find(item => item.id === id) || fallbackRow;
     if (!row) return;
     state.writingNew = false;
     state.editingId = id;
@@ -1762,16 +2060,20 @@
     if (event.target === lightbox || event.target === stage) closeLightbox();
   });
   // 点遮罩收起模态，点卡片内部不关。
-  for (const modal of [settingsModal, panel, textModal]) {
+  for (const modal of [settingsModal, panel, textModal, stashModal]) {
     modal.addEventListener('click', event => {
       if (event.target !== modal) return;
       if (modal === textModal) closeTextEditor();
+      else if (modal === stashModal) closeStashPreview();
       else modal.hidden = true;
     });
   }
   // 确认卡不能直接 hidden：要先把这个决定交回去，否则等它结果的代码会一直挂着。
   confirmModal.addEventListener('click', event => { if (event.target === confirmModal) settleConfirm(false); });
   confirmOk.addEventListener('click', () => settleConfirm(true));
+  el('stashClose').addEventListener('click', closeStashPreview);
+  el('stashActivate').addEventListener('click', () => { if (state.stashDetail) activateStashById(state.stashDetail.id); });
+  el('stashRemove').addEventListener('click', () => { if (state.stashDetail) removeStashById(state.stashDetail.id); });
   el('confirmCancel').addEventListener('click', () => settleConfirm(false));
   el('confirmClose').addEventListener('click', () => settleConfirm(false));
 
@@ -1780,6 +2082,7 @@
       if (settleConfirm(false)) { event.preventDefault(); return; }
       if (!sourceMenu.hidden) { setSourceMenu(false); event.preventDefault(); return; }
       if (closeLightbox()) { event.preventDefault(); return; }
+      if (closeStashPreview()) { event.preventDefault(); return; }
       if (!panel.hidden) { closePanel(); event.preventDefault(); return; }
       if (!textModal.hidden) { closeTextEditor(); event.preventDefault(); return; }
       if (!settingsModal.hidden) { closeSettings(); event.preventDefault(); return; }
@@ -1788,7 +2091,7 @@
       return;
     }
     if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
-    if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden) return;
+    if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden || !stashModal.hidden) return;
     if (!confirmModal.hidden || !sourceMenu.hidden) return;
     if (event.key === 'ArrowDown') { moveSelection(1); event.preventDefault(); }
     else if (event.key === 'ArrowUp') { moveSelection(-1); event.preventDefault(); }
@@ -1801,7 +2104,7 @@
   let autoRefreshTimer;
   function interactiveBusy() {
     return Boolean(state.query) || !lightbox.hidden || !textModal.hidden || !settingsModal.hidden
-      || !panel.hidden || !confirmModal.hidden || Boolean(state.slotDrag) || state.busy;
+      || !panel.hidden || !confirmModal.hidden || !stashModal.hidden || Boolean(state.slotDrag) || state.busy;
   }
   function scheduleAutoRefresh() {
     clearTimeout(autoRefreshTimer);
@@ -1818,6 +2121,7 @@
     // DOM 就绪广播可能先于带浏览位置的首次 State 回包，不要抢先发默认页查询。
     if (!initialStateReady) return;
     const wasEnabled = state.clipboard && state.clipboard.enabled;
+    const stashWas = !(state.clipboard && state.clipboard.stashEnabled === false);
     const previousRevision = state.revision;
     state.clipboard = next.clipboard;
     state.phase = next.phase;
@@ -1825,9 +2129,11 @@
     syncChrome();
     if (!wasEnabled && next.clipboard && next.clipboard.enabled) refresh();
     if (wasEnabled && next.clipboard && !next.clipboard.enabled) { clearSelection(); refresh(); }
+    const stashNow = !(next.clipboard && next.clipboard.stashEnabled === false);
+    if (stashWas !== stashNow) { clearSelection(); refresh(); }
     // 新记录入库：便签墙和批注组不吃列表数据，不该出现刷新提示；其他地方能自动刷就自动刷。
     if (previousRevision !== null && state.revision !== previousRevision) {
-      if (state.tab !== 'history' && state.tab !== 'favorite') return;
+      if (state.tab !== 'history' && state.tab !== 'favorite' && state.tab !== 'stash') return;
       if (hidden) { deferredRefresh = true; return; }
       if (interactiveBusy()) { staleRefresh.hidden = false; return; }
       scheduleAutoRefresh();
@@ -1886,7 +2192,7 @@
     state.phase = next.phase;
     if (Number.isFinite(next.historyRevision)) state.revision = next.historyRevision;
     const resume = next.resume;
-    if (resume && !state.requestSeq && ['history', 'favorite', 'panel', 'groups'].includes(resume.tab)) {
+    if (resume && !state.requestSeq && ['history', 'favorite', 'panel', 'groups', 'stash'].includes(resume.tab)) {
       state.tab = resume.tab;
       state.page = resume.page;
       pendingResume = resume;

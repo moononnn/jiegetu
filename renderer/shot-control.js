@@ -13,6 +13,7 @@ const pauseFullscreen = document.querySelector('#pause-fullscreen');
 const roundedOutput = document.querySelector('#rounded-output');
 // 剪贴板行：记录开关、打开历史、独立的改键编辑器。
 const clipboardEnabled = document.querySelector('#clipboard-enabled');
+const stashEnabled = document.querySelector('#stash-enabled');
 const clipboardPhase = document.querySelector('#clipboard-phase');
 const openClipboard = document.querySelector('#open-clipboard');
 const clipHotkeyDisplay = document.querySelector('#clip-hotkey-display');
@@ -68,6 +69,7 @@ let clipBeginPending = false;
 let clipCancelPending = false;
 let clipSaving = false;
 let clipTogglePending = false;
+let stashTogglePending = false;
 // 页面在飞请求计数：只用于关闭后回收复核，不改变按钮禁用状态。
 let pendingOps = 0;
 function trackOp(work) {
@@ -100,7 +102,12 @@ async function chooseTheme(button) {
   try {
     const next = await trackOp(window.shot.setTheme(source));
     themePending = false;      // 先解开，再让 showState 正常回填成功的值
-    showState(next);
+    if (next && next.theme) showState(next);
+    else {
+      // 兼容只回主题状态的主进程：不能把它塞进 showState，否则其它开关会被缺失字段清掉。
+      if (next && next.source) paintTheme(next.source);
+      if (lastState) lastState = { ...lastState, theme: next && next.source ? next : { source } };
+    }
   } catch (error) {
     // 失败回显旧态并提示：保存没成功就不能假装已经换了主题。
     paintTheme(lastState?.theme?.source);
@@ -241,6 +248,10 @@ function showState(state) {
   if (clipboardEnabled) {
     clipboardEnabled.setAttribute('aria-checked', clip.enabled === true ? 'true' : 'false');
     clipboardEnabled.disabled = clipTogglePending;
+  }
+  if (stashEnabled) {
+    stashEnabled.setAttribute('aria-checked', clip.stashEnabled !== false ? 'true' : 'false');
+    stashEnabled.disabled = stashTogglePending;
   }
   if (clipboardPhase) {
     clipboardPhase.textContent = clip.enabled !== true ? '记录未开启'
@@ -627,6 +638,16 @@ if (clipboardEnabled) {
   };
 }
 if (openClipboard) openClipboard.onclick = () => trackOp(() => window.shot.openClipboard()).catch(reportError);
+if (stashEnabled) {
+  stashEnabled.onclick = async () => {
+    if (stashTogglePending) return;
+    stashTogglePending = true;
+    stashEnabled.disabled = true;
+    try { showState(await trackOp(window.shot.setStashEnabled(!(lastState?.clipboard?.stashEnabled !== false)))); }
+    catch (error) { reportError(error); }
+    finally { stashTogglePending = false; stashEnabled.disabled = false; }
+  };
+}
 
 // 编辑中整窗口 Esc 也能取消（焦点不在 capture 上时人也能退出）。
 window.addEventListener('keydown', event => {
@@ -779,7 +800,6 @@ function showWindowState(state) {
   const maximized = Boolean(state.maximized);
   const label = maximized ? '还原窗口' : '最大化';
   maximizeButton.setAttribute('aria-label', label);
-  maximizeButton.title = label;
   maximizeIcon.toggleAttribute('hidden', maximized);
   restoreIcon.toggleAttribute('hidden', !maximized);
 }

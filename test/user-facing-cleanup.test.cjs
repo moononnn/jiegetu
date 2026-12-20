@@ -14,7 +14,7 @@ const pageIds = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(match => match
 
 test('普通设置页不再加载或显示开发探针、原始日志入口', () => {
   const scripts = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(scripts, ['shot-control.js'], '设置页只加载自己的脚本');
+  assert.deepEqual(scripts, ['tooltip.js', 'shot-control.js'], '设置页只加载气泡脚本与自己的控制脚本');
   assert.equal(html.includes('probe.js'), false, '不再加载 probe.js');
   for (const id of ['displays', 'start', 'status', 'result', 'screen', 'sample', 'diagnostic-open', 'diagnostic-status']) {
     assert.equal(pageIds.has(id), false, '普通设置页不应再有 #' + id);

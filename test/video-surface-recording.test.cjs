@@ -111,7 +111,7 @@ test('可见录制面：只开一扇窗（兼任指示条）+ 遮罩，页面是
 test('浮条样式：卡片自己画 10px 圆角、不带外框，窗口则是透明的', async () => {
   const css = await require('node:fs/promises').readFile(path.join(__dirname, '..', 'renderer', 'video-indicator.css'), 'utf8');
   const bar = /\.bar\{([^}]*)\}/.exec(css)?.[1] || '';
-  assert.match(bar, /background:#f7faf6/, '卡片底色不变');
+  assert.match(bar, /background:#fbf8f2/, '卡片底色不变');
   assert.match(bar, /border-radius:10px/, '圆角由卡片自己画');
   assert.match(css, /html,body\{[^}]*background:transparent/, '根节点透明，四角才能透出桌面');
   assert.doesNotMatch(bar, /#b8d4c3/, '不要内层对比描边');

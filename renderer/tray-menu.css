@@ -3,19 +3,19 @@
    无边框窗自己画不了阴影，只靠一层面板底色与细分隔；不用渐变、光晕或大圆卡。 */
 :root{
   color-scheme:light;
-  --paper:#f7faf6;
-  --ink:#1e4935;
-  --muted:#4e7062;
-  --subtle:#7b948a;
-  --soft:#e6f1e9;
-  --primary-wash:#edf4ef;
-  --primary-hover:#dfece4;
-  --line:#dbe6de;
-  --surface:#ffffff;
-  --focus:#376b58;
-  --danger:#934357;
-  --danger-soft:#f6e8ec;
-  --scroll:#c9dfd3;
+  --paper:#fbf8f2;
+  --ink:#2f3a34;
+  --muted:#6d7d73;
+  --subtle:#8b998f;
+  --soft:#eaf2ec;
+  --primary-wash:#eff3ec;
+  --primary-hover:#e4eee7;
+  --line:#e3dccd;
+  --surface:#fffdf8;
+  --focus:#3f7561;
+  --danger:#b45f74;
+  --danger-soft:#f8e9ed;
+  --scroll:#cfe0d6;
   --font:'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif;
   --mono:'Cascadia Mono',Consolas,ui-monospace,monospace;
 }

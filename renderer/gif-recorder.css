@@ -1,4 +1,4 @@
-:root{--bg:#f7faf6;--ink:#244e43;--muted:#486c5c;--mint:#e6f1e9;--line:#dce7df;--line-soft:#bdf0d5;--accent:#e89bb0;--radius:8px}
+:root{--bg:#fbf8f2;--surface:#fffdf8;--ink:#2f3a34;--muted:#6d7d73;--mint:#eaf2ec;--primary:#4f8f77;--primary-hover:#3f7561;--on-primary:#fffdf8;--line:#e3dccd;--line-soft:#b5d9c4;--accent:#d98aa0;--radius:8px}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;width:100%;height:100%;overflow:hidden}
@@ -16,7 +16,7 @@ section{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1}
 #record .row{flex:1;min-width:0;flex-wrap:nowrap;gap:8px}
 #record strong{flex:none;max-width:40%;font-size:13px;font-weight:600}
 #record #message{flex:1;min-width:0;margin:0;display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#record .dot{width:8px;height:8px;flex:none;border-radius:50%;background:#65a987;opacity:1}
+#record .dot{width:8px;height:8px;flex:none;border-radius:50%;background:#4f8f77;opacity:1}
 #record .meta{display:none}
 #record .actions{flex:none;flex-wrap:nowrap;gap:6px}
 #record button{min-height:26px;padding:3px 10px;font-size:12.5px}
@@ -35,9 +35,17 @@ button{flex:0 0 auto;min-height:30px;border:1px solid var(--line);border-radius:
 button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.5;cursor:default}
 button:not(:disabled):hover{background:var(--mint)}
+#gif-close-confirm{width:min(360px,calc(100% - 32px));padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--ink);box-shadow:0 10px 28px rgba(47,58,52,.16)}
+#gif-close-confirm::backdrop{background:rgba(47,58,52,.3)}
+#gif-close-confirm h2{margin:0 0 6px;font-size:17px}
+#gif-close-confirm p{margin:0;color:var(--muted)}
+#gif-close-confirm .confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+#discard-gif{background:#f8e7eb;border-color:#ebc9d4;color:#85465c}
+#discard-gif:hover:not(:disabled){background:#f2d7df}
 /* 复制是把图交出去的主路径；保存/另存同一层，退出组用浅绿底保证看得见。 */
-#copy,#start,#stop{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-#copy:not(:disabled):hover,#start:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--muted)}
+#copy,#start,#stop{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+#copy:not(:disabled):hover,#start:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--primary-hover)}
+#copy:not(:disabled):active,#start:not(:disabled):active,#stop:not(:disabled):active{background:#35654f;border-color:#35654f}
 #cancel,#record-retry{background:var(--mint);color:var(--ink);border-color:var(--line)}
 .preview-close{display:grid;place-items:center;width:32px;height:32px;padding:0;border-color:transparent;color:var(--muted)}
 .preview-close svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
@@ -49,4 +57,4 @@ button:not(:disabled):hover{background:var(--mint)}
 #preview-status{margin:0;flex:none;min-height:18px;color:var(--muted);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 /* 窄窗时按钮折行，不把文字挤出可见区；420×100 的录制条高度太小，不参与折行。 */
 @media(max-width:520px) and (min-height:200px){.row{align-items:flex-start}strong{flex:1 1 100%}.actions{flex:1 1 100%;justify-content:flex-end}}
-@media(prefers-reduced-motion:reduce){#copy:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--ink)}}
+@media(prefers-reduced-motion:reduce){#copy:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--primary)}}

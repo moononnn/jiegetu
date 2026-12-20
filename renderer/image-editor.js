@@ -97,7 +97,7 @@
     ];
     // 唯一一套撤销/重做放在不滚动的顶栏（文档标题与导出区之间）：工具区窄到要滚时它们也随手可点。
     const historyHtml = `<div class="ie-history" role="group" aria-label="编辑历史"><button type="button" class="ie-tool" data-action="undo" title="撤销最近一次标注 · Ctrl+Z">${icon('undo')}<span>撤销</span></button><button type="button" class="ie-tool" data-action="redo" title="恢复刚撤销的标注 · Ctrl+Y 或 Ctrl+Shift+Z">${icon('redo')}<span>重做</span></button></div>`;
-    const headerHtml = `<header class="ie-header"><div class="ie-document"><button type="button" class="ie-back" data-action="close">‹ 返回预览</button><strong class="ie-doc-title">图片编辑</strong><small class="ie-doc-size"></small><button type="button" class="ie-minimize" data-action="minimize" title="最小化到任务栏：编辑页不置顶，可以切到别的窗口" aria-label="最小化" hidden>${icon('minimize')}</button></div>${historyHtml}<div class="ie-exports" role="group" aria-label="输出"><button type="button" class="ie-outline ie-rounded" data-action="rounded" aria-pressed="false" title="勾上后，保存或复制的图片四角透明；分段导出不受影响"><span class="ie-round-check" aria-hidden="true"></span>输出带圆角</button><button type="button" class="ie-outline" data-action="segments" title="按原分辨率把这张图切成几张 PNG（带已保存的批注与说明），原图不动；自己选文件夹">分段导出</button><button type="button" class="ie-outline" data-action="save-as" title="另存到指定位置，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹">另存并复制…</button><button type="button" class="ie-outline" data-action="save" title="保存到设置的文件夹，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹，并带上批注标记（框、编号、连线）">保存并复制</button><button type="button" class="ie-primary" data-action="copy" title="复制图片（保留所有遮盖和笔迹，并带上批注标记：框、编号、连线）并在下方附上批注说明；复制后可粘贴到其他应用">复制图片</button></div></header>`;
+    const headerHtml = `<header class="ie-header"><div class="ie-document"><button type="button" class="ie-back" data-action="close">‹ 返回预览</button><strong class="ie-doc-title">图片编辑</strong><small class="ie-doc-size"></small><button type="button" class="ie-minimize" data-action="minimize" title="最小化到任务栏：编辑页不置顶，可以切到别的窗口" aria-label="最小化" hidden>${icon('minimize')}</button></div>${historyHtml}<div class="ie-exports" role="group" aria-label="输出"><button type="button" class="ie-outline ie-rounded" data-action="rounded" aria-pressed="false" title="勾上后，画面和保存或复制的图片四角透明；裁切后的新边也自动带圆角；分段导出不受影响"><span class="ie-round-check" aria-hidden="true"></span>输出带圆角</button><button type="button" class="ie-outline" data-action="segments" title="按原分辨率把这张图切成几张 PNG（带已保存的批注与说明），原图不动；自己选文件夹">分段导出</button><button type="button" class="ie-outline" data-action="save-as" title="另存到指定位置，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹">另存并复制…</button><button type="button" class="ie-outline" data-action="save" title="保存到设置的文件夹，同时复制到剪贴板；图片保留所有马赛克/纯色遮盖和笔迹，并带上批注标记（框、编号、连线）">保存并复制</button><button type="button" class="ie-primary" data-action="copy" title="复制图片（保留所有遮盖和笔迹，并带上批注标记：框、编号、连线）并在下方附上批注说明；复制后可粘贴到其他应用">复制图片</button></div></header>`;
     const optionsHtml = `<div class="ie-options" role="group" aria-label="当前工具设置"><strong class="ie-tool-name"></strong>
       <span data-tools="browse">左键拖动画面 · 空格或中键临时拖动</span>
       <span data-tools="point">点一下就落一个可编辑标记，旁边的便签直接写；写完点便签底部的「完成」收起</span>
@@ -109,7 +109,7 @@
       <span data-tools="crop" class="ie-crop-size"></span>
       <span data-tools="ocr">拖框提取文字，核对后点「复制文字」；不添加批注，也不改变图片</span>
       <button type="button" data-tools="crop" data-action="crop-apply" class="ie-primary" title="把框选范围应用为新的画面；可用撤销恢复">应用裁切</button>
-      <button type="button" data-tools="crop" data-action="crop-cancel" title="放弃这次未应用的裁切框">取消裁切</button>
+      <button type="button" data-tools="crop" data-action="crop-cancel">取消裁切</button>
       <div class="ie-colors" data-tools="pen marker line rect arrow select" role="group" aria-label="标注颜色"><span>颜色</span><div class="ie-swatches" role="group" aria-label="常用颜色">${colors.map(([name,color])=>`<button type="button" class="ie-swatch" data-color="${color}" aria-label="${name}" title="${name}" aria-pressed="false"><span aria-hidden="true"></span></button>`).join('')}</div><label title="自选其他颜色"><input data-setting="color" type="color" value="#e05278" aria-label="自选标注颜色"></label></div>
       <label data-tools="pen line rect arrow select" title="粗细按原图像素计算">粗细 <input data-range="width" type="range" min="0" max="1000" value="0" aria-label="笔画粗细滑块"><input data-setting="width" type="number" min="1" max="48" value="6" aria-label="原图像素线宽"><span>px</span></label>
       <label data-tools="marker" title="马克笔自己的粗细，按原图像素算">笔宽 <input data-range="markerWidth" type="range" min="0" max="1000" value="0" aria-label="马克笔笔宽滑块"><input data-setting="markerWidth" type="number" min="8" max="96" value="34" aria-label="马克笔原像素笔宽"><span>px</span></label>
@@ -2601,6 +2601,8 @@
         if (rect && rect.width > 0 && rect.height > 0) drawNote(ctx, { rect }, { preview: true, seed: 'ocr-selection' });
       }
       ctx.restore();
+      // 只预览不写历史：勾了圆角时，当前视窗（含裁切后的新画面）四角也按同一圆角公式透明。
+      if (live && roundedOutput) roundMaskAt(ctx, view.x, view.y, view.width, view.height);
     }
     function render() {
       frame = 0; if (!opened || !image) return;
@@ -3686,7 +3688,8 @@
         case 'rounded':
           roundedOutput = !roundedOutput;
           button.setAttribute('aria-pressed', roundedOutput ? 'true' : 'false');
-          status(roundedOutput ? '以后保存或复制会带透明圆角；再点一次取消' : '圆角已取消，输出保持原样');
+          status(roundedOutput ? '画面和以后保存或复制都会带透明圆角；再点一次取消' : '圆角已取消，画面和输出保持原样');
+          schedule();
           break;
         case 'segments':
           if (typeof onSegmentRequest !== 'function') { status('这个窗口不支持分段导出'); break; }
@@ -3921,23 +3924,28 @@
       const targetsBox=$('.ie-bubble-targets'); if (targetsBox) targetsBox.textContent='';
       renderMarkers();
     }
-    // 导出圆角：半径与截图端的 core/rounded-screenshot.cjs 同一公式（短边 1/30，最大 24），
-    // 用 destination-in 把四角切透明；只在导出时做，画布像素和撤销历史都不动。
-    function roundOutputCorners(ctx, w, h) {
+    // 圆角公式与截图端的 core/rounded-screenshot.cjs 同一公式（短边 1/30，最大 24）。
+    // 用 destination-in 在显示与导出时把四角切透明；底层像素和撤销历史都不动。
+    function traceRoundedRect(ctx, x, y, w, h) {
       const radius = Math.min(24, Math.min(w, h) / 30);
-      if (!(radius > 0)) return;
+      if (!(radius > 0)) return false;
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y); ctx.arcTo(x + w, y, x + w, y + radius, radius);
+      ctx.lineTo(x + w, y + h - radius); ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+      ctx.lineTo(x + radius, y + h); ctx.arcTo(x, y + h, x, y + h - radius, radius);
+      ctx.lineTo(x, y + radius); ctx.arcTo(x, y, x + radius, y, radius);
+      ctx.closePath();
+      return true;
+    }
+    function roundMaskAt(ctx, x, y, w, h) {
+      if (!traceRoundedRect(ctx, x, y, w, h)) return;
       ctx.save();
       ctx.globalCompositeOperation = 'destination-in';
-      ctx.beginPath();
-      ctx.moveTo(radius, 0);
-      ctx.lineTo(w - radius, 0); ctx.arcTo(w, 0, w, radius, radius);
-      ctx.lineTo(w, h - radius); ctx.arcTo(w, h, w - radius, h, radius);
-      ctx.lineTo(radius, h); ctx.arcTo(0, h, 0, h - radius, radius);
-      ctx.lineTo(0, radius); ctx.arcTo(0, 0, radius, 0, radius);
-      ctx.closePath();
       ctx.fillStyle = '#000'; ctx.fill();
       ctx.restore();
     }
+    function roundOutputCorners(ctx, w, h) { roundMaskAt(ctx, 0, 0, w, h); }
     // 导出统一走这一条：只从当前 compose 画布取图（含所有可见马赛克/纯色/笔迹，不含批注标记），
     // 绝不回交原始 dataUrl 或位图。保存、复制、缩略图的像素源完全相同。
     async function encodePng() {
@@ -4630,7 +4638,13 @@
         const view=currentView();
         const scale=Math.min(1,maxWidth/view.width,maxHeight/view.height,Math.sqrt(8000000/(view.width*view.height)));
         const canvas=document.createElement('canvas'); canvas.width=Math.max(1,Math.floor(view.width*scale)); canvas.height=Math.max(1,Math.floor(view.height*scale));
-        try { const ctx=canvas.getContext('2d'); ctx.scale(canvas.width/view.width,canvas.height/view.height); compose(ctx); return canvas.toDataURL('image/png'); }
+        try {
+          const ctx=canvas.getContext('2d');
+          ctx.scale(canvas.width/view.width,canvas.height/view.height);
+          compose(ctx);
+          if (roundedOutput) roundOutputCorners(ctx, view.width, view.height);
+          return canvas.toDataURL('image/png');
+        }
         finally { canvas.width=canvas.height=0; }
       },
       close() {

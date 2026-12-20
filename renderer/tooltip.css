@@ -1,0 +1,51 @@
+/* 自绘悬停气泡：替换 WebView2 的原生 title 提示（那个又小又黑，字还容易溢出）。
+   样式跟着应用的纸面 + 墨绿配色走；只在鼠标悬停或键盘焦点时由 tooltip.js 挂到 body 上。 */
+:root{
+  --tip-bg:#fffdf8;
+  --tip-ink:#2f3a34;
+  --tip-border:#e3dccd;
+  --tip-shadow:0 6px 20px rgba(47,58,52,.14), 0 1px 2px rgba(47,58,52,.08);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --tip-bg:#202f29;
+    --tip-ink:#e0eee5;
+    --tip-border:#486959;
+    --tip-shadow:0 8px 24px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.35);
+  }
+}
+#app-tooltip{
+  position:fixed;
+  z-index:2147483000;
+  left:0;
+  top:0;
+  box-sizing:border-box;
+  max-width:min(320px, calc(100vw - 24px));
+  padding:8px 11px 9px;
+  border-radius:10px;
+  border:1px solid var(--tip-border);
+  background:var(--tip-bg);
+  color:var(--tip-ink);
+  box-shadow:var(--tip-shadow);
+  font:12px/1.6 'Microsoft YaHei UI', system-ui, sans-serif;
+  letter-spacing:.01em;
+  text-align:left;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  pointer-events:none;
+  user-select:none;
+  visibility:hidden;
+  opacity:0;
+  transform:translateY(-2px) scale(.985);
+  transition:opacity .11s ease, transform .11s ease, visibility 0s linear .11s;
+}
+#app-tooltip[data-side="above"]{transform:translateY(2px) scale(.985)}
+#app-tooltip[data-show="true"]{
+  visibility:visible;
+  opacity:1;
+  transform:none;
+  transition:opacity .11s ease, transform .11s ease, visibility 0s;
+}
+@media (prefers-reduced-motion: reduce){
+  #app-tooltip{transition:none}
+}

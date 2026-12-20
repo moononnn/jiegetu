@@ -7,10 +7,11 @@ const vm = require('node:vm');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 const RECORDER_IDS = ['record', 'preview', 'mode', 'timer', 'stop', 'cancel', 'record-retry', 'size', 'message',
-  'image', 'preview-status', 'save', 'save-as', 'copy', 'retry', 'close', 'edit', 'gif-editor'];
+  'image', 'preview-status', 'save', 'save-as', 'copy', 'retry', 'close', 'edit', 'gif-editor',
+  'gif-close-confirm', 'keep-gif', 'discard-gif'];
 
 // 最小 fake DOM：只有本页会用到的查询、事件、hidden/textContent/disabled 与 img.src。
-function recorderHarness({ status = { mode: 'starting' }, readyFails = false, actionFails = false, actionGate, withBridge = true, editor = null, editable = false } = {}) {
+function recorderHarness({ status = { mode: 'starting' }, readyFails = false, actionFails = false, actionGate, withBridge = true, editor = null, editable = false, innerWidth } = {}) {
   const nodes = Object.fromEntries(RECORDER_IDS.map(id => [id, {
     hidden: ['preview', 'timer', 'stop', 'record-retry'].includes(id), style: {}, textContent: '', disabled: false, src: '',
     attributes: {}, listeners: {},
@@ -18,11 +19,17 @@ function recorderHarness({ status = { mode: 'starting' }, readyFails = false, ac
     addEventListener(type, fn) { this.listeners[type] = fn; },
     click() { return this.listeners.click?.(); }
   }]));
-  const order = [], actions = [], revokes = [], blobs = [], statusHandlers = [], previewHandlers = [];
+  Object.assign(nodes['gif-close-confirm'], {
+    open: false,
+    showModal() { this.open = true; },
+    close() { this.open = false; }
+  });
+  const order = [], actions = [], revokes = [], blobs = [], statusHandlers = [], previewHandlers = [], previewReadyCalls = [];
   const windowListeners = new Map();
   const bridge = {
     ready: () => { order.push('ready'); return readyFails ? Promise.reject(new Error('SECRET_READY')) : Promise.resolve(status); },
     action: async value => { actions.push(value); if (actionGate) await actionGate; if (actionFails) throw new Error('SECRET_ACTION'); return { ok: true }; },
+    previewReady: () => { previewReadyCalls.push(1); return Promise.resolve({ ok: true }); },
     onStatus: fn => { order.push('onStatus'); statusHandlers.push(fn); return () => {}; },
     onPreview: fn => { order.push('onPreview'); previewHandlers.push(fn); return () => {}; }
   };
@@ -30,13 +37,14 @@ function recorderHarness({ status = { mode: 'starting' }, readyFails = false, ac
   const url = { createObjectURL: blob => { blobs.push(blob); return `blob:gif-${blobs.length}`; }, revokeObjectURL: value => revokes.push(value) };
   class FakeBlob { constructor(parts, options) { this.parts = parts; this.type = options?.type; } }
   const window = { addEventListener: (type, fn) => windowListeners.set(type, fn) };
+  if (innerWidth !== undefined) window.innerWidth = innerWidth;
   if (withBridge) window.gifRecorder = bridge;
   if (editable) { bridge.edit=async()=>({token:'token'}); window.ImageDecoder=function(){}; }
   if (editor) window.createGifEditor=options=> { editor.options=options; return editor; };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/gif-recorder.js'), 'utf8'), {
     document, window, Blob: FakeBlob, URL: url, location: { search: '' }, console
   });
-  return { nodes, order, actions, revokes, blobs, windowListeners,
+  return { nodes, order, actions, revokes, blobs, windowListeners, window, previewReadyCalls,
     emitStatus: value => statusHandlers.forEach(fn => fn(value)),
     emitPreview: value => previewHandlers.forEach(fn => fn(value)),
     keydown: (key, extra = {}) => {
@@ -73,6 +81,37 @@ test('准备中与生成中：停止隐藏、只留取消，取消仍能按', as
   assert.equal(h.nodes.stop.hidden, true);
   assert.equal(h.nodes.cancel.disabled, false, '生成中仍可取消，交给主进程判断');
   assert.equal(h.nodes.timer.textContent, '00:12', '生成中保留最后的时长');
+});
+
+test('从录制浮条进预览：窗口还小时先不切页，回话撑大后再显示预览', async () => {
+  const h = recorderHarness({ status: { mode: 'recording', width: 640, height: 400 }, innerWidth: 420 });
+  await tick();
+  h.emitStatus({ mode: 'finishing' });
+  assert.equal(h.nodes.mode.textContent, '正在生成 GIF…');
+  assert.equal(h.nodes.stop.hidden, true, '生成中不再给停止按钮');
+  h.emitPreview({ bytes: new Uint8Array(64), width: 640, height: 400, elapsedMs: 5_000 });
+  assert.equal(h.nodes.preview.hidden, true, '浮条没撑大前不显示被挤扁的预览');
+  assert.equal(h.nodes.record.hidden, false);
+  assert.equal(h.nodes.mode.textContent, '正在生成 GIF…', '浮条继续显示正在生成');
+  assert.equal(h.previewReadyCalls.length, 1, '要告诉主进程可以把窗口撑大了');
+  h.window.innerWidth = 900;
+  h.windowListeners.get('resize')?.();
+  assert.equal(h.nodes.preview.hidden, false);
+  assert.equal(h.nodes.record.hidden, true);
+  assert.equal(h.nodes.mode.textContent, 'GIF 预览');
+});
+
+test('preview 状态先到但数据未到：不闪空预览，仍显示正在生成', async () => {
+  const h = recorderHarness({ status: { mode: 'recording', width: 640, height: 400 } });
+  await tick();
+  h.emitStatus({ mode: 'finishing' });
+  h.emitStatus({ mode: 'preview', width: 640, height: 400, message: 'GIF 已生成，可保存或复制' });
+  assert.equal(h.nodes.mode.textContent, '正在生成 GIF…');
+  assert.equal(h.nodes.preview.hidden, true);
+  assert.equal(h.nodes.record.hidden, false);
+  h.emitPreview({ bytes: new Uint8Array(64), width: 640, height: 400, elapsedMs: 5_000 });
+  assert.equal(h.nodes.preview.hidden, false);
+  assert.equal(h.nodes.mode.textContent, 'GIF 预览');
 });
 
 test('preview 只认有界 Uint8Array：合法就换成 blob 并显示尺寸/时长/体积', async () => {
@@ -170,7 +209,7 @@ test('防动作连发：第一次未回包前再点不再发', async () => {
   await first; await second;
 });
 
-test('Esc：录制中停止、预览中关闭，其余阶段不发动作', async () => {
+test('Esc：录制中停止、预览中弹出关闭确认，其余阶段不发动作', async () => {
   const recording = recorderHarness({ status: { mode: 'recording' } });
   await tick();
   const escape = recording.keydown('Escape');
@@ -181,6 +220,11 @@ test('Esc：录制中停止、预览中关闭，其余阶段不发动作', async
   await tick();
   preview.emitPreview({ bytes: new Uint8Array(64), width: 640, height: 400, elapsedMs: 5_000 });
   preview.keydown('Escape');
+  assert.equal(preview.nodes['gif-close-confirm'].open, true, '预览里 Esc 先弹确认');
+  assert.deepEqual(preview.actions, [], '还没确认不直接丢弃 GIF');
+  preview.nodes['discard-gif'].click();
+  await tick();
+  assert.equal(preview.nodes['gif-close-confirm'].open, false);
   assert.deepEqual(preview.actions, ['cancel']);
 
   const starting = recorderHarness({ status: { mode: 'starting' } });
@@ -191,6 +235,24 @@ test('Esc：录制中停止、预览中关闭，其余阶段不发动作', async
   saving.keydown('Escape');
   assert.deepEqual(starting.actions, []);
   assert.deepEqual(saving.actions, [], '准备/保存阶段不抢主进程判断');
+});
+
+test('GIF 预览点关闭先确认：继续查看保留 GIF，丢弃并关闭才发 cancel', async () => {
+  const h = recorderHarness({ status: { mode: 'finishing', width: 640, height: 400 } });
+  await tick();
+  h.emitPreview({ bytes: new Uint8Array(64), width: 640, height: 400, elapsedMs: 5_000 });
+  h.nodes.close.click();
+  assert.equal(h.nodes['gif-close-confirm'].open, true);
+  assert.deepEqual(h.actions, [], '点关闭不直接丢弃');
+  h.nodes['keep-gif'].click();
+  assert.equal(h.nodes['gif-close-confirm'].open, false);
+  assert.deepEqual(h.actions, [], '继续查看不发动作');
+  assert.equal(h.nodes.preview.hidden, false, 'GIF 还在预览');
+  h.nodes.close.click();
+  h.nodes['discard-gif'].click();
+  await tick();
+  assert.equal(h.nodes['gif-close-confirm'].open, false);
+  assert.deepEqual(h.actions, ['cancel']);
 });
 
 test('换图与关页都会回收 Blob URL', async () => {
@@ -225,6 +287,8 @@ test('录制页只用 blob 图片与 textContent：源码无 innerHTML/fetch，C
   const css = fs.readFileSync(path.join(__dirname, '../renderer/gif-recorder.css'), 'utf8');
   assert.match(css, /\[hidden\]\{display:none!important\}/);
   assert.match(css, /#image\{[^}]*object-fit:contain/);
+  assert.match(css, /:root\{[^}]*--surface:#fffdf8/);
+  assert.match(css, /#gif-close-confirm\{[^}]*background:var\(--surface\)/);
 });
 
 test('保存失败：图不丢、预览不切走，错误写在可见的预览状态里', async () => {
@@ -374,6 +438,17 @@ test('边框：不可信布局一律不显示、不就绪', () => {
   }
   const notFixed = borderHarness({ search: borderLayout({ width: 1920, height: 1080 }, { x: 0, y: 0, width: 100, height: 100 }), position: 'absolute' });
   assert.equal(notFixed.window.gifBorderReady, false, '样式没加载就不算就绪');
+});
+
+test('录制条与预览的基础按钮不再挂悬停说明，只留复制那句文件粘贴提醒', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../renderer/gif-recorder.html'), 'utf8');
+  for (const id of ['start', 'stop', 'cancel', 'record-retry', 'retry', 'save', 'save-as', 'close']) {
+    const tag = html.match(new RegExp(`<button id="${id}"[^>]*>`));
+    assert.ok(tag, id);
+    assert.doesNotMatch(tag[0], /\stitle="/, `${id} 不该再挂基础气泡`);
+  }
+  assert.match(html.match(/<button id="copy"[^>]*>/)[0], /title="接收软件需支持文件粘贴"/);
+  assert.doesNotMatch(html, /<section id="record"[^>]*title=/, '浮条上也不挂整条说明');
 });
 
 test('边框页是纯静态色条：无脚本、无 IPC、无网络、不再整屏铺一层', () => {

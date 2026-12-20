@@ -150,3 +150,15 @@ func TestEditStateDiscardClearsDoc(t *testing.T) {
 		t.Fatalf("文档已清时应当报失效：%v", err)
 	}
 }
+
+func TestEditorCloseEndsRoundInsteadOfReturningToSelection(t *testing.T) {
+	shell, _ := editorTestShell(t)
+	svc := &editorService{shell: shell}
+	ok, err := svc.Close(map[string]any{"token": "doc-token"})
+	if !ok || err != nil {
+		t.Fatalf("关闭编辑窗失败：%v", err)
+	}
+	if shell.editor != nil || shell.sel != nil {
+		t.Fatalf("关闭编辑窗后应结束整轮截图，不再留选区页：editor=%v sel=%v", shell.editor, shell.sel)
+	}
+}

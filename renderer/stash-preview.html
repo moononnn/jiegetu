@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'">
+<title>截个图 · 看大图</title>
+<link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="stash-preview.css"><link rel="stylesheet" href="theme.css"><script src="tooltip.js" defer></script><script src="stash-preview.js" defer></script>
+</head>
+<body><main id="viewer" aria-label="查看大图">
+<header class="viewer-head"><button id="close" type="button" class="close" title="关闭（Esc）" aria-label="关闭">✕</button></header>
+<section id="stage" class="stage" aria-label="大图"><img id="image" class="image loading" alt="" draggable="false"><span id="hint" class="hint">正在打开大图…</span></section>
+<footer class="viewer-bar"><span id="meta"></span><div class="tools"><button id="zoomOut" type="button" class="ghost" title="缩小（滚轮也行）">－</button><button id="zoomReset" type="button" class="ghost" title="回到适应窗口">适应</button><button id="zoomIn" type="button" class="ghost" title="放大（滚轮也行）">＋</button></div></footer>
+</main></body></html>

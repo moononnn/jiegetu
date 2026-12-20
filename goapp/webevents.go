@@ -29,6 +29,7 @@ type clipboardSummary struct {
 	HotkeyLabel      string `json:"hotkeyLabel"`
 	WallHotkey       string `json:"wallHotkey"`
 	PauseFullscreen  bool   `json:"pauseFullscreen"`
+	StashEnabled     bool   `json:"stashEnabled"`
 	HotkeyRegistered bool   `json:"hotkeyRegistered"`
 	HotkeyEditing    bool   `json:"hotkeyEditing"`
 	Phase            string `json:"phase"`

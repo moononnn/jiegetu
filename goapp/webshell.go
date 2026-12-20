@@ -62,6 +62,8 @@ type webShell struct {
 	clipTargetMu sync.Mutex
 	clipTarget   clipPasteTarget
 	wall         wallCompanion
+	// stash 是「一摞」截图的小浮条与暂存；nil 表示没装。
+	stash *stashService
 
 	status   string
 	lastErr  bool
@@ -214,6 +216,8 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 	if err != nil {
 		return err
 	}
+	// 启动时就把保存的浅色/深色/跟随系统交给 MyGo，页面首帧即按对应外观绘制。
+	applyNativeTheme(shell.profile.state.Theme)
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		if hasQuitFlag(args) {
 			diag.Record("quit-request", map[string]any{"source": "cli"})
@@ -228,6 +232,7 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 	shell.helperOverride = func() string { return shell.helperPath }
 	shell.clipboardHelperOverride = clipHelper
 	shell.recordHelperOverride = recordHelper
+	shell.stash = newStashService(shell)
 	if err := mygo.Protocol.Handle("mygo", shell.videoFrontend(mygo.FileServer(os.DirFS(root)))); err != nil {
 		return err
 	}
@@ -238,6 +243,7 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 	mygo.BindAs("scrollbar", &scrollBarService{shell: shell})
 	mygo.BindAs("gifrec", &gifBridge{service: &gifService{shell: shell}})
 	mygo.BindAs("clipboard", newClipboardService(shell))
+	mygo.BindAs("stash", shell.stash)
 	mygo.BindAs("ws", &workspaceService{shell: shell})
 	mygo.BindAs("trayMenu", &trayMenuService{shell: shell})
 	mygo.BindAs("welcome", &welcomeService{shell: shell})
@@ -319,6 +325,8 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 			go shell.clipboard().startRecorder()
 		}
 		mygo.App.OnQuit(func() { shell.clipboard().stopRecorder() })
+		// 卡死兜底：选区页连续一阵不应答就强制退出，别把全屏选区窗留在屏幕上。
+		startFreezeWatchdog(shell)
 	})
 	return mygo.App.Run()
 }
@@ -655,7 +663,7 @@ func (s *webShell) openSettingsWindow(section string) error {
 		MinWidth:        580,
 		MinHeight:       480,
 		Frameless:       true,
-		BackgroundColor: "#f7faf6",
+		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
 		URL:             "/renderer/index.html",
 		Page: mygo.PageOptions{
 			PreloadScript: webPreloadScript,

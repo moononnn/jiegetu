@@ -120,3 +120,40 @@ test('不改探针/边框页：gif-border、target、overlay 不引入 theme.css
   }
   assert.doesNotMatch(read('gif-border.css'), /var\(--(?:theme|paper|bg|ink)/, '录制边框色保持原常量');
 });
+
+test('每个有 UI 深色版的页面都覆盖到：一摞三窗、欢迎页、视频剪辑、托盘、剪贴板、工作台', () => {
+  for (const selector of ['body:has(> #stash-panel)', 'body:has(> #text-editor)', 'body:has(> #viewer)']) {
+    assert.match(DARK, new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{--bg:#17231f'), selector + ' 要有深色 token');
+  }
+  assert.match(DARK, /body:has\(> #stash-panel\)[^{]*\{[^}]*--primary:#b6dbc6/);
+  assert.match(DARK, /body:has\(> #text-editor\)[^{]*\{[^}]*--field:#202f29/);
+  assert.match(DARK, /#actions \.round-check\{background:#202f29;border-color:#486959\}/);
+  assert.match(DARK, /#actions #record-gif,#actions #record-video\{color:#e0eee5;border-color:#486959\}/);
+  assert.match(DARK, /#actions #record-gif:hover:not\(:disabled\),#actions #record-video:hover:not\(:disabled\)\{background:#30483d\}/);
+  assert.match(DARK, /#actions #copy-rounded\[aria-pressed="true"\] \.round-check\{background:#b6dbc6;border-color:#b6dbc6\}/);
+  assert.match(DARK, /#actions #copy-rounded:hover:not\(:disabled\),#actions #retake:hover:not\(:disabled\)\{background:#30483d\}/);
+  assert.match(DARK, /#gif-editor \.ge-actions \[data-ge="remove"\]\{background:#3b2730;border-color:#6d4253;color:#f4a8b9\}/);
+  assert.match(DARK, /#gif-editor \.ge-actions \[data-ge="remove"\]:hover:not\(:disabled\)\{background:#4a2f3a\}/);
+  assert.match(DARK, /body:has\(> #record\) #gif-close-confirm\{border-color:#486959;box-shadow:/);
+  assert.match(DARK, /body:has\(> #record\) #discard-gif\{background:#3b2730;border-color:#6d4253;color:#f4a8b9\}/);
+  for (const page of ['welcome.css', 'video-editor.css', 'tray-menu.css', 'clipboard-history.css', 'workspace.css']) {
+    const css = stripComments(read(page));
+    assert.match(css, /@media \(prefers-color-scheme:\s*dark\)/, page + ' 要有自己的深色媒体查询');
+  }
+  assert.match(stripComments(read('welcome.css')), /@media \(prefers-color-scheme:\s*dark\)[\s\S]*--paper: #17231f/);
+  assert.match(stripComments(read('video-editor.css')), /@media \(prefers-color-scheme:\s*dark\)[\s\S]*--bg: #17231f/);
+  for (const page of ['tray-menu.html', 'workspace.html', 'clipboard-history.html', 'welcome.html', 'video-editor.html']) {
+    assert.ok(read(page).length > 0, page + ' 存在');
+  }
+});
+
+test('其他页深色悬停/选中也不掉回浅底浅字', () => {
+  const clip = stripComments(read('clipboard-history.css'));
+  const clipDark = clip.slice(clip.indexOf('@media (prefers-color-scheme: dark)'));
+  assert.match(clipDark, /\.clip-toast \{ color: #14211c; \}/);
+  assert.match(clipDark, /\.clip-stale:hover \{ background: #30483d; \}/);
+  assert.match(clipDark, /button\.danger\.strong:hover:not\(:disabled\) \{ background: #4a2f3a; border-color: #6d4253; \}/);
+  const welcome = stripComments(read('welcome.css'));
+  const welcomeDark = welcome.slice(welcome.indexOf('@media (prefers-color-scheme: dark)'));
+  assert.match(welcomeDark, /\.primary:active \{ color: #e0eee5; \}/);
+});

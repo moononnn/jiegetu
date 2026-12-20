@@ -44,6 +44,7 @@ func (s *webShell) state() shotState {
 			HotkeyLabel:      acceleratorLabel(state.Clipboard.Hotkey),
 			WallHotkey:       state.Clipboard.WallHotkey,
 			PauseFullscreen:  state.Clipboard.PauseFullscreen,
+			StashEnabled:     state.Clipboard.StashEnabled,
 			HotkeyRegistered: s.clipHk != nil && !editingClip,
 			HotkeyEditing:    editingClip,
 			Phase:            s.clipboardPhase(),
@@ -213,21 +214,22 @@ func (svc *shotService) SetClipboardHotkey(accelerator, token string) (shotState
 	return shell.state(), nil
 }
 
-// SetTheme 保存主题三态并推给设置页。
-func (svc *shotService) SetTheme(source string) (themeState, error) {
+// SetTheme 保存主题三态，交给 MyGo 强制切外观，并返回完整设置态（设置页会整包 showState）。
+func (svc *shotService) SetTheme(source string) (shotState, error) {
 	shell := svc.shell
 	switch source {
 	case "system", "light", "dark":
 	default:
-		return currentTheme(shell.profile.state.Theme), fmt.Errorf("主题设置无效")
+		return shell.state(), fmt.Errorf("主题设置无效")
 	}
 	next := shell.profile.state
 	next.Theme = source
 	if err := shell.saveSettings(next); err != nil {
-		return currentTheme(shell.profile.state.Theme), fmt.Errorf("设置没有保存成功，已保留原来的设置")
+		return shell.state(), fmt.Errorf("设置没有保存成功，已保留原来的设置")
 	}
 	shell.theme = currentTheme(source)
-	return shell.theme, nil
+	applyNativeTheme(source)
+	return shell.state(), nil
 }
 
 // SetRoundedOutput 保存「截图默认带圆角」。
@@ -237,6 +239,28 @@ func (svc *shotService) SetRoundedOutput(enabled bool) (shotState, error) {
 	next.RoundedOutput = enabled
 	if err := shell.saveSettings(next); err != nil {
 		return shell.state(), fmt.Errorf("设置没有保存成功，已保留原来的设置")
+	}
+	return shell.state(), nil
+}
+
+// SetStashEnabled 打开或关闭「一摞」：关掉后不再收集新摞，当前摞清掉、面板收起、Ctrl+V 热键注销。
+func (svc *shotService) SetStashEnabled(enabled bool) (shotState, error) {
+	shell := svc.shell
+	next := shell.profile.state
+	next.Clipboard.StashEnabled = enabled
+	if err := shell.saveSettings(next); err != nil {
+		return shell.state(), fmt.Errorf("设置没有保存成功，已保留原来的设置")
+	}
+	if shell.stash != nil {
+		shell.stash.applyEnabled(enabled)
+	}
+	if clip := shell.clipboard(); clip != nil {
+		clip.emitState()
+	}
+	if enabled {
+		shell.setStatus("已开启一摞。", false)
+	} else {
+		shell.setStatus("已关闭一摞。", false)
 	}
 	return shell.state(), nil
 }

@@ -2423,3 +2423,58 @@ test('只有空格/换行的说明点「完成」：仍收起、位置留着、�
   assert.equal(relAfter.ops, relBefore.ops, '不新增 op');
   assert.equal(relAfter.cursor, relBefore.cursor, '不推进历史');
 });
+
+test('圆角勾选后：编辑画面按当前视窗切圆，裁切后的新边也自动变圆；缩略图一致，取消后停止', async () => {
+  const h = harness();
+  await h.open({ roundedDefault: true });
+  const display = h.q('.ie-display');
+  const arcs = canvas => canvas.context.calls.filter(call => call.name === 'arcTo').map(call => call.args);
+  const roundedButton = h.q('[data-action="rounded"]');
+  assert.equal(roundedButton.getAttribute('aria-pressed'), 'true');
+
+  // 先关再开：关掉后渲染不再打圆角遮罩；重新勾上按 400×300 视窗的半径 10 画四个角。
+  display.context.calls.length = 0;
+  h.click(roundedButton); h.dom.flushFrames();
+  assert.deepEqual(arcs(display), [], '取消圆角后画面不再切圆');
+  display.context.calls.length = 0;
+  h.click(roundedButton); h.dom.flushFrames();
+  assert.deepEqual(arcs(display).slice(0, 4), [
+    [400, 0, 400, 10, 10], [400, 300, 390, 300, 10], [0, 300, 0, 290, 10], [0, 0, 10, 0, 10],
+  ], '编辑画面四角按当前视窗半径 10 切透明');
+
+  // 裁掉上半，只留上面 400×180：新视窗半径 6，直角的新切边也自动按圆角遮罩走。
+  h.tool('crop'); h.dom.flushFrames();
+  const zoom = Math.min((400 - 32) / 400, (300 - 32) / 300);
+  const cropScreen = (x, y) => ({ x: Math.max(16, (400 - 400 * zoom) / 2) + x * zoom, y: 16 + y * zoom });
+  const scroller = h.q('.ie-scroll');
+  const pointer = (p, extra = {}) => ({ clientX: p.x, clientY: p.y, pointerId: 13, button: 0, buttons: 1, pointerType: 'mouse',
+    preventDefault() {}, setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false, getCoalescedEvents: () => [], ...extra });
+  // 进裁切时自带整图全选框；拖右下角手柄把下边收到 180，留下上方 400×180。
+  scroller.emit('pointerdown', pointer(cropScreen(400, 300)));
+  scroller.emit('pointermove', pointer(cropScreen(400, 180)));
+  scroller.emit('pointerup', pointer(cropScreen(400, 180), { buttons: 0 }));
+  display.context.calls.length = 0;
+  h.click(h.q('[data-action="crop-apply"]')); h.dom.flushFrames();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.editor.cropRect)), { x: 0, y: 0, width: 400, height: 180 });
+  const afterCrop = arcs(display);
+  assert.ok(afterCrop.length >= 4, '裁切应用后的画面应重新渲染');
+  assert.deepEqual(afterCrop.slice(-4), [
+    [400, 0, 400, 6, 6], [400, 180, 394, 180, 6], [0, 180, 0, 174, 6], [0, 0, 6, 0, 6],
+  ], '裁切后新视窗按半径 6 自动切圆角');
+
+  // 缩略图（返回预览/一摞存回之前看到的图）与成图同一圆角口径。
+  const beforeThumb = h.dom.canvases.length;
+  h.editor.thumbnail(800, 600);
+  assert.equal(arcs(h.dom.canvases[beforeThumb]).length, 4, '缩略图也按圆角切，不再上面直角下面圆角');
+  const beforePng = h.dom.canvases.length;
+  await h.editor.exportPNG();
+  assert.equal(arcs(h.dom.canvases[beforePng]).length, 4, '导出只切一次圆角，不重复套遮罩');
+
+  // 取消勾选后画面和缩略图都回到直角。
+  display.context.calls.length = 0;
+  h.click(roundedButton); h.dom.flushFrames();
+  assert.deepEqual(arcs(display), [], '取消勾选后画面停止圆角遮罩');
+  const beforeOff = h.dom.canvases.length;
+  h.editor.thumbnail(800, 600);
+  assert.deepEqual(arcs(h.dom.canvases[beforeOff]), [], '取消勾选后缩略图也不切圆角');
+});
