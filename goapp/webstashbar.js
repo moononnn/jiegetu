@@ -19,5 +19,6 @@
     sendLatest: () => bridge.call('stash.SendLatest'),
     cancel: () => bridge.call('stash.Cancel'),
     clear: () => bridge.call('stash.Clear'),
+    holdOff: () => bridge.call('stash.HoldOff'),
   };
 })();

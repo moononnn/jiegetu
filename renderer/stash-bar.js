@@ -5,6 +5,7 @@ const pasteBtn = document.querySelector('#paste');
 const latestBtn = document.querySelector('#latest');
 const cancelBtn = document.querySelector('#cancel');
 const clearBtn = document.querySelector('#clear');
+const holdoffBtn = document.querySelector('#holdoff');
 
 let state = { count: 0, selected: 0, busy: false, items: [] };
 let notice = '';
@@ -156,6 +157,7 @@ function render() {
   cancelBtn.disabled = state.busy;
   clearBtn.disabled = state.busy || state.count < 1;
   clearBtn.textContent = clearArmed ? '再点一次清空' : '清空';
+  holdoffBtn.disabled = state.busy || state.count < 1;
   syncCards();
 }
 
@@ -225,6 +227,17 @@ clearBtn.addEventListener('click', async () => {
     setNotice(`没能清空：${error?.message || error}`);
   }
   render();
+});
+
+holdoffBtn.addEventListener('click', async () => {
+  if (state.busy || state.count < 1) return;
+  disarmClear();
+  try {
+    const result = await window.stashBar.holdOff();
+    if (result && result.ok === false && result.message) setNotice(result.message);
+  } catch (error) {
+    setNotice(`没能暂停攒摞：${error?.message || error}`);
+  }
 });
 
 window.addEventListener('keydown', event => {

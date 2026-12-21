@@ -166,6 +166,97 @@ func TestStashSendKeepsStackAndReactivatesCtrlV(t *testing.T) {
 	}
 }
 
+func TestStashCollapsesAdjacentDuplicateButKeepsABA(t *testing.T) {
+	svc, regs, _ := newStashTestService(t)
+	base := time.Unix(1_700_000_000, 0)
+	svc.now = func() time.Time { return base }
+
+	svc.observeUserCopy(stashTextItem("同一个网址"))
+	svc.observeUserCopy(stashTextItem("同一个网址"))
+	if svc.count() != 1 || len(*regs) != 0 {
+		t.Fatalf("连续复制同一内容应只在摞里占一项且不占 Ctrl+V：count=%d regs=%v", svc.count(), *regs)
+	}
+
+	// 重复复制也算「刚有动作」：刷新计时，30 秒后接着复制别的仍算同一摞。
+	base = base.Add(20 * time.Second)
+	svc.now = func() time.Time { return base }
+	svc.observeUserCopy(stashTextItem("同一个网址"))
+	base = base.Add(15 * time.Second)
+	svc.now = func() time.Time { return base }
+	svc.observeUserCopy(stashTextItem("第二个"))
+	if svc.count() != 2 || len(*regs) != 1 {
+		t.Fatalf("刷新计时后的下一项应进同一摞：count=%d regs=%v", svc.count(), *regs)
+	}
+
+	// A、B、A 中间隔了别的，后面的 A 照常保留。
+	base = base.Add(2 * time.Second)
+	svc.now = func() time.Time { return base }
+	svc.observeUserCopy(stashTextItem("同一个网址"))
+	state := svc.state()
+	if svc.count() != 3 || len(state.Items) != 3 ||
+		state.Items[0].Preview != "同一个网址" || state.Items[1].Preview != "第二个" || state.Items[2].Preview != "同一个网址" {
+		t.Fatalf("A、B、A 应保留三项：count=%d items=%+v", svc.count(), state.Items)
+	}
+}
+
+func TestStashCollapseIgnoresClipboardFormatKey(t *testing.T) {
+	svc, regs, _ := newStashTestService(t)
+	url := "https://bailian.console.aliyun.com/cn-beijing/costing-balance/overview"
+	first := stashTextItem(url)
+	first.Key = "76b396268b94aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 浏览器复制，带自己的 HTML 边框
+	second := stashTextItem(url + "\r\n")
+	second.Key = "26e0a61f102fbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" // 从聊天窗复制链接，HTML 不同
+	svc.observeUserCopy(first)
+	svc.observeUserCopy(second)
+	if svc.count() != 1 || len(*regs) != 0 {
+		t.Fatalf("同一段文字、不同 HTML 格式的 content key 也应并成一项：count=%d regs=%v", svc.count(), *regs)
+	}
+}
+
+func TestStashHoldOffClearsStopsCollectingAndResumesAfterQuiet(t *testing.T) {
+	svc, regs, unregs := newStashTestService(t)
+	svc.observeUserCopy(stashTextItem("第一段"))
+	svc.observeUserCopy(stashTextItem("第二段"))
+	if svc.count() != 2 || len(*regs) != 1 {
+		t.Fatalf("准备失败：count=%d regs=%v", svc.count(), *regs)
+	}
+	if result := svc.HoldOff(); !result.OK {
+		t.Fatalf("先别攒了失败：%+v", result)
+	}
+	if svc.count() != 0 || len(*unregs) != 1 {
+		t.Fatalf("按了先别攒了应清掉这一摞并注销 Ctrl+V：count=%d unregs=%v", svc.count(), *unregs)
+	}
+	svc.mu.Lock()
+	gen1 := svc.holdGen
+	svc.mu.Unlock()
+	// 暂停中：再复制不收，并把安静计时重新算起。
+	svc.observeUserCopy(stashTextItem("暂停中的一段"))
+	if svc.count() != 0 {
+		t.Fatalf("暂停中不该收进摞，实际 %d", svc.count())
+	}
+	svc.mu.Lock()
+	gen2 := svc.holdGen
+	svc.mu.Unlock()
+	if gen2 == gen1 {
+		t.Fatal("暂停中来了复制应重排安静计时")
+	}
+	// 旧计时的回调不能提前恢复。
+	svc.resumeFromHold(gen1)
+	svc.observeUserCopy(stashTextItem("暂停中的另一段"))
+	if svc.count() != 0 {
+		t.Fatal("旧计时的回调不该提前恢复攒摞")
+	}
+	svc.mu.Lock()
+	gen3 := svc.holdGen
+	svc.mu.Unlock()
+	// 安静两分钟到点：恢复后下一次复制重新起一摞，先前清掉的不会回来。
+	svc.resumeFromHold(gen3)
+	svc.observeUserCopy(stashTextItem("恢复后的第一段"))
+	if svc.count() != 1 || svc.state().Items[0].Preview != "恢复后的第一段" {
+		t.Fatalf("恢复后应重新攒摞：count=%d state=%+v", svc.count(), svc.state())
+	}
+}
+
 func TestStashCapsItemsAndDropsOldest(t *testing.T) {
 	svc, _, _ := newStashTestService(t)
 	base := time.Unix(1_700_000_000, 0)

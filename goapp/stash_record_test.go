@@ -252,7 +252,7 @@ func TestStashRecordFollowsEditedHistoryText(t *testing.T) {
 	}
 }
 
-func TestClipboardPanelCopyJoinsStash(t *testing.T) {
+func TestClipboardPanelCopyDoesNotJoinStash(t *testing.T) {
 	shell, svc, st := newStashRecordTestShell(t)
 	captureClipboardWrite(t)
 	ctx := context.Background()
@@ -261,7 +261,8 @@ func TestClipboardPanelCopyJoinsStash(t *testing.T) {
 	// 先有一张截图进摞（本工具里主动复制）。
 	svc.observeOwnCopy(testPNGBytes(t, 12, 8))
 
-	// 历史里有一条网址（之前记下来的），用户在历史面板里点复制。
+	// 历史里有一条网址（之前记下来的），用户在历史面板里点复制：
+	// 只是从历史取一条出来用，不算普通复制，不进摞也不碰摞的计时。
 	link := "https://github.com/Return7-T/nano-live2d-studio"
 	rec, err := st.Record(ctx, store.RecordInput{
 		Entries: []store.RecordEntry{{Format: "text", Bytes: clipboard.EncodeTextBytes(link)}},
@@ -273,31 +274,29 @@ func TestClipboardPanelCopyJoinsStash(t *testing.T) {
 	if _, err := clip.Copy(map[string]any{"id": float64(rec.ID)}); err != nil {
 		t.Fatalf("复制历史里的网址失败：%v", err)
 	}
-
 	state := svc.state()
-	if state.Count != 2 || state.Items[1].Kind != stashKindText || state.Items[1].Preview != link {
-		t.Fatalf("历史面板里复制的网址应进摞：%+v", state)
+	if state.Count != 1 || state.Items[0].Kind != stashKindImage {
+		t.Fatalf("历史面板里复制不该进摞：%+v", state)
 	}
-	stashes, err := clip.List(map[string]any{"kind": "stash"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stashes.Stashes) != 1 || stashes.Stashes[0].Count != 2 {
-		t.Fatalf("摞记录不对：%+v", stashes.Stashes)
-	}
-	member := stashes.Stashes[0].Members[1]
-	if member.Deleted || member.HistoryID == 0 || member.Kind != "link" {
-		t.Fatalf("网址成员应关联到原历史行：%+v", member)
+	if svc.hotkeyOn {
+		t.Fatal("历史面板里复制不该让一摞成形占 Ctrl+V")
 	}
 
-	// 在面板里点粘贴（复制并送进目标窗口）也算人手复制；图片记录同样进摞。
+	// 在面板里点粘贴（复制并送进目标窗口）：同样不进摞。
 	imgID := recordPNG(t, st, "截个图", 8, 8)
 	if _, err := clip.Paste(map[string]any{"id": float64(imgID)}); err != nil {
 		t.Fatalf("粘贴历史里的图片失败：%v", err)
 	}
 	state = svc.state()
-	if state.Count != 3 || state.Items[2].Kind != stashKindImage {
-		t.Fatalf("历史面板里粘贴的图片也应进摞：%+v", state)
+	if state.Count != 1 || state.Items[0].Kind != stashKindImage {
+		t.Fatalf("历史面板里粘贴不该进摞：%+v", state)
+	}
+	stashes, err := clip.List(map[string]any{"kind": "stash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stashes.Stashes) != 0 {
+		t.Fatalf("不应产生摞记录：%+v", stashes.Stashes)
 	}
 }
 

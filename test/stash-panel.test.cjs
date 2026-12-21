@@ -47,10 +47,10 @@ class FakeNode {
 }
 
 function makeHarness() {
-  const ids = ['cards', 'summary', 'paste', 'latest', 'cancel', 'clear'];
+  const ids = ['cards', 'summary', 'paste', 'latest', 'cancel', 'clear', 'holdoff'];
   const nodes = Object.fromEntries(ids.map(id => [id, new FakeNode(id === 'cards' ? 'section' : 'button')]));
   nodes.latest.hidden = true;
-  const calls = { toggle: [], edit: [], view: [], send: 0, sendLatest: 0, cancel: 0, clear: 0 };
+  const calls = { toggle: [], edit: [], view: [], send: 0, sendLatest: 0, cancel: 0, clear: 0, holdOff: 0 };
   let emitState = null;
   const windowListeners = new Map();
   const window = {
@@ -64,6 +64,7 @@ function makeHarness() {
       sendLatest: () => { calls.sendLatest += 1; return Promise.resolve({ ok: true, pasted: true }); },
       cancel: () => { calls.cancel += 1; return Promise.resolve({ ok: true }); },
       clear: () => { calls.clear += 1; return Promise.resolve({ ok: true }); },
+      holdOff: () => { calls.holdOff += 1; return Promise.resolve({ ok: true }); },
     },
     addEventListener(type, fn) { windowListeners.set(type, fn); },
   };
@@ -171,6 +172,16 @@ test('一摞面板：粘贴 / 只贴最新 / 取消 / Esc 与两步清空', asyn
   assert.equal(h.calls.clear, 1, '第二下才清空');
 });
 
+test('一摞面板：先别攒了是一下就按的，不需要二次确认；忙时禁用', async () => {
+  const h = makeHarness();
+  await tick();
+  h.emitState(twoTextCards);
+  await h.nodes.holdoff.click();
+  assert.equal(h.calls.holdOff, 1, '点一下就叫后端清掉这一摞并暂停攒摞');
+  h.emitState({ ...twoTextCards, busy: true });
+  assert.equal(h.nodes.holdoff.disabled, true, '忙时禁用先别攒了');
+});
+
 test('一摞面板：忙时禁用按钮；单条时不显示只贴最新', async () => {
   const h = makeHarness();
   await tick();
@@ -181,11 +192,13 @@ test('一摞面板：忙时禁用按钮；单条时不显示只贴最新', async
   assert.equal(h.nodes.paste.textContent, '正在粘贴…');
   assert.equal(h.nodes.cancel.disabled, true);
   assert.equal(h.nodes.clear.disabled, true);
+  assert.equal(h.nodes.holdoff.disabled, true);
 });
 
 test('一摞面板：三个按钮在 DOM 里按主操作、只贴最新、取消排列；CSS 主按钮更宽', () => {
   const html = fs.readFileSync(path.join(__dirname, '../renderer/stash-bar.html'), 'utf8');
   assert.ok(html.indexOf('id="paste"') < html.indexOf('id="latest"') && html.indexOf('id="latest"') < html.indexOf('id="cancel"'));
+  assert.ok(html.indexOf('id="holdoff"') > 0 && html.indexOf('id="holdoff"') < html.indexOf('id="clear"'), '先别攒了放在标题行、清空旁边');
   const css = fs.readFileSync(path.join(__dirname, '../renderer/stash-bar.css'), 'utf8');
   assert.match(css, /#paste\{flex:1\.5/);
   assert.match(css, /#latest,#cancel\{flex:1/);

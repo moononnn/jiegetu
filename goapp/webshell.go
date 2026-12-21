@@ -439,6 +439,8 @@ type settingsReclaimProbe struct {
 	visible   func() bool
 	busy      func() bool
 	confirm   func() (bool, error)
+	// release 在销毁前取一次窗口状态，附在 settings-idle-release 上；nil 时只记事件名。
+	release func() map[string]any
 }
 
 const (
@@ -595,6 +597,12 @@ func (s *webShell) reclaimSettingsWindow(win *mygo.Window, seq uint64) bool {
 			reclaimable, ok := value.(bool)
 			return ok && reclaimable, nil
 		},
+		release: func() map[string]any {
+			return map[string]any{
+				"visible":   win.IsVisible(),
+				"minimized": win.IsMinimized(),
+			}
+		},
 	}
 	return s.reclaimSettingsWindowWith(win, seq, probe, win.Destroy)
 }
@@ -621,10 +629,14 @@ func (s *webShell) reclaimSettingsWindowWith(win *mygo.Window, seq uint64, probe
 	s.settingsReclaimSeq++
 	s.settingsReclaimRetries = 0
 	s.winMu.Unlock()
+	var fields map[string]any
+	if probe.release != nil {
+		fields = probe.release()
+	}
 	if destroy != nil {
 		destroy()
 	}
-	diag.Record("settings-idle-release", nil)
+	diag.Record("settings-idle-release", fields)
 	return true
 }
 
@@ -633,6 +645,10 @@ func (s *webShell) restoreSettingsWindow(win *mygo.Window) {
 	if win == nil || win.IsDestroyed() || s.settingsWindow() != win {
 		return
 	}
+	diag.Record("settings-restore", map[string]any{
+		"visible":   win.IsVisible(),
+		"minimized": win.IsMinimized(),
+	})
 	win.Show()
 }
 
@@ -645,6 +661,7 @@ func (s *webShell) openSettingsWindow(section string) error {
 	}
 	s.cancelSettingsReclaim()
 	if win != nil {
+		visibleBefore, minimizedBefore := win.IsVisible(), win.IsMinimized()
 		if win.IsMinimized() {
 			win.Restore()
 		}
@@ -653,7 +670,11 @@ func (s *webShell) openSettingsWindow(section string) error {
 		if section != "" {
 			s.emitFocusSection(section)
 		}
-		diag.Record("settings-open", nil)
+		diag.Record("settings-open", map[string]any{
+			"reused":          true,
+			"visibleBefore":   visibleBefore,
+			"minimizedBefore": minimizedBefore,
+		})
 		return nil
 	}
 	win = mygo.NewWindow(mygo.WindowOptions{
@@ -678,10 +699,18 @@ func (s *webShell) openSettingsWindow(section string) error {
 		if s.quitting || s.settingsWindow() != win {
 			return
 		}
-		diag.Record("settings-close", nil)
+		diag.Record("settings-close", map[string]any{
+			"visible":   win.IsVisible(),
+			"minimized": win.IsMinimized(),
+			"maximized": win.IsMaximized(),
+		})
 		if s.tray != nil {
 			e.PreventDefault()
 			win.Hide()
+			diag.Record("settings-hide", map[string]any{
+				"visible":   win.IsVisible(),
+				"minimized": win.IsMinimized(),
+			})
 			s.armSettingsReclaim(win)
 			return
 		}
@@ -698,7 +727,7 @@ func (s *webShell) openSettingsWindow(section string) error {
 	if section != "" {
 		s.emitFocusSection(section)
 	}
-	diag.Record("settings-open", nil)
+	diag.Record("settings-open", map[string]any{"reused": false})
 	return nil
 }
 

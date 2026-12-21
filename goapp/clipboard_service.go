@@ -1397,7 +1397,6 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 			return clipCopyResult{}, err
 		}
 		svc.touch(ctx, id)
-		svc.noteStashHistoryCopy(ctx, id)
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsGif: true}, nil
 	}
@@ -1415,7 +1414,6 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 			return clipCopyResult{}, err
 		}
 		svc.touch(ctx, id)
-		svc.noteStashHistoryCopy(ctx, id)
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsImage: true}, nil
 	}
@@ -1427,33 +1425,8 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 		return clipCopyResult{}, err
 	}
 	svc.touch(ctx, id)
-	svc.noteStashHistoryCopy(ctx, id)
 	svc.emitState()
 	return clipCopyResult{OK: true, Copied: true}, nil
-}
-
-// noteStashHistoryCopy 用户在剪贴板历史面板里主动复制（或粘贴）了一条记录：
-// 和别的程序里 Ctrl+C 一样算人手复制，这条也进一摞。
-// 本工具自己的内部写入（一摞粘贴、编辑存回等）不走 copyOne，不会误进。
-// 成员引用直接用这条历史的内容键，摞里点开时能按它找回原记录。
-func (svc *clipboardService) noteStashHistoryCopy(ctx context.Context, id int64) {
-	if svc == nil || svc.shell == nil || svc.shell.stash == nil {
-		return
-	}
-	st, err := svc.db()
-	if err != nil {
-		return
-	}
-	content, err := st.ContentOf(ctx, id)
-	if err != nil {
-		return
-	}
-	item, ok := stashItemFromParts(content.Parts)
-	if !ok {
-		return
-	}
-	item.Key = content.Key
-	svc.shell.stash.observeUserCopy(item)
 }
 
 func clipMultiCopyDir() (string, error) {

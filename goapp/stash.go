@@ -32,10 +32,12 @@ import (
 // 剪贴板事件（helper 的 userCopy 旁证）才算你亲手复制。
 
 const (
-	stashMaxItems         = 20
-	stashMaxBytes         = 240 << 20
-	stashGroupGap         = 30 * time.Second
-	stashIdleTimeout      = 3 * time.Minute
+	stashMaxItems    = 20
+	stashMaxBytes    = 240 << 20
+	stashGroupGap    = 30 * time.Second
+	stashIdleTimeout = 3 * time.Minute
+	// 「先别攒了」按下后，连续这么久没再复制才自动恢复攒摞。
+	stashHoldQuiet        = 2 * time.Minute
 	stashPasteAccelerator = "Ctrl+V"
 
 	stashPanelWidth     = 450
@@ -129,14 +131,19 @@ type stashService struct {
 	opening      bool
 	viewing      bool
 	panelVisible bool
-	target       clipPasteTarget
-	anchor       stashAnchor
-	win          *mygo.Window
-	viewWin      *mygo.Window
-	viewPayload  stashPreviewPayload
-	textWin      *mygo.Window
-	textEditID   int64
-	textPayload  stashTextEditorPayload
+	// holdOff 是面板上按了「先别攒了」：清掉摞后先不收新内容，
+	// 直到安静 stashHoldQuiet 没再复制才自动恢复（holdGen 作废旧计时）。
+	holdOff     bool
+	holdTimer   *time.Timer
+	holdGen     uint64
+	target      clipPasteTarget
+	anchor      stashAnchor
+	win         *mygo.Window
+	viewWin     *mygo.Window
+	viewPayload stashPreviewPayload
+	textWin     *mygo.Window
+	textEditID  int64
+	textPayload stashTextEditorPayload
 
 	// recordMu 串行化摞记录的落库；recordID 是当前这一摞在 stash_groups 里的行号，
 	// gen 在摞被清掉/另起时 +1，防止进行中的写库把旧行号写回新摞。
@@ -365,10 +372,28 @@ func (svc *stashService) addIncoming(item *stashItem) bool {
 		svc.mu.Unlock()
 		return false
 	}
+	if svc.holdOff {
+		// 「先别攒了」暂停中：这份不攒；有复制动静就把「安静两分钟」的计时重新算起。
+		svc.scheduleHoldResumeLocked()
+		svc.mu.Unlock()
+		return false
+	}
 	reset := false
 	if len(svc.items) > 0 && !svc.editing && now.Sub(svc.lastCopy) > stashGroupGap {
 		svc.clearLocked()
 		reset = true
+	}
+	// 连续复制同一份内容：不再占一个新格子，只当又复制了一下，刷新这摞的计时。
+	// 中间隔了别的内容（A、B、A）照常保留；隔了 30 秒已经另起新摞，也不在此列。
+	if n := len(svc.items); n > 0 {
+		if identity := stashDedupeKey(item); identity != "" && identity == stashDedupeKey(svc.items[n-1]) {
+			svc.lastCopy = now
+			if !svc.editing {
+				svc.scheduleExpiryLocked()
+			}
+			svc.mu.Unlock()
+			return false
+		}
 	}
 	for len(svc.items) >= stashMaxItems || (len(svc.items) > 0 && svc.bytes+item.sizeBytes() > stashMaxBytes) {
 		svc.dropOldestLocked()
@@ -396,6 +421,37 @@ func (svc *stashService) addIncoming(item *stashItem) bool {
 	return true
 }
 
+// stashDedupeKey 是相邻去重用的“内容同一性”：看的是摞里实际用的那份内容，
+// 不拿 content key 比。同一段网址从浏览器和聊天窗复制，文字一字不差，
+// 但带着的 HTML 边框/格式不一样，content key 就不同；拿 Key 比会把同一段当成两项。
+// 文字按去首尾空白后的正文，文件按路径表，图片按原件指纹。
+func stashDedupeKey(item *stashItem) string {
+	if item == nil {
+		return ""
+	}
+	switch item.Kind {
+	case stashKindText:
+		text := strings.TrimSpace(item.Text)
+		if text == "" {
+			return ""
+		}
+		return "text\x00" + text
+	case stashKindFiles:
+		if len(item.Files) == 0 {
+			return ""
+		}
+		return "files\x00" + strings.Join(item.Files, "\x00")
+	case stashKindImage:
+		if item.Asset != "" {
+			return "image\x00" + item.Asset
+		}
+		if item.Key != "" {
+			return "image\x00" + item.Key
+		}
+	}
+	return ""
+}
+
 func (svc *stashService) dropOldestLocked() {
 	if len(svc.items) == 0 {
 		return
@@ -417,6 +473,43 @@ func (svc *stashService) clearLocked() {
 		svc.timer.Stop()
 		svc.timer = nil
 	}
+	svc.stopHoldLocked()
+}
+
+// stopHoldLocked 结束「先别攒了」的暂停（调用方持锁）。
+func (svc *stashService) stopHoldLocked() {
+	svc.holdOff = false
+	svc.holdGen++
+	if svc.holdTimer != nil {
+		svc.holdTimer.Stop()
+		svc.holdTimer = nil
+	}
+}
+
+// scheduleHoldResumeLocked 重排「安静两分钟」的恢复计时（调用方持锁）。
+func (svc *stashService) scheduleHoldResumeLocked() {
+	svc.holdGen++
+	gen := svc.holdGen
+	if svc.holdTimer != nil {
+		svc.holdTimer.Stop()
+	}
+	svc.holdTimer = time.AfterFunc(stashHoldQuiet, func() { svc.resumeFromHold(gen) })
+}
+
+// resumeFromHold 是安静计时到点：恢复攒摞，下一次复制重新起一摞。
+func (svc *stashService) resumeFromHold(gen uint64) {
+	if svc == nil {
+		return
+	}
+	svc.mu.Lock()
+	if gen != svc.holdGen || !svc.holdOff {
+		svc.mu.Unlock()
+		return
+	}
+	svc.holdOff = false
+	svc.holdTimer = nil
+	svc.mu.Unlock()
+	diag.Record("stash-hold-resume", nil)
 }
 
 func (svc *stashService) scheduleExpiryLocked() {
@@ -1340,4 +1433,33 @@ func (svc *stashService) Clear() stashSendResult {
 	svc.syncHotkey()
 	svc.pushState()
 	return stashSendResult{OK: true, Count: 0}
+}
+
+// HoldOff 是面板上的「先别攒了」：清掉当前这一摞、把 Ctrl+V 还回去，
+// 并暂停攒摞；安静 stashHoldQuiet 没再复制才自动恢复。
+func (svc *stashService) HoldOff() stashActionResult {
+	if svc == nil {
+		return stashActionResult{OK: false, Message: "一摞还没准备好"}
+	}
+	svc.recordMu.Lock()
+	svc.mu.Lock()
+	if svc.busy {
+		svc.mu.Unlock()
+		svc.recordMu.Unlock()
+		return stashActionResult{OK: false, Message: "正在粘贴，稍等一下"}
+	}
+	old := svc.recordID
+	svc.clearLocked()
+	svc.editing = false
+	svc.holdOff = true
+	svc.scheduleHoldResumeLocked()
+	svc.mu.Unlock()
+	// 同清空：这一摞不要了，连历史里这条摞记录一起删（单条历史不动）。
+	svc.deleteStashRecordLocked(old)
+	svc.recordMu.Unlock()
+	svc.hidePanel()
+	svc.syncHotkey()
+	svc.pushState()
+	diag.Record("stash-hold-off", nil)
+	return stashActionResult{OK: true}
 }

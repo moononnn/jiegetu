@@ -71,6 +71,8 @@ internal static class ClipboardHelper {
     }
     // 自身写入的抑制区间：发布前后各取一次序列号，区间内的事件不记。
     static uint OwnSeqStart = 0, OwnSeqEnd = 0;
+    // 上一次采过的剪贴板序列号：同一序列号只采一次（Windows 对同一次改动可能连发两条通知）。
+    static uint LastCapturedSeq = 0;
     static uint OwnPid = 0;
     // 剪贴板主人丢失（owner 为 0）时，要求事件发生前这么久内有键鼠输入，才当作人手复制；
     // 挡住用户没在操作时后台脚本（clip.exe 这类 NULL 主人写入）偷偷写剪贴板。
@@ -380,6 +382,10 @@ internal static class ClipboardHelper {
         IntPtr owner = IntPtr.Zero;
         List<string[]> parts = new List<string[]>();
         try {
+            // 同一份剪贴板内容可能触发两次 WM_CLIPBOARDUPDATE（实测同一个 seq，隔几十毫秒）：
+            // 同一序列号只采一次，免得同一份内容进两次历史、一摞里加两遍。
+            if (seq != 0 && seq == LastCapturedSeq) return;
+            if (seq != 0) LastCapturedSeq = seq;
             if (seq >= OwnSeqStart && seq <= OwnSeqEnd && OwnSeqStart != 0) return; // 自身写入，抑制
             owner = GetClipboardOwner();
             uint pid = 0;

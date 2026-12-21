@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="stash-bar.css"><link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="theme.css"><script src="tooltip.js" defer></script><script src="stash-bar.js" defer></script>
 </head>
 <body><main id="stash-panel" role="dialog" aria-label="这一摞">
-<header id="bar-top"><strong id="summary" aria-live="polite">这一摞 · 0 项</strong><button id="clear" type="button" title="清空这一摞；已经记进剪贴板历史的还在">清空</button></header>
+<header id="bar-top"><strong id="summary" aria-live="polite">这一摞 · 0 项</strong><span id="top-actions"><button id="holdoff" type="button" title="清掉这一摞并把 Ctrl+V 还回去；之后安静两分钟没再复制就自动恢复攒摞">先别攒了</button><button id="clear" type="button" title="清空这一摞；已经记进剪贴板历史的还在">清空</button></span></header>
 <section id="cards" aria-label="这一摞的内容"></section>
 <footer id="bar-actions">
 <button id="paste" type="button" title="把勾选的内容粘到刚才的窗口：文字按顺序换行拼好，图片和文件作为附件">粘贴</button>

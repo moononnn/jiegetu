@@ -384,6 +384,26 @@ func TestSettingsReclaimSuccessEventAndAtomicGuard(t *testing.T) {
 	}
 }
 
+func TestSettingsReclaimReleaseEventCarriesWindowState(t *testing.T) {
+	readDiag := stubDiagFile(t)
+	shell := &webShell{tray: &trayController{}}
+	win := new(mygo.Window)
+	prepareSettingsReclaimAttempt(shell, win, 31)
+	state := settingsReclaimCheckState{current: true}
+	probe := state.probe(func() (bool, error) { return true, nil })
+	probe.release = func() map[string]any {
+		return map[string]any{"visible": false, "minimized": true}
+	}
+	if !shell.reclaimSettingsWindowWith(win, 31, probe, func() {}) {
+		t.Fatal("空闲时应回收")
+	}
+	events := readDiag()
+	last := events[len(events)-1]
+	if last["event"] != "settings-idle-release" || last["visible"] != false || last["minimized"] != true {
+		t.Fatalf("回收事件未带窗口状态：%v", last)
+	}
+}
+
 func TestSettingsReclaimRetryLimitAndOldTimerIsolation(t *testing.T) {
 	_ = stubDiagFile(t)
 	calls := stubSettingsReclaimTimers(t)

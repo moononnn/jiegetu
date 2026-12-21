@@ -90,9 +90,18 @@ func (svc *shotService) WindowState() windowState {
 
 // MinimizeWindow 最小化设置窗。
 func (svc *shotService) MinimizeWindow() {
-	if win := svc.shell.settingsWindow(); win != nil && !win.IsDestroyed() {
-		win.Minimize()
+	win := svc.shell.settingsWindow()
+	if win == nil || win.IsDestroyed() {
+		return
 	}
+	visibleBefore, minimizedBefore := win.IsVisible(), win.IsMinimized()
+	win.Minimize()
+	diag.Record("settings-minimize", map[string]any{
+		"visibleBefore":   visibleBefore,
+		"minimizedBefore": minimizedBefore,
+		"visibleAfter":    win.IsVisible(),
+		"minimizedAfter":  win.IsMinimized(),
+	})
 }
 
 // ToggleMaximize 在最大化和还原之间切换；状态由原生事件推回页面。
