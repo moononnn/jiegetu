@@ -7,17 +7,17 @@
 - [x] 版本：`package.json` / `package-lock.json` 根两处 / `goapp` 默认 `appVersion` 对齐 0.99.1；`update_service_test` 的版本对账通过。
 - [x] `go vet ./...` 干净；`go test -count=1 ./...` 全过（goapp、cmd/verifysetup 与 8 个 internal 包）。
 - [x] Node 前端/核心回归：`npm run check` 通过（142 个文件）；全量 2569 项 → 2553 通过、15 跳过、1 失败；唯一失败是 `test/gif-playback.test.cjs` 的隐藏合成窗口探针在并发满载下 60s 超时，单独复跑 16.2s 通过（同 0.98.0 的已知并发问题）。改 README 后 `readme-preview` 与 `stash-panel` 单跑 11 项全过。
-- [ ] 便携包 `Jiegetu-0.99.1-Portable-x64.zip`：待回填。
-- [ ] 安装器 `Jiegetu-0.99.1-Setup-x64.exe`：待回填。
-- [ ] 公开源码白名单导出与隐私扫描：待回填。
-- [ ] 发布后回读：待回填。
+- [x] 便携包 `Jiegetu-0.99.1-Portable-x64.zip`：从提交 `c2c8a64` 构建（`go version -m` 看 `vcs.modified=false`、`vcs.revision=c2c8a64`），437 个文件、35,184,134 字节；`截个图.exe` 24,179,200 字节；便签墙 `huapan.exe` 沿用 12-16 22:35 那份（10,671,104 字节，与 0.98.0/0.99.0 包内同哈希），配出厂 `config.json`、`paper/` 与 `managed-profile-v1`；解压到 `_unzip` 后与打包目录逐文件哈希一致（437/437）。`native/clipboard-helper.exe`（本轮重编）与 `native/wgc-record.exe`（构建脚本每次重编）相对 0.99.0 包换新；`renderer/stash-bar.{css,html,js}` 随本版改动。
+- [x] 安装器 `Jiegetu-0.99.1-Setup-x64.exe`：NSIS 3.0.4.1 编译（`/WX`），36,170,825 字节；`python tools/verify-go-setup.py <installer 目录> <便携目录>` → `PASS: CRC, manifest, verifier and 437 payload hashes. Runtime paths not exercised.`。
+- [x] 公开源码白名单导出 651 个文件、11,500,330 字节，基线 `c2c8a64`；`prepare-public-source.cjs` 内置扫描无命中；另扫个人称呼与本机绝对路径无新增命中（旧文档里 8 个已公开文件仍命中，与 0.99.0 相同）；同步为公开提交 `6656273`（tag `v0.99.1` annotated → `8104b4b`）。
+- [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.99.1`，`draft=false`、`prerelease=false`，latest 为 v0.99.1，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致。发布时间 `2026-12-21T07:13:18Z`。
 
 未验：未在一台干净 Windows 上运行本版安装器；多屏/混合 DPI 未重跑实机验收；未签名。真实双来源复制（浏览器地址栏 + 聊天窗链接）没有再真机复现，由库里两份 content_part 与单测覆盖。
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| Jiegetu-0.99.1-Setup-x64.exe | 待回填 | 待回填 |
-| Jiegetu-0.99.1-Portable-x64.zip | 待回填 | 待回填 |
+| Jiegetu-0.99.1-Setup-x64.exe | 36170825 | 8fe31174fea94e4da1487d82eed1bc174d5e88649dd656ada7b065fb7e486ef5 |
+| Jiegetu-0.99.1-Portable-x64.zip | 35184134 | 907588d585b9a52a7547d1b5cf65d578b8df41d416dbbbd18fe0611e33c2485f |
 
 预期附件：`Jiegetu-0.99.1-Setup-x64.exe`、`Jiegetu-0.99.1-Portable-x64.zip`、`SHA256SUMS.txt`。校验值以 Release 附件为准。
 
