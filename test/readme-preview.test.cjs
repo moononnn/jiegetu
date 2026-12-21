@@ -13,10 +13,11 @@ const README = read('README.md');
 const PKG = JSON.parse(read('package.json'));
 const REPO = 'https://github.com/moononnn/jiegetu';
 const SHOTS = [
+  'assets/screenshots/stash-demo.gif',
   'assets/screenshots/annotation-editor.png',
   'assets/screenshots/gif-editor.png',
   'assets/screenshots/recording-effects.png',
-  'assets/screenshots/panel-wall.png',
+  'assets/screenshots/wall-demo.gif',
 ];
 
 // 只读 PNG 块名，不改写文件。
@@ -36,7 +37,7 @@ function chunks(buffer) {
 test('README 顶部三个链接指向同一个仓库，没有徽章', () => {
   const header = README.split('## 功能预览')[0];
   assert.match(header, new RegExp(`\\[moononnn/jiegetu\\]\\(${REPO}\\)`), '源码仓库链接');
-  assert.match(header, new RegExp(`\\[Releases\\]\\(${REPO}/releases\\)`), '下载入口指向 Releases');
+  assert.match(header, new RegExp(`\\[[^\\]]+\\]\\(${REPO}/releases\\)`), '下载入口指向 Releases');
   assert.match(header, new RegExp(`\\[Issues\\]\\(${REPO}/issues\\)`), '反馈入口指向 Issues');
   assert.equal(/shields\.io|\bbadge\b/i.test(header), false, '不放徽章');
   assert.equal(/!\[/.test(header), false, '标题区不放图片');
@@ -53,32 +54,44 @@ test('package.json 的仓库元数据与 README 指向同一处', () => {
   }
 });
 
-test('README 只引用那四张本地演示图，文件真实存在且是完整 PNG', () => {
+test('README 只引用这五张本地演示图（三张 PNG、两张 GIF），文件真实存在且完整', () => {
   const refs = [...README.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)].map(match => ({ alt: match[1], src: match[2] }));
   assert.deepEqual(refs.map(ref => ref.src), SHOTS, '演示图的顺序与路径固定');
   for (const ref of refs) {
     assert.ok(ref.alt.trim().length >= 6, `${ref.src} 要有说明性 alt`);
     assert.equal(/^[a-z]+:|^\/\//i.test(ref.src), false, '不引用外链图片');
     const buffer = fs.readFileSync(path.join(ROOT, ref.src));
-    assert.deepEqual([...buffer.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${ref.src} 是 PNG`);
-    assert.equal(buffer.toString('ascii', 12, 16), 'IHDR', `${ref.src} 头部完整`);
-    const width = buffer.readUInt32BE(16);
-    const height = buffer.readUInt32BE(20);
-    // 演示图的门槛：够宽能看清界面。0.94.0 的便签墙图是 1004×625，按原来的 800 高卡不下来。
-    assert.ok(width >= 1000 && height >= 600, `${ref.src} 尺寸 ${width}x${height} 太小，看不清界面`);
-    assert.ok(buffer.length > 100 * 1024, `${ref.src} 只有 ${buffer.length} 字节，可能是占位图`);
-    assert.equal(chunks(buffer).at(-1), 'IEND', `${ref.src} 不是截断的 PNG`);
-    for (const meta of ['eXIf', 'tEXt', 'iTXt', 'zTXt']) {
-      assert.equal(chunks(buffer).includes(meta), false, `${ref.src} 不该带 ${meta} 元数据`);
+    if (ref.src.endsWith('.gif')) {
+      assert.equal(buffer.toString('ascii', 0, 6), 'GIF89a', `${ref.src} 是 GIF`);
+      const width = buffer.readUInt16LE(6);
+      const height = buffer.readUInt16LE(8);
+      // 动图按 720 宽放进 README，太窄看不清面板上的字；太大拖慢首屏。
+      assert.ok(width >= 640 && height >= 400, `${ref.src} 尺寸 ${width}x${height} 太小，看不清界面`);
+      assert.ok(buffer.length > 100 * 1024, `${ref.src} 只有 ${buffer.length} 字节，可能是占位图`);
+      assert.ok(buffer.length <= 2 * 1024 * 1024, `${ref.src} 有 ${buffer.length} 字节，动图太大`);
+      assert.equal(buffer[buffer.length - 1], 0x3b, `${ref.src} 不是截断的 GIF`);
+    } else {
+      assert.deepEqual([...buffer.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${ref.src} 是 PNG`);
+      assert.equal(buffer.toString('ascii', 12, 16), 'IHDR', `${ref.src} 头部完整`);
+      const width = buffer.readUInt32BE(16);
+      const height = buffer.readUInt32BE(20);
+      // 演示图的门槛：够宽能看清界面。0.94.0 的便签墙图是 1004×625，按原来的 800 高卡不下来。
+      assert.ok(width >= 1000 && height >= 600, `${ref.src} 尺寸 ${width}x${height} 太小，看不清界面`);
+      assert.ok(buffer.length > 100 * 1024, `${ref.src} 只有 ${buffer.length} 字节，可能是占位图`);
+      assert.equal(chunks(buffer).at(-1), 'IEND', `${ref.src} 不是截断的 PNG`);
+      for (const meta of ['eXIf', 'tEXt', 'iTXt', 'zTXt']) {
+        assert.equal(chunks(buffer).includes(meta), false, `${ref.src} 不该带 ${meta} 元数据`);
+      }
     }
   }
 });
 
-test('四张演示图进公开源码准备目录，其它截图和整目录都不行', () => {
+test('这几张演示图进公开源码准备目录，其它截图和整目录都不行', () => {
   for (const src of SHOTS) assert.equal(isPublicPath(src), true, `${src} 必须能进准备目录`);
   for (const other of [
     'assets/screenshots/other.png', 'assets/screenshots/annotation-editor.webp',
-    'assets/screenshots/private/gif-editor.png', 'assets/screenshots', 'assets/photo.png'
+    'assets/screenshots/private/gif-editor.png', 'assets/screenshots/panel-wall.png',
+    'assets/screenshots', 'assets/photo.png'
   ]) {
     assert.equal(isPublicPath(other), false, `${other} 不在名单里就不该复制`);
   }
