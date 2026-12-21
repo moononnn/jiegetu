@@ -70,8 +70,6 @@ type webShell struct {
 	theme    themeState
 	closing  bool
 	quitting bool
-	// quitSource 记这次退出是谁发起的（托盘、--quit、设置窗开不了等）；beforeQuit 统一写诊断。
-	quitSource string
 	// allowAutoLaunch 只在装好的发行版里为真：开发期不写 HKCU 的 Run 项。
 	allowAutoLaunch bool
 	lastFile        string
@@ -190,32 +188,11 @@ func newWebShell(root string) (*webShell, error) {
 // quitApp 退出整个壳。MyGo 的 Quit 偶尔会被窗口或页面拖住，
 // 这里留一个硬兜底：点下退出之后进程必须在几百毫秒内走掉。
 func (s *webShell) quitApp() {
-	source := s.quitSourceName()
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		diag.Record("app-exit-fallback", map[string]any{"source": source})
 		os.Exit(0)
 	}()
 	mygo.App.Quit()
-}
-
-// markQuitSource 记下这次退出是谁发起的；只认第一个，后面的不覆盖。
-func (s *webShell) markQuitSource(source string) {
-	s.mu.Lock()
-	if s.quitSource == "" {
-		s.quitSource = source
-	}
-	s.mu.Unlock()
-}
-
-// quitSourceName 返回退出源；没标记过就归到通用的 app-quit。
-func (s *webShell) quitSourceName() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.quitSource != "" {
-		return s.quitSource
-	}
-	return "app-quit"
 }
 
 // runWebShell 是产品壳入口：绑定桥服务、起窗口和托盘，然后跑事件循环。
@@ -227,16 +204,6 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 	if quitRequest {
 		// 没有实例在跑时 --quit 什么都不做，直接退出，不要起窗口和托盘。
 		return nil
-	}
-	// 崩溃留痕与启动记录：之后任何一次莫名消失，至少有据可查。
-	if crashPath, err := installCrashTrace(); err != nil {
-		diag.Record("crash-trace-failed", map[string]any{"error": err.Error()})
-	} else {
-		diag.Record("crash-trace-installed", map[string]any{"file": filepath.Base(crashPath)})
-	}
-	{
-		exe, _ := os.Executable()
-		diag.Record("app-start", map[string]any{"pid": os.Getpid(), "version": appVersion, "exe": exe, "isolated": isolateProfile})
 	}
 	if !isolateProfile {
 		closeGate, err := acquireSetupGate(setupGateName)
@@ -253,7 +220,6 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 	applyNativeTheme(shell.profile.state.Theme)
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		if hasQuitFlag(args) {
-			shell.markQuitSource("cli")
 			diag.Record("quit-request", map[string]any{"source": "cli"})
 			shell.quitApp()
 			return
@@ -312,7 +278,6 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 		if !welcomeShown && (isolateProfile || shell.tray == nil) {
 			if err := shell.openSettingsWindow(""); err != nil {
 				log.Print(err)
-				shell.markQuitSource("settings-open-failed")
 				mygo.App.Quit()
 				return
 			}
@@ -363,11 +328,7 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 		// 卡死兜底：选区页连续一阵不应答就强制退出，别把全屏选区窗留在屏幕上。
 		startFreezeWatchdog(shell)
 	})
-	runErr := mygo.App.Run()
-	if runErr != nil {
-		diag.Record("app-run-error", map[string]any{"error": runErr.Error()})
-	}
-	return runErr
+	return mygo.App.Run()
 }
 
 const (
@@ -819,14 +780,8 @@ func (s *webShell) saveSettings(next settings.Settings) error {
 }
 
 // beforeQuit 收掉热键与托盘，避免退出路上留下注册残留。
-func (s *webShell) beforeQuit(e *mygo.QuitEvent) {
+func (s *webShell) beforeQuit(*mygo.QuitEvent) {
 	s.quitting = true
-	source := s.quitSourceName()
-	sessionEnding := e != nil && e.SessionEnding
-	if sessionEnding {
-		source = "session-end"
-	}
-	diag.Record("app-quit", map[string]any{"source": source, "sessionEnding": sessionEnding})
 	if len(s.layers.parents) > 0 {
 		s.closeSelection("app-quit")
 		s.resumeCaptureParent()

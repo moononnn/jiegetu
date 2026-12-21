@@ -194,7 +194,6 @@ func (svc *trayMenuService) Action(action string) (map[string]any, error) {
 	case "help":
 		shell.openSettingsWindow("help")
 	case "quit":
-		shell.markQuitSource("tray-menu")
 		shell.quitApp()
 	default:
 		return nil, fmt.Errorf("未知的菜单动作")

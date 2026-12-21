@@ -396,7 +396,6 @@ func (svc *shotService) OpenClipboard() error {
 
 // Quit 走正常退出流程。
 func (svc *shotService) Quit() {
-	svc.shell.markQuitSource("page-quit")
 	mygo.App.Quit()
 }
 

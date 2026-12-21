@@ -348,7 +348,6 @@ func TestClipboardLeaseConflictCancelRestoresOld(t *testing.T) {
 
 // 退出只卸自己的键，不恢复租约。
 func TestQuitUnregistersClipboardKeyWithoutRestore(t *testing.T) {
-	stubDiagFile(t)
 	spy := stubClipboardHotkeys(t)
 	shell, _ := newClipboardHotkeyShell(t)
 	if err := shell.registerHotkey("F1"); err != nil {
