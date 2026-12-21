@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -43,6 +45,32 @@ func diagDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, "diagnostics"), nil
+}
+
+// installCrashTrace 把 Go 运行时的致命崩溃输出（未恢复的 panic、fatal error 等）接到
+// 诊断目录当天的 crash-YYYY-MM-DD.log。桌面 GUI 进程没有控制台，stderr 平时直接丢掉；
+// 系统 WER 服务也可能停着，不接这一路的话崩了什么都不剩。失败只记诊断，不拦启动。
+func installCrashTrace() (string, error) {
+	dir, err := diagDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	name := "crash-" + time.Now().Format("2006-01-02") + ".log"
+	target := filepath.Join(dir, name)
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	// 每次启动先落一行，空文件也能看出来是哪一次接上的。
+	_, _ = fmt.Fprintf(file, "=== 截个图 %s 启动，pid=%d，%s ===\n", appVersion, os.Getpid(), time.Now().Format(time.RFC3339))
+	if err := debug.SetCrashOutput(file, debug.CrashOptions{}); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // open 打开当天的文件；跨天或没有文件时新建一个。

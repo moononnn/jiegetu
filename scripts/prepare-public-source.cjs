@@ -24,7 +24,7 @@ const ASSET_FILES = new Set([
 const ROOT_FILES = new Set([
   '.gitignore', 'README.md', 'package.json', 'package-lock.json',
   'electron-builder.json', 'electron-builder.release.json',
-  'THIRD-PARTY-NOTICES.md', 'LICENSE'
+  'THIRD-PARTY-NOTICES.md', 'LICENSE', 'PRIVACY.md'
 ]);
 const DOC_FILES = new Set(['docs/BUILDING.md', 'docs/RELEASE_CHECKLIST.md']);
 const TOOL_FILES = new Set(['tools/verify-go-setup.py', 'tools/check-gif-trail.cs']);
