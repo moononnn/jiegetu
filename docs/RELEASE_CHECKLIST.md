@@ -11,7 +11,7 @@
 - [x] 安装器 `Jiegetu-0.100.0-Setup-x64.exe`：NSIS 编译（`/WX`），36,966,876 字节；`python tools/verify-go-setup.py <installer 目录> <便携目录>` → `PASS: CRC, manifest, verifier and 439 payload hashes. Runtime paths not exercised.`。
 - [x] 公开源码白名单导出 657 个文件、12,365,409 字节，基线 `6f6c257`；`prepare-public-source.cjs` 内置扫描无命中；另扫个人称呼与本机绝对路径无新增命中（仅旧文档里 1 行已公开字面量）；同步为公开提交 `17f52d8`（tag `v0.100.0` annotated → `44a4a72`），push 到 `moononnn/jiegetu`。
 - [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.100.0`，`draft=false`、`prerelease=false`，latest 为 v0.100.0，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致（SHA256SUMS.txt 195 字节、eef9f68b…）。发布时间 `2026-12-27T01:06:10Z`。
-- [x] winget：原 0.99.1 新包 PR [microsoft/winget-pkgs#513076](https://github.com/microsoft/winget-pkgs/pull/513076) 已改为 0.100.0（旧清单目录换为 0.100.0，标题/正文更新，原审阅补件 MinimumOSVersion、EdgeWebView2Runtime 依赖、PrivacyUrl 保留）；`winget validate --manifest` 本地通过（依赖提示未验证）；推送后自动验证进行中，等版主审批。
+- [x] winget：原 0.99.1 新包 PR [microsoft/winget-pkgs#513076](https://github.com/microsoft/winget-pkgs/pull/513076) 已改为 0.100.0（旧清单目录换为 0.100.0，标题/正文更新，原审阅补件 MinimumOSVersion、EdgeWebView2Runtime 依赖、PrivacyUrl 保留）；`winget validate --manifest` 本地通过（依赖提示未验证）；十步自动验证全过（01–10 SUCCESS），原 APPROVED 保留，PR 可合并，等版主审批合并后上架。
 
 未验：未在一台干净 Windows 上运行本版安装器；多屏/混合 DPI 未重跑实机验收；未签名。批注与加锁在浅/深色下的观感、一摞面板提速体感靠玥儿本机试用，未再做自动化外的人眼验收。
 
