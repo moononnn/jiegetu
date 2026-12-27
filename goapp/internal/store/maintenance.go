@@ -193,7 +193,8 @@ type cleanupCandidate struct {
 
 // Cleanup 按保留天数、条数上限、磁盘上限裁剪历史，并回收因此失去引用的内容与孤儿 blob。
 //
-// 收藏与置顶项永不删除；组引用的图片与旧版一样受保护。返回删除条数与真正可回收
+// 收藏与置顶项永不删除；加锁的也不进清理候选（日常看不见，清掉就找不回了）。
+// 组引用的图片与旧版一样受保护。返回删除条数与真正可回收
 // 字节。DryRun 只计算不落刀。
 func (s *Store) Cleanup(ctx context.Context, limits CleanupLimits) (CleanupResult, error) {
 	var out CleanupResult
@@ -321,7 +322,7 @@ func (s *Store) cleanupCandidates(ctx context.Context) ([]cleanupCandidate, erro
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id, content_key, asset_hash, created_at, last_used_at, favorite, pinned FROM history")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, content_key, asset_hash, created_at, last_used_at, favorite, pinned, locked FROM history")
 	if err != nil {
 		return nil, fmt.Errorf("store: 读取 history 失败：%w", err)
 	}
@@ -333,11 +334,13 @@ func (s *Store) cleanupCandidates(ctx context.Context) ([]cleanupCandidate, erro
 			asset    sql.NullString
 			favorite int
 			pinned   int
+			locked   int
 		)
-		if err := rows.Scan(&item.id, &item.contentKey, &asset, &item.createdAt, &item.lastUsedAt, &favorite, &pinned); err != nil {
+		if err := rows.Scan(&item.id, &item.contentKey, &asset, &item.createdAt, &item.lastUsedAt, &favorite, &pinned, &locked); err != nil {
 			return nil, fmt.Errorf("store: 解析 history 失败：%w", err)
 		}
-		if favorite == 1 || pinned == 1 {
+		// 收藏、置顶、加锁的不进清理候选：锁住的日常看不见，被静悄悄清掉就找不回了。
+		if favorite == 1 || pinned == 1 || locked == 1 {
 			continue
 		}
 		if asset.Valid {
@@ -668,7 +671,7 @@ func (s *Store) clock() int64 {
 }
 
 // panelHistoryColumns 是 PanelOrdered/historyRow 的固定查询列。
-const panelHistoryColumns = "SELECT h.id, h.content_key, h.kind, h.asset_hash, h.source, h.source_path, h.text, h.preview, h.files, h.width, h.height, h.thumb_hash, h.backup_hash, h.panel_order, h.note, h.favorite, h.pinned, h.created_at, h.last_used_at, (SELECT json_group_array(t.name) FROM history_tags ht JOIN tags t ON t.id = ht.tag_id WHERE ht.history_id = h.id) AS tags"
+const panelHistoryColumns = "SELECT h.id, h.content_key, h.kind, h.asset_hash, h.source, h.source_path, h.text, h.preview, h.files, h.width, h.height, h.thumb_hash, h.backup_hash, h.panel_order, h.note, h.favorite, h.pinned, h.locked, h.created_at, h.last_used_at, (SELECT json_group_array(t.name) FROM history_tags ht JOIN tags t ON t.id = ht.tag_id WHERE ht.history_id = h.id) AS tags"
 
 // PanelOrdered 返回便签墙上的行：panel_order > 0，按格位、id 升序。
 func (s *Store) PanelOrdered(ctx context.Context) ([]HistoryRow, error) {
@@ -762,17 +765,17 @@ func scanHistoryRow(scanner interface{ Scan(dest ...any) error }) (HistoryRow, e
 		thumb, backup                                                    string
 		asset                                                            sql.NullString
 		tags                                                             sql.NullString
-		favorite, pinned                                                 int
+		favorite, pinned, locked                                              int
 	)
 	if err := scanner.Scan(&id, &contentKey, &kind, &asset, &source, &sourcePath, &text, &preview, &files,
-		&width, &height, &thumb, &backup, &panelOrder, &note, &favorite, &pinned, &createdAt, &lastUsedAt, &tags); err != nil {
+		&width, &height, &thumb, &backup, &panelOrder, &note, &favorite, &pinned, &locked, &createdAt, &lastUsedAt, &tags); err != nil {
 		return HistoryRow{}, err
 	}
 	row := HistoryRow{
 		ID: id, Kind: kind, Source: source, SourcePath: sourcePath,
 		Text: text, Preview: preview, Files: parseFilesJSON(files),
 		Width: width, Height: height, Note: note,
-		Favorite: favorite == 1, Pinned: pinned == 1,
+		Favorite: favorite == 1, Pinned: pinned == 1, Locked: locked == 1,
 		PanelOrder: panelOrder, CreatedAt: createdAt, LastUsedAt: lastUsedAt,
 		Tags: []string{},
 	}

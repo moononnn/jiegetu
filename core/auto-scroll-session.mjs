@@ -3,6 +3,7 @@ import { createBackgroundModel, observeBackground, extendBackground, backgroundS
 import { estimateFeatureMotion } from './feature-motion.mjs';
 import { renderPreview } from './scroll-preview.mjs';
 import { inspectDocumentRing, findDocumentRepairSource } from './document-ring-evidence.mjs';
+import { createFixedDecoDetector } from './fixed-deco.mjs';
 
 // 生产 Worker 的遮挡分析轮询预算（毫秒）：比 renderer 的 10 秒硬看门狗更早停手，超时由外置 checkpoint 恢复。
 // 这是“轮询点发现超时即停”的预算，不严格覆盖整段 accept/finish：组件 BFS、逐点核验等循环每若干轮/行/点才看一次时钟，
@@ -299,7 +300,7 @@ export function createAutoScrollSession(seed,options={}){
  const maxFrames=options.maxFrames??6,maxBytes=options.maxBytes??Math.max(64*1024*1024,seed.data.byteLength*4),maxHeight=Math.min(options.maxHeight??MAX_HEIGHT,MAX_HEIGHT,Math.floor(MAX_PIXELS/seed.width));
  fingerprint(seed);
  if(!Number.isInteger(maxFrames)||maxFrames<3||!Number.isInteger(maxBytes)||maxBytes<seed.data.byteLength*3||!Number.isInteger(maxHeight)||maxHeight<seed.height||seed.width*seed.height>MAX_FRAME_PIXELS)throw new RangeError('自动识别选区过大或缓存不足，请缩小选区');
- const w=seed.width,h=seed.height,stride=w*4;let seq=0,cleared=false,layout=null,learningRange=null,frames=[],masks=[],chunks=[],prefix=null,frontier=null,geometry=0,trusted=0,ceiling=0,trustedCeiling=0,lastViewport=null,viewportMatched=false,limit=false,paused=false,lastKind='learning',lastWarning='',bytes=0,pending='',unknown=[],lastMissing=[],lastShift=0,lastForeground=false,lastScore=0,background=null,lastMotion={},fixedSummary={},proofDomain=null;
+ const w=seed.width,h=seed.height,stride=w*4;let seq=0,cleared=false,layout=null,learningRange=null,frames=[],masks=[],chunks=[],prefix=null,frontier=null,geometry=0,trusted=0,ceiling=0,trustedCeiling=0,lastViewport=null,viewportMatched=false,limit=false,paused=false,lastKind='learning',lastWarning='',bytes=0,pending='',unknown=[],lastMissing=[],lastShift=0,lastForeground=false,lastScore=0,background=null,lastMotion={},fixedSummary={},proofDomain=null,deco=null;
  const record=(image,offset,atMs,fp)=>{const f={id:seq++,offset,atMs,image:{width:w,height:h,data:new Uint8ClampedArray(image.data)}};f.fp=fp??fingerprint(f.image);frames.push(f);bytes+=f.image.data.byteLength;return f;};
  const seedMeta={width:w,height:h};let initial=record(seed,0,0),anchor=initial;seed=null;
  // 预算只在 accept/finish 开头起算，guard 默认每 64 次检查才读一次时钟，避免逐像素取时；不共享全局可变状态。
@@ -622,6 +623,9 @@ export function createAutoScrollSession(seed,options={}){
     if(narrowUsed)lastMotion.motionDomainBuild=true;learningRange=null;background=createBackgroundModel(w,bottom-top);prefix=part(initial,0,top);chunks=[part(initial,top,bottom)];frontier=initial;lastViewport={top,height:bottom-top,matched:false};
     for(const old of frames)append(old);
    }else append(f);
+   // 试验检测（只报位置不改图）：独立于修复掩码的固定装饰识别，每帧对齐确认后才喂。
+   if(!deco)deco=createFixedDecoDetector({width:w,height:h});
+   deco.observe(image,f.offset,layout);
    // 运动核验成功不代表画面已收进成图：尺寸/重叠拒绝后不得把图外锚点报成已定位。
    // 已通过历史重定位的落点按构造就在已截范围内，可按真实几何更新视口。
    viewportMatched=relocated?true:(shift!==0||stillBody)&&f.offset>=ceiling&&f.offset<=geometry;
@@ -656,8 +660,9 @@ export function createAutoScrollSession(seed,options={}){
   },
   finish(){
    active();startBudget();
-   if(!layout)return {...seedMeta,data:new Uint8ClampedArray(initial.image.data),complete:false,missingRanges:[],...(ringEvidence?{documentRingChecks,documentRingSupported,documentRingRefused}:{}),...(repairRing?{documentRepairCopies}:{}),warning:'还需再小幅滚动一下确认范围；本次仅保留首屏'};
+   if(!layout)return {...seedMeta,data:new Uint8ClampedArray(initial.image.data),complete:false,missingRanges:[],decorations:[],...(ringEvidence?{documentRingChecks,documentRingSupported,documentRingRefused}:{}),...(repairRing?{documentRepairCopies}:{}),warning:'还需再小幅滚动一下确认范围；本次仅保留首屏'};
    const footer=frontier.footer??part(frontier,layout.bottom,h),parts=[prefix,...chunks,footer].filter(Boolean),repairStarted=nowMs(),missing=markAndRepair(parts);repairDuration+=nowMs()-repairStarted;
+   const decorations=deco?deco.report(h+geometry-ceiling):[];
    // 沿用已有壁纸延展，不将修补结果送回原始运动证据。已知/未知浮物所在整列禁重铺。
    for(const rect of [...masks,...unknown])for(let x=rect.left;x<rect.right;x++)background.movingColumns[x]=1;
    // 先 compose 一次拼出最终独占输出，再在输出对应的正文视图上做原背景延展：不再为收尾复制一遍正文 RGBA。
@@ -692,17 +697,17 @@ export function createAutoScrollSession(seed,options={}){
    // 原像素照旧完整输出（不伪造缺口矩形、不截断），但这一场不再宣称“完整”。
    const complete=!missing.length&&!paused&&!pending&&!checkpointBlocked&&!abandoned;
    const rings={...(ringEvidence?{documentRingChecks,documentRingSupported,documentRingRefused}:{}),...(repairRing?{documentRepairCopies}:{})};
-   if(complete)return {...output,complete,missingRanges:missing,...rings,warning:''};
+   if(complete)return {...output,complete,missingRanges:missing,decorations,...rings,warning:''};
    if(abandoned){
     // 不互相吞掉：实验修补警告→超时提示→预算 pending→原 lastWarning/blockedWarning，去空去重。
     const notices=[];
     if(repairBlocked)notices.push(REPAIR_WARNING);
     notices.push(BACKGROUND_FALLBACK_WARNING);
     for(const text of [pending,lastWarning,blockedWarning])if(text)notices.push(text);
-    return {...output,complete,missingRanges:missing,...rings,warning:[...new Set(notices)].join('；')};
+    return {...output,complete,missingRanges:missing,decorations,...rings,warning:[...new Set(notices)].join('；')};
    }
-   return {...output,complete,missingRanges:missing,...rings,warning:repairBlocked?REPAIR_WARNING:pending||lastWarning||blockedWarning||'长图已拼出，但有内容无法从其他帧确认，该处可能重复或缺失'};
+   return {...output,complete,missingRanges:missing,decorations,...rings,warning:repairBlocked?REPAIR_WARNING:pending||lastWarning||blockedWarning||'长图已拼出，但有内容无法从其他帧确认，该处可能重复或缺失'};
   },
-  clear(){if(cleared)return;frames=[];masks=[];chunks=[];unknown=[];prefix=frontier=anchor=initial=background=learningRange=null;ceiling=trustedCeiling=0;lastViewport=null;viewportMatched=false;bytes=0;cleared=true;}
+  clear(){if(cleared)return;frames=[];masks=[];chunks=[];unknown=[];prefix=frontier=anchor=initial=background=learningRange=null;ceiling=trustedCeiling=0;lastViewport=null;viewportMatched=false;bytes=0;cleared=true;deco?.clear();deco=null;}
  };
 }

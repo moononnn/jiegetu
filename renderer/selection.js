@@ -41,6 +41,7 @@ function setPreviewFromEditor(payload) {
       longPreview.title = '点击继续编辑完整原图，保存和复制包含当前标注';
       box.hidden = true; veil.hidden = false;
       retake.hidden = false;
+      hideDecorations();
     }
     // 裁切后成图尺寸是编辑窗给的输出尺寸，不是原始文档尺寸（缺字段时回退源尺寸）。
     const outputSize = payload.outputSize && Number.isInteger(payload.outputSize.width) && Number.isInteger(payload.outputSize.height)
@@ -48,6 +49,7 @@ function setPreviewFromEditor(payload) {
     hint.textContent = `${outputSize.width} × ${outputSize.height} 像素 · ${longWarning ? `仅保留已接部分：${longWarning} · ` : ''}编辑已保留 · 保存或复制成功后退出`;
   } catch (error) {
     longPreview.hidden = true;
+    hideDecorations();
     hint.textContent = `缩略预览未更新：${error.message} · 编辑仍保留，点击「编辑」重试`;
   }
   placeToolbar(); editButton.focus();
@@ -106,6 +108,46 @@ const zoomIn = document.querySelector('#zoom-in'), zoomOut = document.querySelec
 const zoomFit = document.querySelector('#zoom-fit'), zoomOriginal = document.querySelector('#zoom-original');
 let viewerEpoch = 0, zoom = 1, fullSize, loadedToken, previousHint, viewerDrag;
 let longToken, longWarning = '';
+// 试验检测标记：只在缩略预览上画框，不改成图像素。
+let longDecorations = [], longDecoSize = null, decoLayer;
+function hideDecorations() { if (decoLayer) decoLayer.hidden = true; }
+function drawDecorations() {
+  if (!longDecorations.length || !longDecoSize || !rect || longPreview.hidden) { hideDecorations(); return; }
+  if (decoLayer === undefined) {
+    try {
+      const canvas = document.createElement('canvas');
+      if (!canvas || !canvas.style || !canvas.getContext || typeof document.body.appendChild !== 'function') decoLayer = null;
+      else {
+        canvas.id = 'long-deco';
+        canvas.setAttribute?.('aria-hidden', 'true');
+        canvas.style.position = 'fixed'; canvas.style.pointerEvents = 'none'; canvas.style.zIndex = '1';
+        document.body.appendChild(canvas);
+        decoLayer = canvas;
+      }
+    } catch { decoLayer = null; }
+  }
+  if (!decoLayer) return;
+  const box = { width: rect.width, height: rect.height };
+  // #long-preview 用 object-fit:contain：先算出图在框内真正画出的区域，再映射标记。
+  const scale = Math.min(box.width / longDecoSize.width, box.height / longDecoSize.height);
+  const insetX = (box.width - longDecoSize.width * scale) / 2, insetY = (box.height - longDecoSize.height * scale) / 2;
+  const dpr = window.devicePixelRatio || 1;
+  decoLayer.style.left = `${rect.x}px`; decoLayer.style.top = `${rect.y}px`;
+  decoLayer.style.width = `${box.width}px`; decoLayer.style.height = `${box.height}px`;
+  decoLayer.width = Math.max(1, Math.round(box.width * dpr));
+  decoLayer.height = Math.max(1, Math.round(box.height * dpr));
+  const ctx = decoLayer.getContext('2d');
+  if (!ctx) { hideDecorations(); return; }
+  ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, box.width, box.height);
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#c2536f';
+  for (const d of longDecorations) {
+    const x = insetX + d.left * scale, y = insetY + d.top * scale;
+    const w = Math.max(2, (d.right - d.left) * scale), h = Math.max(2, (d.bottom - d.top) * scale);
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.min(w, box.width - x), Math.min(h, box.height - y));
+  }
+  decoLayer.hidden = false;
+}
 function stopViewerDrag() {
   const drag = viewerDrag; viewerDrag = undefined;
   viewport.style.cursor = '';
@@ -154,6 +196,7 @@ function closeViewer() {
   hint.textContent = previousHint;
   placeToolbar();
   longPreview.focus();
+  drawDecorations();
 }
 async function openViewer() {
   if (editorDocument) return openEditor();
@@ -161,6 +204,7 @@ async function openViewer() {
   const epoch = ++viewerEpoch, token = longToken;
   previousHint = hint.textContent;
   viewer.hidden = false;
+  hideDecorations();
   fitPanelToScreen(viewer);
   toolbar.style.zIndex = '5';
   toolbar.style.left = `${Math.max(6, innerWidth - toolbar.offsetWidth - 16)}px`;
@@ -480,6 +524,7 @@ function clearSelection(dismissSource) {
   longToken = undefined;
   rounded = roundedDefault; syncRounded();
   longPreview.hidden = true;
+  longDecorations = []; longDecoSize = null; hideDecorations();
   releasePointer();
   box.hidden = true;
   veil.hidden = false;
@@ -862,6 +907,7 @@ document.addEventListener('pointerdown', event => {
   if (dragMode === 'new') { rounded = roundedDefault; syncRounded(); }
   longToken = undefined;
   longPreview.hidden = true;
+  hideDecorations();
   document.body.style.cursor = cursors[dragMode];
   pointerId = event.pointerId;
   document.body.setPointerCapture(pointerId);
@@ -1197,6 +1243,9 @@ window.selection.onScrollComplete(async result => {
     if (!rect) throw new Error('预览选区已失效');
     longToken = result.token;
     longWarning = result.warning || '';
+    const report = window.__longDeco && window.__longDeco.width === result.width && window.__longDeco.height === result.height ? window.__longDeco : null;
+    longDecorations = report && Array.isArray(report.decorations) ? report.decorations : [];
+    longDecoSize = longDecorations.length ? { width: result.width, height: result.height } : null;
     longPreview.src = result.preview;
     longPreview.style.left = `${rect.x}px`;
     longPreview.style.top = `${rect.y}px`;
@@ -1228,7 +1277,8 @@ window.selection.onScrollComplete(async result => {
     save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
     retake.hidden = false;
     updateActions();
-    hint.textContent = `${result.width} × ${result.height} 像素 · ${result.warning ? `仅保留已接部分：${result.warning} · ` : ''}${thumbnailFailed ? '缩略图未能显示，点击查看原图；仍可保存或复制' : '长图已完成 · 点击图片放大查看'} · 尚未保存`;
+    hint.textContent = `${result.width} × ${result.height} 像素 · ${result.warning ? `仅保留已接部分：${result.warning} · ` : ''}${thumbnailFailed ? '缩略图未能显示，点击查看原图；仍可保存或复制' : '长图已完成 · 点击图片放大查看'}${longDecorations.length ? ` · 试验检测：认出 ${longDecorations.length} 处固定装饰` : ''} · 尚未保存`;
+    drawDecorations();
   } catch (error) {
     if (epoch !== scrollEpoch) return;
     diagnostic('renderer-error', { errorName: error.name, errorCode });

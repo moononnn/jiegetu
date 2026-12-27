@@ -86,6 +86,7 @@ type HistoryRow struct {
 	Note       string
 	Favorite   bool
 	Pinned     bool
+	Locked     bool
 	PanelOrder int64
 	CreatedAt  int64
 	LastUsedAt int64
@@ -498,7 +499,7 @@ func (s *Store) ListTextHistory(ctx context.Context, filter ListFilter) (ListRes
 	queryArgs = append(queryArgs, size, window.Offset)
 	rows, err := tx.QueryContext(ctx, `SELECT h.id, h.content_key, h.kind, h.asset_hash, h.source, h.source_path,
 	h.text, h.preview, h.files, h.width, h.height, h.thumb_hash, h.backup_hash, h.panel_order,
-	h.note, h.favorite, h.pinned, h.created_at, h.last_used_at,
+	h.note, h.favorite, h.pinned, h.locked, h.created_at, h.last_used_at,
 	(SELECT json_group_array(t.name) FROM history_tags ht JOIN tags t ON t.id = ht.tag_id WHERE ht.history_id = h.id) AS tags
 	FROM history h`+clause+`
 	ORDER BY h.pinned DESC, h.last_used_at DESC, h.id DESC
@@ -516,17 +517,17 @@ func (s *Store) ListTextHistory(ctx context.Context, filter ListFilter) (ListRes
 			thumb, backup                                                    string
 			asset                                                            sql.NullString
 			tags                                                             sql.NullString
-			favorite, pinned                                                 int
+			favorite, pinned, locked                                         int
 		)
 		if err := rows.Scan(&id, &contentKey, &kind, &asset, &source, &sourcePath, &text, &preview, &files,
-			&width, &height, &thumb, &backup, &panelOrder, &note, &favorite, &pinned, &createdAt, &lastUsedAt, &tags); err != nil {
+			&width, &height, &thumb, &backup, &panelOrder, &note, &favorite, &pinned, &locked, &createdAt, &lastUsedAt, &tags); err != nil {
 			return ListResult{}, fmt.Errorf("store: 解析 history 行失败：%w", err)
 		}
 		row := HistoryRow{
 			ID: id, ContentKey: contentKey, Kind: kind, Source: source, SourcePath: sourcePath,
 			Text: text, Preview: preview, Files: parseFilesJSON(files),
 			Width: width, Height: height, Note: note,
-			Favorite: favorite == 1, Pinned: pinned == 1,
+			Favorite: favorite == 1, Pinned: pinned == 1, Locked: locked == 1,
 			PanelOrder: panelOrder, CreatedAt: createdAt, LastUsedAt: lastUsedAt,
 			Tags: []string{},
 		}

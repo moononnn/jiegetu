@@ -148,6 +148,47 @@ function syncCards() {
   }
 }
 
+// 键盘选按钮/卡片：左右键在面板里能到达的控件间循环（顶栏按钮 → 卡片 → 底栏按钮），
+// 按回车/空格再用；不然开面板后左右键没反应、也不知道当前选的是谁。
+function focusableControls() {
+  if (typeof document.querySelectorAll !== 'function') return [];
+  const list = [];
+  for (const el of document.querySelectorAll('#bar-top button, #cards .card, #bar-actions button')) {
+    if (!el || el.disabled || el.hidden) continue;
+    if (typeof el.closest === 'function' && el.closest('[hidden]')) continue;
+    list.push(el);
+  }
+  return list;
+}
+
+function moveFocus(step) {
+  const list = focusableControls();
+  if (!list.length) return;
+  const current = typeof document.activeElement === 'object' ? document.activeElement : null;
+  const index = list.indexOf(current);
+  const next = index < 0
+    ? (step > 0 ? 0 : list.length - 1)
+    : (index + step + list.length) % list.length;
+  const el = list[next];
+  if (el && typeof el.focus === 'function') {
+    el.focus();
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+// 面板刚弹出来（焦点还在页面本身）时，先把焦点放到主按钮上，键盘/回车直接能用。
+function ensureDefaultFocus() {
+  if (typeof document.activeElement === 'undefined' || !document.activeElement) return;
+  const active = document.activeElement;
+  const body = typeof document.body === 'undefined' ? null : document.body;
+  if (body && active !== body && active !== document.documentElement) return;
+  if (state.busy || !state.count) return;
+  const target = !pasteBtn.disabled ? pasteBtn
+    : (!latestBtn.hidden && !latestBtn.disabled ? latestBtn
+      : (!cancelBtn.disabled ? cancelBtn : null));
+  if (target && typeof target.focus === 'function') target.focus();
+}
+
 function render() {
   summaryEl.textContent = notice || `这一摞 · ${state.count} 项`;
   pasteBtn.disabled = state.busy || state.selected < 1;
@@ -159,6 +200,7 @@ function render() {
   clearBtn.textContent = clearArmed ? '再点一次清空' : '清空';
   holdoffBtn.disabled = state.busy || state.count < 1;
   syncCards();
+  ensureDefaultFocus();
 }
 
 function applyState(next) {
@@ -245,6 +287,13 @@ window.addEventListener('keydown', event => {
     event.preventDefault();
     disarmClear();
     Promise.resolve(window.stashBar.cancel()).catch(() => {});
+    return;
+  }
+  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!focusableControls().length) return;
+    event.preventDefault();
+    moveFocus(event.key === 'ArrowRight' ? 1 : -1);
   }
 });
 

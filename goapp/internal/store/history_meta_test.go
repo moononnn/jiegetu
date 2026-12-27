@@ -95,6 +95,32 @@ func TestSetFavoritePinnedNoteAndList(t *testing.T) {
 	}
 }
 
+func TestSetLocked(t *testing.T) {
+	st := metaStore(t)
+	ctx := context.Background()
+	a := recordMeta(t, st, "锁住的条", 100)
+	b := recordMeta(t, st, "没锁的条", 200)
+
+	if err := st.SetLocked(ctx, a.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetLocked(ctx, 9999, true); err == nil {
+		t.Fatal("不存在 ID 应拒绝")
+	}
+	if got := listByID(t, st, a.ID); !got.Locked {
+		t.Fatalf("锁没落库：%+v", got)
+	}
+	if got := listByID(t, st, b.ID); got.Locked {
+		t.Fatalf("没锁的条不该带 locked：%+v", got)
+	}
+	if err := st.SetLocked(ctx, a.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := listByID(t, st, a.ID); got.Locked {
+		t.Fatalf("解锁没落库：%+v", got)
+	}
+}
+
 func TestSetTags(t *testing.T) {
 	st := metaStore(t)
 	ctx := context.Background()

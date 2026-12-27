@@ -242,11 +242,26 @@ function checkRegionPayload(output) {
   if (!model) return undefined;
   try { return model.sanitize(output.missingRanges, output.width, output.height); } catch { return undefined; }
 }
+// 试验检测：长图里认出的固定装饰（行坐标属最终成图）只在缩略预览上框出来，不改输出像素。
+function decoPayload(output) {
+  const list = Array.isArray(output?.decorations) ? output.decorations : [];
+  const decorations = [];
+  for (const d of list) {
+    if (!d || !['left', 'right', 'top', 'bottom'].every(k => Number.isFinite(d[k]))) continue;
+    if (!(d.right > d.left && d.bottom > d.top) || decorations.length >= 64) continue;
+    decorations.push({ left: d.left, right: d.right, top: d.top, bottom: d.bottom });
+  }
+  return decorations;
+}
 async function encodedResult(state, output, recovered = false) {  // 同一场只能交一次图：重复 done、恢复与迟到回包都不能再编第二张。
   if (state.encoding) return;
   state.encoding = true;
   try {
     const warning = resultWarning(state, output, recovered);
+    const decorations = decoPayload(output);
+    window.__longDeco = { width: output.width, height: output.height, decorations };
+    if (decorations.length) trace('deco-detect', { count: decorations.length,
+      first: decorations.slice(0, 4).map(d => `${d.left},${d.top},${d.right},${d.bottom}`).join(';').slice(0, 180) });
     trace('worker-finishing', { reason: state.finishReason, height: state.height, chunks: state.chunks, capturedHeight: state.capturedHeight, capturedChunks: state.capturedChunks, duplicateFrames: state.duplicateFrames, queueDropped: state.queueDropped, recovered: Boolean(recovered),
       autoMode: output.complete !== undefined, complete: output.complete, missingRanges: output.missingRanges?.length ?? 0,
       backgroundActive: Number(output.background?.pixels) > 0, backgroundRows: output.background?.rows ?? 0, backgroundPixels: output.background?.pixels ?? 0,

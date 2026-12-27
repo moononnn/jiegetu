@@ -146,6 +146,7 @@ func TestSetHotkeyFailureKeepsTrayToolTipOnOldKey(t *testing.T) {
 
 // 退出：先把提示换成「正在退出」，再收托盘。
 func TestBeforeQuitSetsExitToolTipBeforeDroppingTray(t *testing.T) {
+	stubDiagFile(t)
 	shell, _ := newWebTrayTestShell(t, "F1")
 	icon := &fakeTrayIcon{}
 	shell.tray = &trayController{icon: icon}
@@ -172,6 +173,7 @@ func TestBeforeQuitSetsExitToolTipBeforeDroppingTray(t *testing.T) {
 
 // 没有托盘（未启用或创建失败）时写提示必须安静跳过。
 func TestTrayToolTipWithoutTrayIsNoOp(t *testing.T) {
+	stubDiagFile(t)
 	stubClipboardHotkeys(t)
 	shell := &webShell{profile: &previewProfile{state: settings.Defaults()}}
 	shell.refreshTrayToolTip()

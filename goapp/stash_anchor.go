@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 )
@@ -13,6 +14,8 @@ import (
 // 退回目标窗口或工作区居中，绝不固定在屏幕左上角。
 const (
 	stashInputRectTimeout = 900 * time.Millisecond
+	// stashAnchorGrace 是热键到先亮面板前最多等 UIA 锚点的时长；超过就先用窗口矩形/上次锚点占位。
+	stashAnchorGrace      = 150 * time.Millisecond
 	stashPanelGap         = 10
 	stashPanelMargin      = 8
 	stashPreviewChromeW   = 32 // 看大图窗左右边距（CSS 舞台两侧各 16）
@@ -216,6 +219,22 @@ func stashPanelBounds(width, height int, anchor stashAnchor, displays []stashDis
 		y = 0
 	}
 	return mygo.Rectangle{X: x, Y: y, Width: width, Height: height}
+}
+
+// windowAnchorOf 只读目标窗口矩形（Win32 GetWindowRect，不吃 UIA），给面板先占位。
+func windowAnchorOf(hwnd int) stashAnchor {
+	if hwnd <= 0 {
+		return stashAnchor{}
+	}
+	var r monitorRect
+	if ok, _, _ := getOverlayWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return stashAnchor{}
+	}
+	rect := monitorRectImage(r)
+	if rect.Dx() <= 0 || rect.Dy() <= 0 {
+		return stashAnchor{}
+	}
+	return stashAnchor{Window: rect, Source: "window-rect"}
 }
 
 // queryPanelAnchor 问常驻剪贴板组件要当前输入框。失败/旧 helper/没开记录都返回空锚点。

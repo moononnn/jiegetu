@@ -45,7 +45,7 @@ const (
 	stashPanelRowsShown = 3
 	stashPanelRowHeight = 96
 	stashPanelRowGap    = 8
-	stashPanelChrome    = 98 // 2 边框 + 上下 12 内边距 + 标题行 22 + 底栏 34 + 两处 8 间距
+	stashPanelChrome    = 122 // 2 边框 + 上下 12 内边距 + 标题行 22 + 提示行 16 + 底栏 34 + 三处 8 间距
 
 	stashThumbMaxW = 160
 	stashThumbMaxH = 100
@@ -133,12 +133,17 @@ type stashService struct {
 	panelVisible bool
 	// holdOff 是面板上按了「先别攒了」：清掉摞后先不收新内容，
 	// 直到安静 stashHoldQuiet 没再复制才自动恢复（holdGen 作废旧计时）。
-	holdOff     bool
-	holdTimer   *time.Timer
-	holdGen     uint64
+	holdOff   bool
+	holdTimer *time.Timer
+	holdGen   uint64
+	// resting 是刚从剪贴板历史点了「复制」：现行这一摞先不拦 Ctrl+V，
+	// 让接下来的粘贴走系统剪贴板；摞里的内容不删，下一次新复制或摞被清掉就恢复。
+	resting     bool
 	target      clipPasteTarget
 	anchor      stashAnchor
 	win         *mygo.Window
+	// winMu 串行化建窗：摞活着的预热与第一次 Ctrl+V 可能同时来。
+	winMu       sync.Mutex
 	viewWin     *mygo.Window
 	viewPayload stashPreviewPayload
 	textWin     *mygo.Window
@@ -378,6 +383,9 @@ func (svc *stashService) addIncoming(item *stashItem) bool {
 		svc.mu.Unlock()
 		return false
 	}
+	// 刚在剪贴板历史点过「复制」：那一下先让 Ctrl+V 走正常粘贴；现在来了新复制就恢复拦 Ctrl+V。
+	wasResting := svc.resting
+	svc.resting = false
 	reset := false
 	if len(svc.items) > 0 && !svc.editing && now.Sub(svc.lastCopy) > stashGroupGap {
 		svc.clearLocked()
@@ -392,6 +400,9 @@ func (svc *stashService) addIncoming(item *stashItem) bool {
 				svc.scheduleExpiryLocked()
 			}
 			svc.mu.Unlock()
+			if wasResting {
+				svc.syncHotkey()
+			}
 			return false
 		}
 	}
@@ -466,6 +477,7 @@ func (svc *stashService) dropOldestLocked() {
 func (svc *stashService) clearLocked() {
 	svc.items = nil
 	svc.bytes = 0
+	svc.resting = false
 	svc.timerGen++
 	svc.recordID = 0
 	svc.gen++
@@ -567,7 +579,7 @@ func (svc *stashService) syncHotkey() {
 		return
 	}
 	svc.mu.Lock()
-	want := len(svc.items) >= 2 && !svc.editing && !svc.busy && !svc.viewing
+	want := len(svc.items) >= 2 && !svc.editing && !svc.busy && !svc.viewing && !svc.resting
 	svc.mu.Unlock()
 
 	svc.hkMu.Lock()
@@ -581,14 +593,42 @@ func (svc *stashService) syncHotkey() {
 			return
 		}
 		svc.hotkeyOn = true
+		// 预热隐藏窗只在真实热键路径做（单测把 registerHotkey 换成了桩，不去开真窗）。
+		if svc.registerHotkey == nil {
+			go svc.prewarmWindow()
+		}
 		return
 	}
 	svc.unregisterPasteHotkey()
 	svc.hotkeyOn = false
 }
 
+// prewarmWindow 在摞活着、热键刚挂上时悄悄把隐藏面板窗建好，
+// 免得第一次按 Ctrl+V 还要现等 WebView2 起窗。
+func (svc *stashService) prewarmWindow() {
+	if svc == nil || svc.shell == nil || svc.shell.quitting {
+		return
+	}
+	if svc.window() != nil {
+		return
+	}
+	svc.ensureWindow()
+}
+
 func (svc *stashService) handlePasteHotkey() {
 	if svc == nil || svc.shell == nil {
+		return
+	}
+	// 面板已经弹着时再按一下 Ctrl+V：不挑了，直接贴最新那一张（同「只贴最新」），
+	// 免得在面板上还要找鼠标。粘贴完面板自己收起，这一摞照旧留着。
+	svc.mu.Lock()
+	panelUp := svc.panelVisible
+	ready := len(svc.items) >= 1 && !svc.busy && !svc.opening && !svc.editing && !svc.viewing
+	svc.mu.Unlock()
+	if panelUp {
+		if ready {
+			go svc.SendLatest()
+		}
 		return
 	}
 	target := scrollForegroundTarget()
@@ -604,9 +644,34 @@ func (svc *stashService) handlePasteHotkey() {
 	svc.opening = true
 	svc.mu.Unlock()
 
-	// 问输入框要走 UIA，第一次可能偏慢；放到后台问，别卡住主线程和这个热键。
+	// 问输入框要走 UIA，第一次可能偏冷；先只用便宜的窗口矩形（同窗口有上次锚点就用上次的）占位，
+	// 最多等 stashAnchorGrace；等不到就先亮面板，UIA 回来再挪到输入框上方。
 	go func() {
-		anchor := svc.queryPanelAnchor(target)
+		started := time.Now()
+		anchorCh := make(chan stashAnchor, 1)
+		go func() { anchorCh <- svc.queryPanelAnchor(target) }()
+
+		svc.mu.Lock()
+		cached := svc.anchor
+		sameHwnd := svc.target.hwnd == target.hwnd
+		svc.mu.Unlock()
+		guess := windowAnchorOf(target.hwnd)
+		if sameHwnd && cached.Valid {
+			guess = cached
+			guess.Source = "cached"
+		} else if sameHwnd && cached.Window.Dx() > 0 && guess.Window.Empty() {
+			guess.Window = cached.Window
+		}
+
+		anchor := guess
+		anchorReady := false
+		select {
+		case anchor = <-anchorCh:
+			anchorReady = true
+		case <-time.After(stashAnchorGrace):
+		}
+		waitMs := time.Since(started).Milliseconds()
+
 		svc.mu.Lock()
 		svc.opening = false
 		if svc.panelVisible || svc.editing || svc.busy || svc.viewing || len(svc.items) < 2 {
@@ -617,6 +682,30 @@ func (svc *stashService) handlePasteHotkey() {
 		svc.anchor = anchor
 		svc.mu.Unlock()
 		svc.showPanel()
+		diag.Record("stash-panel-open", map[string]any{
+			"ms": waitMs, "anchorReady": anchorReady, "source": anchor.Source,
+			"valid": anchor.Valid, "graceMs": stashAnchorGrace.Milliseconds(),
+		})
+		if !anchorReady {
+			go func() {
+				late := <-anchorCh
+				if !late.Valid && late.Window.Dx() <= 0 {
+					return
+				}
+				svc.mu.Lock()
+				stillOpen := svc.panelVisible && !svc.editing && !svc.busy && !svc.viewing
+				if stillOpen {
+					svc.anchor = late
+				}
+				svc.mu.Unlock()
+				if stillOpen {
+					svc.relayoutPanel()
+				}
+				diag.Record("stash-panel-anchor-late", map[string]any{
+					"ms": time.Since(started).Milliseconds(), "source": late.Source, "valid": late.Valid,
+				})
+			}()
+		}
 	}()
 }
 
@@ -643,6 +732,8 @@ func stashPanelHeight(count int) int {
 }
 
 func (svc *stashService) ensureWindow() *mygo.Window {
+	svc.winMu.Lock()
+	defer svc.winMu.Unlock()
 	if win := svc.window(); win != nil {
 		return win
 	}
@@ -1433,6 +1524,24 @@ func (svc *stashService) Clear() stashSendResult {
 	svc.syncHotkey()
 	svc.pushState()
 	return stashSendResult{OK: true, Count: 0}
+}
+
+// RestForClipboardCopy：剪贴板历史里点了「复制」之后，把 Ctrl+V 先还给系统，
+// 别让还在的一摞把它截成弹面板；摞里的内容不删，下一次新的复制或摞被清掉时恢复。
+func (svc *stashService) RestForClipboardCopy() {
+	if svc == nil {
+		return
+	}
+	svc.mu.Lock()
+	if svc.resting || len(svc.items) < 2 {
+		svc.mu.Unlock()
+		return
+	}
+	svc.resting = true
+	count := len(svc.items)
+	svc.mu.Unlock()
+	svc.syncHotkey()
+	diag.Record("stash-rest", map[string]any{"count": count})
 }
 
 // HoldOff 是面板上的「先别攒了」：清掉当前这一摞、把 Ctrl+V 还回去，

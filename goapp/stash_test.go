@@ -166,6 +166,50 @@ func TestStashSendKeepsStackAndReactivatesCtrlV(t *testing.T) {
 	}
 }
 
+func TestStashSecondCtrlVPastesLatestOnly(t *testing.T) {
+	oldWrite := clipboardWrite
+	var last transfer.Data
+	writes := 0
+	clipboardWrite = func(data transfer.Data) error { writes++; last = data; return nil }
+	t.Cleanup(func() { clipboardWrite = oldWrite })
+
+	svc, _, _ := newStashTestService(t)
+	svc.observeUserCopy(stashTextItem("第一段"))
+	svc.observeUserCopy(stashTextItem("第二段"))
+	svc.mu.Lock()
+	svc.panelVisible = true
+	svc.mu.Unlock()
+
+	// 面板已经弹着时的第二下 Ctrl+V：只贴最新那一张。
+	svc.handlePasteHotkey()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		svc.mu.Lock()
+		busy, up := svc.busy, svc.panelVisible
+		svc.mu.Unlock()
+		if !busy && !up {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	svc.mu.Lock()
+	busy, up, count := svc.busy, svc.panelVisible, len(svc.items)
+	svc.mu.Unlock()
+	if busy || up {
+		t.Fatalf("第二下 Ctrl+V 应贴完并收起面板：busy=%v panel=%v", busy, up)
+	}
+	if writes != 1 {
+		t.Fatalf("只贴最新应只写一次剪贴板，实际 %d 次", writes)
+	}
+	payload, err := last.Read(transfer.Text)
+	if err != nil || string(payload) != "第二段" {
+		t.Fatalf("第二下 Ctrl+V 应只贴最新那段，得到 %q err=%v", payload, err)
+	}
+	if count != 2 {
+		t.Fatalf("这一摞应照旧留着：%d 项", count)
+	}
+}
+
 func TestStashCollapsesAdjacentDuplicateButKeepsABA(t *testing.T) {
 	svc, regs, _ := newStashTestService(t)
 	base := time.Unix(1_700_000_000, 0)
@@ -254,6 +298,28 @@ func TestStashHoldOffClearsStopsCollectingAndResumesAfterQuiet(t *testing.T) {
 	svc.observeUserCopy(stashTextItem("恢复后的第一段"))
 	if svc.count() != 1 || svc.state().Items[0].Preview != "恢复后的第一段" {
 		t.Fatalf("恢复后应重新攒摞：count=%d state=%+v", svc.count(), svc.state())
+	}
+}
+
+func TestStashRestsAfterClipboardHistoryCopy(t *testing.T) {
+	svc, regs, unregs := newStashTestService(t)
+	svc.observeUserCopy(stashTextItem("第一段"))
+	svc.observeUserCopy(stashTextItem("第二段"))
+	if svc.count() != 2 || len(*regs) != 1 {
+		t.Fatalf("准备失败：count=%d regs=%v", svc.count(), *regs)
+	}
+	svc.RestForClipboardCopy()
+	if len(*unregs) != 1 || svc.count() != 2 {
+		t.Fatalf("历史复制后应注销 Ctrl+V 且不删摞：count=%d unregs=%v", svc.count(), *unregs)
+	}
+	svc.RestForClipboardCopy()
+	if len(*unregs) != 1 {
+		t.Fatalf("已经歇着时不该反复注销：unregs=%v", *unregs)
+	}
+	// 又有新的复制：把一摞叫回来接着拦 Ctrl+V，新项照收。
+	svc.observeUserCopy(stashTextItem("第三段"))
+	if svc.count() != 3 || len(*regs) != 2 {
+		t.Fatalf("新复制后应恢复拦 Ctrl+V：count=%d regs=%v", svc.count(), *regs)
 	}
 }
 
@@ -468,9 +534,9 @@ func TestStashReplaceImageUpdatesThumbAndKeepsID(t *testing.T) {
 
 func TestStashPanelHeight(t *testing.T) {
 	cases := []struct{ count, want int }{
-		{0, 194}, {1, 194}, {2, 194}, {3, 194},
-		{4, 298}, {6, 298},
-		{7, 402}, {9, 402}, {12, 402},
+		{0, 218}, {1, 218}, {2, 218}, {3, 218},
+		{4, 322}, {6, 322},
+		{7, 426}, {9, 426}, {12, 426},
 	}
 	for _, tc := range cases {
 		if got := stashPanelHeight(tc.count); got != tc.want {

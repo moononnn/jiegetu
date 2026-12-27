@@ -13,6 +13,8 @@
   <svg data-icon="image" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8"/><circle cx="8" cy="8.6" r="1.3"/><path d="M4.2 13.4 7.6 10l2.4 2.2 2.1-1.9 3.6 3.5"/></svg>
   <svg data-icon="edit" viewBox="0 0 20 20" aria-hidden="true"><path d="M13.2 3.9a1.8 1.8 0 0 1 2.5 0l.4.4a1.8 1.8 0 0 1 0 2.5L7.6 15.3l-3.4.9.9-3.4z"/><path d="M12.2 5l2.8 2.8"/></svg>
   <svg data-icon="panel" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.6" y="3.6" width="5.2" height="5.2" rx="1.2"/><rect x="11.2" y="3.6" width="5.2" height="5.2" rx="1.2"/><rect x="3.6" y="11.2" width="5.2" height="5.2" rx="1.2"/><rect x="11.2" y="11.2" width="5.2" height="5.2" rx="1.2"/></svg>
+  <svg data-icon="note" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4.8h11a1.5 1.5 0 0 1 1.5 1.5v6.4a1.5 1.5 0 0 1-1.5 1.5H9.6l-3 2.5v-2.5h-2A1.5 1.5 0 0 1 3 12.7V6.3a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M6.5 8h7M6.5 10.8h4.5"/></svg>
+  <svg data-icon="lock" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.8" y="9" width="10.4" height="7.6" rx="1.8"/><path d="M7.2 9V6.6a2.8 2.8 0 0 1 5.6 0V9"/><circle cx="10" cy="12.7" r=".9"/></svg>
 </template>
 <header class="window-titlebar">
   <div class="window-titlebar-drag"><span class="window-titlebar-text">剪贴板</span></div>
@@ -26,7 +28,7 @@
     <div class="clip-search-row">
       <div class="clip-search">
         <svg class="clip-search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.2"/><path d="M13 13l4 4"/></svg>
-        <input id="search" type="search" placeholder="搜索内容、备注或来源" autocomplete="off" spellcheck="false" aria-label="搜索历史">
+        <input id="search" type="search" placeholder="搜索内容、批注或来源" autocomplete="off" spellcheck="false" aria-label="搜索历史">
       </div>
       <button type="button" class="clip-icon-button" id="openSettings" data-tip="记录与容量" aria-label="记录与容量设置">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 6h6M13.5 6h3M3.5 10h2M9.5 10h7M3.5 14h6M13.5 14h3"/><circle cx="11.5" cy="6" r="1.7"/><circle cx="7.5" cy="10" r="1.7"/><circle cx="11.5" cy="14" r="1.7"/></svg>
@@ -95,7 +97,8 @@
     <div class="clip-foot-right">
       <!-- 单条选中时的动作；一旦开始勾选，这一组让位给批量工具条，不两套并排。 -->
       <div class="clip-selection" id="selectionBar" hidden>
-        <button type="button" class="ghost" id="note">备注</button>
+        <button type="button" class="ghost" id="note">批注</button>
+        <button type="button" class="ghost" id="lock">加锁</button>
         <button type="button" class="ghost" id="pin">置顶</button>
       </div>
       <div class="clip-picked" id="pickedBar" hidden>
@@ -192,13 +195,13 @@
   <div class="clip-modal" id="panel" hidden>
     <section class="clip-modal-card" role="dialog" aria-modal="true" aria-labelledby="panelTitle">
       <header class="clip-modal-head">
-        <h2 id="panelTitle">备注与标签</h2>
+        <h2 id="panelTitle">批注与标签</h2>
         <button type="button" class="clip-modal-close" id="panelClose" aria-label="关闭">×</button>
       </header>
       <div class="clip-modal-body">
         <div class="clip-section">
-          <h3>备注</h3>
-          <textarea id="noteInput" rows="3" maxlength="4000" placeholder="给自己留一句提醒"></textarea>
+          <h3>批注</h3>
+          <textarea id="noteInput" rows="3" maxlength="4000" placeholder="给这条写一句批注"></textarea>
         </div>
         <div class="clip-section">
           <h3>标签</h3>
@@ -221,7 +224,7 @@
       <div class="clip-modal-body">
         <div class="clip-section">
           <textarea id="textInput" rows="12" spellcheck="false" placeholder="这条要变成什么"></textarea>
-          <p class="clip-section-hint">改完这条就存成纯文本，原来的格式不会保留；收藏和备注不受影响。</p>
+          <p class="clip-section-hint">改完这条就存成纯文本，原来的格式不会保留；收藏和批注不受影响。</p>
         </div>
         <p class="clip-hint" id="textHint"></p>
       </div>
@@ -268,5 +271,4 @@
     </section>
   </div>
 </main>
-<div class="clip-tip" id="clipTip" hidden></div>
 </body></html>

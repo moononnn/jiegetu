@@ -21,6 +21,7 @@
   const pageInfo = el('pageInfo');
   const selectionBar = el('selectionBar');
   const noteButton = el('note');
+  const lockButton = el('lock');
   const pinButton = el('pin');
   const pickedBar = el('pickedBar');
   const annotateButton = el('annotate');
@@ -144,48 +145,7 @@
     toastTimer = setTimeout(() => { toast.hidden = true; }, ms);
   }
 
-  // —— 自绘提示 ——
-  // 原生 title 是系统那个方块气泡，跟手帐风差太远；统一走 data-tip + 一个浮层。
-  // 浮层用 fixed 定位，不受列表滚动容器裁剪；太靠窗口边就翻到下方。
-  const clipTip = el('clipTip');
-  let tipTimer;
-  let tipTarget = null;
-  function showTip(target) {
-    const text = target.dataset.tip;
-    if (!text) return;
-    clipTip.textContent = text;
-    clipTip.hidden = false;
-    const box = target.getBoundingClientRect();
-    const tipBox = clipTip.getBoundingClientRect();
-    let left = box.left + box.width / 2 - tipBox.width / 2;
-    left = Math.max(8, Math.min(window.innerWidth - tipBox.width - 8, left));
-    let top = box.top - tipBox.height - 8;
-    if (top < 8) top = Math.min(window.innerHeight - tipBox.height - 8, box.bottom + 8);
-    clipTip.style.left = `${Math.round(left)}px`;
-    clipTip.style.top = `${Math.round(top)}px`;
-  }
-  function hideTip() {
-    clearTimeout(tipTimer);
-    tipTarget = null;
-    clipTip.hidden = true;
-  }
-  // 停留 150ms 才弹，鼠标扫过一排按钮时不会一闪一闪。
-  document.addEventListener('mouseover', event => {
-    const target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
-    if (!target || target === tipTarget) return;
-    tipTarget = target;
-    clearTimeout(tipTimer);
-    tipTimer = setTimeout(() => { if (tipTarget === target) showTip(target); }, 150);
-  });
-  document.addEventListener('mouseout', event => {
-    if (!tipTarget) return;
-    const to = event.relatedTarget instanceof Element ? event.relatedTarget.closest('[data-tip]') : null;
-    if (to === tipTarget) return;
-    hideTip();
-  });
-  // 滚动或开始拖拽时提示要跟着走，不能挂在半空。
-  window.addEventListener('scroll', hideTip, true);
-  document.addEventListener('dragstart', hideTip, true);
+  // 悬停提示统一交给页面引入的 tooltip.js（#app-tooltip），这里不再自己画一层。
 
   function formatTime(ms) {
     if (!Number.isFinite(ms)) return '';
@@ -285,7 +245,13 @@
     if (selected) {
       pinButton.textContent = selected.pinned ? '取消置顶' : '置顶';
       pinButton.hidden = false;
-      noteButton.hidden = false;
+      // 锁着（还没点开）的条不摆批注入口，不然弹窗会把批注原文露出来。
+      noteButton.hidden = isRowLocked(selected);
+      lockButton.textContent = selected.locked ? '解锁' : '加锁';
+      lockButton.dataset.tip = selected.locked
+        ? '解锁这一条，恢复正常显示'
+        : '锁上后平时只显示马赛克，点一下才看原文';
+      lockButton.hidden = false;
     }
     prev.disabled = state.page <= 1 || state.busy || noRowsView;
     next.disabled = state.page >= state.pages || state.busy || noRowsView;
@@ -448,13 +414,21 @@
   // 会动的 GIF 条目：主进程标了 animation，页面就按动图处理，不把它当静态截图。
   const isAnimation = row => Boolean(row && row.animation === true);
 
-  function buildThumb(row) {
+  function buildThumb(row, locked = false) {
     const thumb = document.createElement('div');
     thumb.className = 'clip-thumb';
     thumb.dataset.id = String(row.id);
     const animated = isAnimation(row);
     const mark = document.createElement('span');
     mark.className = animated ? 'clip-mark clip-mark-gif' : 'clip-mark';
+    if (locked) {
+      // 锁住：不拿缩略图，也不接「看大图」的 click，点它跟点整行一样先解锁。
+      thumb.classList.add('is-locked');
+      thumb.dataset.tip = '已锁住，点一下解锁';
+      mark.textContent = '锁';
+      thumb.append(mark);
+      return thumb;
+    }
     mark.textContent = animated ? 'GIF' : row.kind === 'image' ? '图' : (KIND_MARK[row.kind] || '字');
     thumb.append(mark);
     // 文件条目只有“整条都是图片文件”才会带上封面缩略图。
@@ -617,6 +591,9 @@
       make('copy', '复制到剪贴板', 'copy'),
       // 只有文字类才能改内容：图片、文件改了也没地方存。
       ...(row.kind === 'text' || row.kind === 'link' ? [make('edit-text', '修改内容', 'edit')] : []),
+      // 批注与加锁直接摆在行上：底栏要选中一条才露，而点行会直接粘走收窗。
+      make('note', row.note ? '改批注' : '写批注', 'note'),
+      make('lock', '加锁', 'lock'),
       make('favorite', '收藏', null, ' star'),
       make('panel', row.panelOrder > 0 ? '从便签墙拿下来' : '贴进便签墙', 'panel'),
       make('remove', '删除这条', 'remove', ' clip-act-danger')
@@ -626,6 +603,26 @@
     star.setAttribute('aria-pressed', row.favorite ? 'true' : 'false');
     actions.querySelector('[data-act="panel"]').setAttribute('aria-pressed', row.panelOrder > 0 ? 'true' : 'false');
     return actions;
+  }
+
+  // 锁着的条目：只露马赛克。
+  function isRowLocked(row) {
+    return Boolean(row && row.locked);
+  }
+
+  // 列表当前用的缩略图观察器。
+  let rowObserver = null;
+
+  // 点一下解锁：直接取消这条的锁、恢复正常显示，下次呼出也不会再糊上。
+  async function unlockRow(id) {
+    const row = state.rows.find(item => item.id === id);
+    if (!row || !row.locked) return;
+    try {
+      await host.locked(id, false);
+      await refresh({ keepScroll: true });
+      select(id);
+      setResult('已解锁，这条恢复正常显示。', 'ok');
+    } catch (error) { setResult(`解锁没成功：${error?.message || error}`, 'warn'); }
   }
 
   function render() {
@@ -649,28 +646,62 @@
         if (id) loadThumb(id, node);
       }
     }, { root: list, threshold: 0.01 });
+    rowObserver = observer;
 
-    state.rows.forEach(row => {
-      const item = document.createElement('article');
-      item.className = 'clip-row';
-      item.setAttribute('role', 'option');
-      item.dataset.id = String(row.id);
-      item.dataset.pinned = row.pinned ? 'true' : 'false';
-      item.setAttribute('aria-selected', state.selectedId === row.id ? 'true' : 'false');
-      item.setAttribute('tabindex', '-1');
+    for (const row of state.rows) list.append(buildRow(row));
+    syncChrome();
+  }
 
-      const pick = document.createElement('input');
-      pick.type = 'checkbox';
-      pick.className = 'clip-pick';
-      pick.checked = state.picked.has(row.id);
-      pick.dataset.tip = row.kind === 'image' ? '勾上用于一起批注' : '这条不是图片，不会进批注组';
-      pick.addEventListener('click', event => { event.stopPropagation(); togglePick(row.id, pick.checked); });
+  // 列表里的一条：锁着的只摆马赛克和解锁提示，原文、备注、标签都不放进 DOM。
+  function buildRow(row) {
+    const locked = isRowLocked(row);
+    const item = document.createElement('article');
+    item.className = 'clip-row';
+    if (locked) item.classList.add('is-locked');
+    item.setAttribute('role', 'option');
+    item.dataset.id = String(row.id);
+    item.dataset.pinned = row.pinned ? 'true' : 'false';
+    item.dataset.locked = locked ? 'true' : 'false';
+    item.setAttribute('aria-selected', state.selectedId === row.id ? 'true' : 'false');
+    item.setAttribute('tabindex', '-1');
 
-      const thumb = buildThumb(row);
-      if (row.kind === 'image' || row.thumbHash || isAnimation(row)) observer.observe(thumb);
+    const pick = document.createElement('input');
+    pick.type = 'checkbox';
+    pick.className = 'clip-pick';
+    pick.checked = state.picked.has(row.id);
+    pick.dataset.tip = row.kind === 'image' ? '勾上用于一起批注' : '这条不是图片，不会进批注组';
+    pick.addEventListener('click', event => { event.stopPropagation(); togglePick(row.id, pick.checked); });
 
-      const main = document.createElement('div');
-      main.className = 'clip-main';
+    const thumb = buildThumb(row, locked);
+    if (!locked && rowObserver && (row.kind === 'image' || row.thumbHash || isAnimation(row))) rowObserver.observe(thumb);
+
+    const main = document.createElement('div');
+    main.className = 'clip-main';
+    if (locked) {
+      const preview = document.createElement('p');
+      preview.className = 'clip-preview clip-preview-locked';
+      const long = document.createElement('span');
+      long.className = 'clip-mosaic';
+      long.setAttribute('aria-hidden', 'true');
+      const short = document.createElement('span');
+      short.className = 'clip-mosaic clip-mosaic-short';
+      short.setAttribute('aria-hidden', 'true');
+      preview.append(long, short);
+      const meta = document.createElement('div');
+      meta.className = 'clip-meta';
+      const hint = document.createElement('span');
+      hint.className = 'clip-locked-hint';
+      hint.textContent = '已锁住';
+      // 光写“点一下解锁”不算按钮，摆个真按钮出来，点哪里都行。
+      const unlock = document.createElement('button');
+      unlock.type = 'button';
+      unlock.className = 'clip-unlock';
+      unlock.textContent = '解锁查看';
+      unlock.dataset.tip = '先显示原文，不粘贴；再点这一条才粘走';
+      unlock.addEventListener('click', event => { event.stopPropagation(); unlockRow(row.id); });
+      meta.append(hint, unlock);
+      main.append(preview, meta);
+    } else {
       const preview = document.createElement('p');
       preview.className = 'clip-preview';
       const animated = isAnimation(row);
@@ -684,6 +715,15 @@
       else if (row.kind === 'image') preview.textContent = '图片';
       else { preview.textContent = '（没有文字）'; preview.classList.add('empty'); }
       if (row.kind === 'files' && row.files?.length) preview.dataset.tip = row.files.join('\n');
+      main.append(preview);
+
+      // 批注单独一行，挂在预览下面；它不是元数据，不跟标签挤在一块。
+      if (row.note) {
+        const note = document.createElement('p');
+        note.className = 'clip-note';
+        note.textContent = row.note;
+        main.append(note);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'clip-meta';
@@ -694,12 +734,18 @@
       time.textContent = formatTime(row.lastUsedAt || row.createdAt);
       meta.append(time);
       if (row.stashId) {
-        // 这条属于一摞：在行尾标上「一摞 n/N」，左侧加一道绿边。
+        // 这条属于一摞：在行尾标上「一摞 n/N」，左侧加一道绿边；点标签跳到一摞分类。
         item.classList.add('in-stash');
-        const stashTag = document.createElement('span');
+        const stashTag = document.createElement('button');
+        stashTag.type = 'button';
         stashTag.className = 'clip-stash-tag';
         stashTag.textContent = `一摞 ${row.stashPos}/${row.stashCount}`;
-        stashTag.dataset.tip = '这条属于一摞，可到「一摞」分类里整摞粘贴';
+        stashTag.dataset.tip = '这条属于一摞，点一下到「一摞」分类';
+        stashTag.addEventListener('click', event => {
+          event.stopPropagation();
+          if (stashTabButton && stashTabButton.hidden) return;
+          switchTab('stash');
+        });
         meta.append(stashTag);
       }
       if (row.kind === 'image' && row.width && row.height) {
@@ -713,26 +759,24 @@
         chip.textContent = tag;
         meta.append(chip);
       }
-      if (row.note) {
-        const note = document.createElement('span');
-        note.textContent = row.note;
-        meta.append(note);
-      }
-      main.append(preview, meta);
+      main.append(meta);
+    }
 
-      item.append(pick, thumb, main, buildActions(row));
-      // 点一下就用：选中的同时直接粘到刚才那个窗口，粘贴成功面板自己收起。
-      // 按钮、勾选框、缩略图各有自己的动作，不往这里冒。
-      item.addEventListener('click', event => {
-        if (event.target instanceof Element && event.target.closest('.clip-act, .clip-pick')) return;
-        // 勾着多选（准备一起批注）时单击只选不粘，免得刚勾完就被粘走。
-        if (state.picked.size > 0) { select(row.id); return; }
-        select(row.id);
-        pasteSelected();
-      });
-      list.append(item);
+    item.append(pick, thumb, main);
+    // 锁着的时候不给行内动作（改文字、看大图都会露出内容），解锁后再出现。
+    if (!locked) item.append(buildActions(row));
+    // 点一下就用：选中的同时直接粘到刚才那个窗口，粘贴成功面板自己收起。
+    // 按钮、勾选框、缩略图各有自己的动作，不往这里冒。
+    item.addEventListener('click', event => {
+      if (event.target instanceof Element && event.target.closest('.clip-act, .clip-pick')) return;
+      // 勾着多选（准备一起批注）时点整条就是勾/取消这一条，不粘贴。
+      if (state.picked.size > 0) { togglePick(row.id, !state.picked.has(row.id)); return; }
+      // 锁着的先解锁，看原文；再点一下才粘走。
+      if (isRowLocked(row)) { unlockRow(row.id); return; }
+      select(row.id);
+      pasteSelected();
     });
-    syncChrome();
+    return item;
   }
 
   // 一摞分类：每条摞记录是一组引用，点一下整摞粘到刚才的窗口。
@@ -853,6 +897,8 @@
     switch (action.dataset.act) {
       case 'copy': select(id); copyById(id); break;
       case 'edit-text': select(id); openTextEditor(id); break;
+      case 'note': select(id); openPanel(); break;
+      case 'lock': toggleLock(row); break;
       case 'favorite': toggleFavorite(id, !row.favorite); break;
       case 'panel': togglePanel(id, !(row.panelOrder > 0)); break;
       case 'remove': removeById(id); break;
@@ -880,6 +926,8 @@
   async function loadThumb(id, node) {
     if (state.objectUrls.has(id)) return;
     const row = state.rows.find(entry => entry.id === id);
+    // 锁着的条目不取缩略图，免得图片字节在解锁前就被读出来。
+    if (isRowLocked(row)) return;
     // GIF 优先拿原文件播动画（缩略图也是动的）；拿不到再退回静态封面，不硬撑着显示坏图。
     if (isAnimation(row) && typeof host.animation === 'function') {
       try {
@@ -917,6 +965,9 @@
 
   function togglePick(id, on) {
     if (on) state.picked.add(id); else state.picked.delete(id);
+    // 前面那个小方框跟着对齐：点整条也能勾/取消，不只靠小方框。
+    const box = list.querySelector(`.clip-row[data-id="${id}"] .clip-pick`);
+    if (box) box.checked = on;
     syncChrome();
   }
 
@@ -1201,7 +1252,6 @@
   }
 
   function startSlotDrag(row, cell, rect, x, y) {
-    hideTip();
     // 占位块就钉在起始格不动（像把纸拿走留下的空位），拖动中其他纸不跟着抽。
     // 松手才结算一次：目标格的内容跟它互换，避免一路经过的格子被逐个推走。
     const anchor = document.createElement('div');
@@ -1417,6 +1467,8 @@
 
   function select(id) {
     state.selectedId = id;
+    // 换了一条就丢掉上一条的详情，弹批注/标签时不会预填成别的行。
+    state.detail = undefined;
     for (const node of list.querySelectorAll('.clip-row')) {
       node.setAttribute('aria-selected', node.dataset.id === String(id) ? 'true' : 'false');
     }
@@ -1474,6 +1526,9 @@
   function copySelected() { if (state.selectedId) copyById(state.selectedId); }
   function pasteSelected() {
     if (!state.selectedId || state.busy) return;
+    // 回车对锁着的条目也是先解锁，不直接粘。
+    const row = state.rows.find(item => item.id === state.selectedId);
+    if (isRowLocked(row)) { unlockRow(state.selectedId); return; }
     pasteById(state.selectedId);
   }
 
@@ -1508,8 +1563,8 @@
     state.stashDetail = group;
     el('stashTitle').textContent = `一摞 · ${group.count} 项`;
     el('stashInfo').textContent = group.missing
-      ? `有 ${group.missing} 项已经不在历史里了，复制时会跳过。点「复制这一摞」后，随时按 Ctrl+V 弹出面板来贴。`
-      : '点「复制这一摞」把它装回当前一摞，之后随时按 Ctrl+V 弹出面板来贴。';
+      ? `有 ${group.missing} 项已经不在历史里了，复制时会跳过。点「复制这一摞」后，随时按 Ctrl+V 弹出面板来贴；面板开着时再按一下 Ctrl+V，只贴最新那一张。`
+      : '点「复制这一摞」把它装回当前一摞，之后随时按 Ctrl+V 弹出面板来贴；面板开着时再按一下 Ctrl+V，只贴最新那一张。';
     stashList.textContent = '';
     for (const member of group.members || []) {
       const item = document.createElement('div');
@@ -1658,6 +1713,17 @@
     }
   }
 
+  // 行内与底栏共用：改锁后恒重拉列表，保持滚动位置和当前选中。
+  async function toggleLock(row) {
+    if (!row) return;
+    const next = !row.locked;
+    try {
+      await host.locked(row.id, next);
+      await refresh({ keepScroll: true });
+      setResult(next ? '已加锁：平时只显示马赛克，点一下才看。' : '已取消锁。', 'ok');
+    } catch (error) { setResult(`锁没改成功：${error?.message || error}`, 'warn'); }
+  }
+
   async function toggleFavorite(id, value) {
     beginPendingOp();
     try { await host.favorite(id, value); await refresh(); }
@@ -1712,7 +1778,7 @@
     return true;
   }
 
-  // —— 备注/标签模态 ——
+  // —— 批注/标签模态 ——
   function openPanel() {
     const row = state.rows.find(item => item.id === state.selectedId);
     if (!row) return;
@@ -1793,7 +1859,7 @@
       await host.note(state.selectedId, el('noteInput').value.slice(0, 4000));
       await host.tags(state.selectedId, tags);
       closePanel();
-      setResult('备注和标签已保存。', 'ok');
+      setResult('批注和标签已保存。', 'ok');
       await refresh();
     } catch (error) { el('panelHint').textContent = `没保存成功：${error?.message || error}`; }
     finally { endPendingOp(); }
@@ -1911,14 +1977,19 @@
     closeLightbox();
     host.hide();
   });
+  // 切到某个分类页：页签高亮、回第一页、清选中，再拉那一页的数据。
+  function switchTab(name) {
+    state.tab = name;
+    for (const tab of document.querySelectorAll('.clip-tabs button')) {
+      tab.setAttribute('aria-selected', tab.dataset.tab === name ? 'true' : 'false');
+    }
+    state.page = 1;
+    clearSelection();
+    refresh();
+  }
+
   for (const tab of document.querySelectorAll('.clip-tabs button')) {
-    tab.addEventListener('click', () => {
-      state.tab = tab.dataset.tab;
-      for (const other of document.querySelectorAll('.clip-tabs button')) other.setAttribute('aria-selected', other === tab ? 'true' : 'false');
-      state.page = 1;
-      clearSelection();
-      refresh();
-    });
+    tab.addEventListener('click', () => switchTab(tab.dataset.tab));
   }
   kinds.addEventListener('click', event => {
     const button = event.target instanceof Element ? event.target.closest('button[data-kind]') : null;
@@ -1971,6 +2042,10 @@
     catch (error) { setResult(`置顶没改成功：${error?.message || error}`, 'warn'); }
   });
   noteButton.addEventListener('click', openPanel);
+  lockButton.addEventListener('click', () => {
+    const row = state.rows.find(item => item.id === state.selectedId);
+    if (row) toggleLock(row);
+  });
   el('textSave').addEventListener('click', saveText);
   el('textCancel').addEventListener('click', closeTextEditor);
   el('textClose').addEventListener('click', closeTextEditor);

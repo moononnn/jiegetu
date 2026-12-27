@@ -25,6 +25,11 @@ func (s *Store) SetPinned(ctx context.Context, id int64, value bool) error {
 	return s.setHistoryValue(ctx, "UPDATE history SET pinned = ? WHERE id = ?", id, value)
 }
 
+// SetLocked 加锁/取消锁：锁住的条目日常只显示马赛克的糊样，点一下才看得到原文。
+func (s *Store) SetLocked(ctx context.Context, id int64, value bool) error {
+	return s.setHistoryValue(ctx, "UPDATE history SET locked = ? WHERE id = ?", id, value)
+}
+
 func (s *Store) setHistoryValue(ctx context.Context, query string, id int64, value any) error {
 	res, err := s.db.ExecContext(ctx, query, value, id)
 	if err != nil {

@@ -222,6 +222,34 @@ func TestClipboardMetadataPersists(t *testing.T) {
 	}
 }
 
+func TestClipboardLockedPersists(t *testing.T) {
+	svc, st, _ := newTestClipboardService(t)
+	id := recordText(t, st, "锁起来的一条", "notepad")
+
+	locked, err := svc.Locked(map[string]any{"id": float64(id), "value": true})
+	if err != nil || locked == nil || !locked.Locked {
+		t.Fatalf("加锁没落库：%+v err=%v", locked, err)
+	}
+	got, err := svc.Get(map[string]any{"id": float64(id)})
+	if err != nil || got == nil || !got.Locked {
+		t.Fatalf("Get 未带 locked：%+v err=%v", got, err)
+	}
+	list, err := svc.List(map[string]any{})
+	if err != nil || len(list.Rows) != 1 || !list.Rows[0].Locked {
+		t.Fatalf("列表未带 locked：%+v err=%v", list, err)
+	}
+	if _, err := svc.Locked(map[string]any{"id": float64(id), "value": "yes"}); err == nil {
+		t.Fatal("非布尔 value 应拒绝")
+	}
+	if _, err := svc.Locked(map[string]any{"id": float64(99999), "value": true}); err == nil {
+		t.Fatal("不存在的 ID 应拒绝")
+	}
+	unlocked, err := svc.Locked(map[string]any{"id": float64(id), "value": false})
+	if err != nil || unlocked == nil || unlocked.Locked {
+		t.Fatalf("取消锁没落库：%+v err=%v", unlocked, err)
+	}
+}
+
 func TestClipboardStatsAndSources(t *testing.T) {
 	svc, st, _ := newTestClipboardService(t)
 	recordText(t, st, "来源甲一", "QQ")
@@ -422,6 +450,62 @@ func TestClipboardCopyWritesTransferData(t *testing.T) {
 	}
 	if many.Texts != 1 || many.Images != 1 || !many.ImagesAsFiles || many.Folder == "" {
 		t.Fatalf("合并复制计数不对：%+v", many)
+	}
+}
+
+func TestClipboardCopyAndPasteKeepPosition(t *testing.T) {
+	svc, st, _ := newTestClipboardService(t)
+	captureClipboardWrite(t)
+	older := recordAt(t, st, "先复制的", "notepad", 1000)
+	newer := recordAt(t, st, "后复制的", "notepad", 2000)
+	before, err := svc.Get(map[string]any{"id": float64(older)})
+	if err != nil || before == nil {
+		t.Fatalf("读旧条失败：%v", err)
+	}
+
+	if _, err := svc.Copy(map[string]any{"id": float64(older)}); err != nil {
+		t.Fatalf("复制失败：%v", err)
+	}
+	if _, err := svc.CopyMany(map[string]any{"ids": []any{float64(older), float64(newer)}}); err != nil {
+		t.Fatalf("合并复制失败：%v", err)
+	}
+	if _, err := svc.Paste(map[string]any{"id": float64(older)}); err != nil {
+		t.Fatalf("发送失败：%v", err)
+	}
+
+	list, err := svc.List(map[string]any{})
+	if err != nil || len(list.Rows) != 2 {
+		t.Fatalf("列表不对：%+v err=%v", list, err)
+	}
+	if list.Rows[0].ID != newer || list.Rows[1].ID != older {
+		t.Fatalf("用过的旧条不该顶到最上：%+v", list.Rows)
+	}
+	after, err := svc.Get(map[string]any{"id": float64(older)})
+	if err != nil || after == nil {
+		t.Fatalf("读旧条失败：%v", err)
+	}
+	if after.LastUsedAt != before.LastUsedAt {
+		t.Fatalf("复制/发送不该推进 last_used_at：前 %d 后 %d", before.LastUsedAt, after.LastUsedAt)
+	}
+}
+
+func TestClipboardHistoryCopyRestsStashHotkey(t *testing.T) {
+	svc, st, _ := newTestClipboardService(t)
+	captureClipboardWrite(t)
+	stash, regs, unregs := newStashTestService(t)
+	stash.observeUserCopy(stashTextItem("第一段"))
+	stash.observeUserCopy(stashTextItem("第二段"))
+	if len(*regs) != 1 {
+		t.Fatalf("准备失败：regs=%v", *regs)
+	}
+	svc.shell = &webShell{stash: stash}
+	id := recordText(t, st, "复制这段", "QQ")
+	result, err := svc.Copy(map[string]any{"id": float64(id)})
+	if err != nil || !result.Copied {
+		t.Fatalf("复制失败：%+v err=%v", result, err)
+	}
+	if len(*unregs) != 1 || stash.count() != 2 {
+		t.Fatalf("历史复制后应让 Ctrl+V 还给系统但保留摞：unregs=%v count=%d", *unregs, stash.count())
 	}
 }
 

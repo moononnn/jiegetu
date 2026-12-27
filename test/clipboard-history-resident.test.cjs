@@ -924,3 +924,186 @@ test('一摞开关关着时恢复页签不落在一摞页', async () => {
   assert.equal(h.dom.tabs.find(tab => tab.dataset.tab === 'history').getAttribute('aria-selected'), 'true', '恢复位置是一摞页也退回历史');
   assert.equal(h.listCalls.at(-1).kind, '', '首查走历史列表');
 });
+
+const textOf = node => {
+  let out = node.textContent || '';
+  for (const child of node.children || []) out += ' ' + textOf(child);
+  return out;
+};
+
+test('加锁的条目只露马赛克：点解锁查看就取消锁、恢复正常，不粘贴', async () => {
+  const row = { id: 3, kind: 'text', preview: '私密原文', text: '私密原文', note: '我的批注', tags: ['私事'], locked: true, favorite: false, pinned: false, files: [], source: '微信', createdAt: 1, lastUsedAt: 2 };
+  const pasteCalls = [];
+  const lockCalls = [];
+  const h = await readyHarness({
+    rows: [row],
+    hostOverrides: {
+      get: async id => ({ ...row, id }),
+      paste: async id => { pasteCalls.push(id); return { pasted: true }; },
+      locked: async (id, value) => { lockCalls.push([id, value]); row.locked = value; return { ...row }; }
+    }
+  });
+  let item = h.list().querySelector('.clip-row');
+  assert.ok(item.classList.contains('is-locked'), '锁住的条目带 is-locked');
+  assert.equal(item.dataset.locked, 'true');
+  const seen = textOf(item);
+  assert.equal(seen.includes('私密原文'), false, '列表不该露出原文');
+  assert.equal(seen.includes('我的批注'), false, '列表不该露出批注');
+  assert.equal(seen.includes('微信'), false, '列表不该露出处源');
+  assert.ok(item.querySelector('.clip-mosaic'), '锁住的行用马赛克块占位');
+  assert.equal(item.querySelector('.clip-note'), null, '锁着的条不摆批注');
+  assert.equal(item.querySelector('.clip-actions'), null, '锁着的条不给行内动作');
+  assert.ok(item.querySelector('.clip-thumb').classList.contains('is-locked'), '缩略图也是糊的');
+  const unlockBtn = item.querySelector('.clip-unlock');
+  assert.ok(unlockBtn, '锁住的行要有明确的解锁按钮');
+  assert.equal(unlockBtn.textContent, '解锁查看');
+
+  // 点解锁查看：取消锁（落库 locked=false）、恢复正常，不粘贴。
+  unlockBtn.emit('click', { target: unlockBtn });
+  await h.settle();
+  assert.deepEqual(lockCalls, [[3, false]], '点解锁直接调 clipboard.Locked 传 false');
+  assert.deepEqual(pasteCalls, [], '第一次点只解锁，不粘贴');
+  item = h.list().querySelector('.clip-row');
+  assert.equal(item.classList.contains('is-locked'), false, '解锁后恢复原样');
+  assert.ok(textOf(item).includes('私密原文'), '解锁后看得到原文');
+  assert.equal(item.querySelector('.clip-note').textContent, '我的批注', '批注单独一行显示');
+  const lockAct = item.querySelector('.clip-act[data-act="lock"]');
+  assert.ok(lockAct, '恢复后行内锁图标回来');
+  assert.equal(lockAct.getAttribute('aria-pressed'), null, '解锁后的锁图标不亮着');
+  assert.equal(lockAct.dataset.tip, '加锁');
+  assert.equal(h.el('lock').textContent, '加锁', '底栏锁按钮也回到加锁');
+  assert.equal(h.el('selectionBar').hidden, false, '解锁后选中条出现');
+
+  // 再点一下才是粘贴。
+  item.emit('click', { target: item });
+  await h.settle();
+  assert.deepEqual(pasteCalls, [3], '解锁后再点才粘贴');
+
+  // 收起再呼出：已经取消锁了，不会又糊上。
+  h.fireHidden(3);
+  await h.settle();
+  h.fireShown();
+  await h.settle();
+  item = h.list().querySelector('.clip-row');
+  assert.equal(item.classList.contains('is-locked'), false, '解锁后收起再呼出不再糊上');
+  assert.ok(textOf(item).includes('私密原文'));
+});
+
+test('行内加锁与批注：行上直接点，不用先选中', async () => {
+  const row = { id: 5, kind: 'text', preview: '正文', text: '正文', note: '', tags: [], locked: false, favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2 };
+  const lockCalls = [];
+  const h = await readyHarness({
+    rows: [row],
+    hostOverrides: {
+      get: async id => ({ ...row, id }),
+      locked: async (id, value) => { lockCalls.push([id, value]); row.locked = value; return { ...row }; }
+    }
+  });
+  const rowNode = () => h.list().querySelector('.clip-row');
+
+  const lockAct = rowNode().querySelector('.clip-act[data-act="lock"]');
+  assert.ok(lockAct, '行内要有加锁按钮');
+  h.list().emit('click', { target: lockAct });
+  await h.settle();
+  assert.deepEqual(lockCalls, [[5, true]], '点行内加锁直接调 clipboard.Locked');
+  assert.ok(rowNode().classList.contains('is-locked'), '锁上后行变成马赛克');
+
+  // 点整行也等于解锁查看：直接取消锁、恢复正常。
+  rowNode().emit('click', { target: rowNode() });
+  await h.settle();
+  assert.deepEqual(lockCalls, [[5, true], [5, false]], '点锁着的行直接取消锁');
+  const after = rowNode();
+  assert.equal(after.classList.contains('is-locked'), false);
+  assert.equal(after.querySelector('.clip-act[data-act="lock"]').getAttribute('aria-pressed'), null, '解锁后的锁图标不亮着');
+
+  // 批注按钮打开批注弹窗
+  const noteAct = after.querySelector('.clip-act[data-act="note"]');
+  assert.ok(noteAct, '行内要有批注按钮');
+  h.list().emit('click', { target: noteAct });
+  await h.settle();
+  assert.equal(h.el('panel').hidden, false, '点批注按钮打开批注弹窗');
+});
+
+test('多选时点整条也能勾上/取消，不粘贴', async () => {
+  const rows = [
+    { id: 11, kind: 'image', preview: '图一', text: '', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2, width: 10, height: 10, thumbHash: 't' },
+    { id: 12, kind: 'image', preview: '图二', text: '', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2, width: 10, height: 10, thumbHash: 't' }
+  ];
+  const pasteCalls = [];
+  const h = await readyHarness({ rows, hostOverrides: { paste: async id => { pasteCalls.push(id); return { pasted: true }; } } });
+  const rowNodes = () => h.list().querySelectorAll('.clip-row');
+  const boxes = () => h.list().querySelectorAll('.clip-pick');
+
+  // 点第一条前面的小方框，进入多选。
+  boxes()[0].checked = true;
+  boxes()[0].emit('click');
+  await h.settle();
+  assert.equal(h.el('pickInfo').textContent, '已勾 1 条');
+
+  // 点第二条整条：勾上（小方框也跟着勾），不粘贴。
+  rowNodes()[1].emit('click', { target: rowNodes()[1] });
+  await h.settle();
+  assert.equal(h.el('pickInfo').textContent, '已勾 2 条');
+  assert.equal(boxes()[1].checked, true, '点整条后小方框也应勾上');
+  assert.deepEqual(pasteCalls, [], '多选时点整条不粘贴');
+
+  // 再点这一条整条：取消勾选。
+  rowNodes()[1].emit('click', { target: rowNodes()[1] });
+  await h.settle();
+  assert.equal(h.el('pickInfo').textContent, '已勾 1 条');
+  assert.equal(boxes()[1].checked, false, '再点整条应取消勾选');
+  assert.deepEqual(pasteCalls, []);
+});
+
+test('点行尾「一摞 n/N」按钮跳到一摞页', async () => {
+  const stashRow = { id: 8, kind: 'text', preview: '积的', text: '积的', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2, stashId: 7, stashPos: 1, stashCount: 2 };
+  const kinds = [];
+  const h = await readyHarness({
+    rows: [stashRow],
+    hostOverrides: {
+      list: async payload => {
+        kinds.push(payload.kind || '');
+        if (payload.kind === 'stash') return { rows: [], stashes: [], total: 0, pages: 1, page: 1 };
+        return { rows: [{ ...stashRow }], total: 1, pages: 1, page: 1 };
+      }
+    }
+  });
+  const tag = h.list().querySelector('.clip-stash-tag');
+  assert.ok(tag, '行尾要有一摞标签');
+  assert.equal(tag.tagName, 'BUTTON', '标签应是可按的按钮');
+  assert.equal(tag.textContent, '一摞 1/2');
+  tag.emit('click', { target: tag });
+  await h.settle();
+  const stashTab = h.dom.tabs.find(tab => tab.dataset.tab === 'stash');
+  assert.equal(stashTab.getAttribute('aria-selected'), 'true', '点标签应切到一摞页');
+  assert.equal(kinds.at(-1), 'stash', '切过去后按一摞查询');
+});
+
+test('底栏加锁：调 clipboard.Locked，锁上后列表糊住，按钮变解锁', async () => {
+  const row = { id: 4, kind: 'text', preview: '普通文字', text: '普通文字', note: '', tags: [], locked: false, favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2 };
+  const lockCalls = [];
+  const h = await readyHarness({
+    rows: [row],
+    hostOverrides: {
+      get: async id => ({ ...row, id }),
+      locked: async (id, value) => { lockCalls.push([id, value]); row.locked = value; return { ...row }; }
+    }
+  });
+  let item = h.list().querySelector('.clip-row');
+  assert.equal(item.classList.contains('is-locked'), false, '没锁的条目正常显示');
+  item.emit('click', { target: item });
+  await h.settle();
+  assert.equal(h.el('lock').textContent, '加锁', '选中后底栏是加锁');
+  h.el('lock').emit('click');
+  await h.settle();
+  assert.deepEqual(lockCalls, [[4, true]], '点加锁调 clipboard.Locked 传 true');
+  item = h.list().querySelector('.clip-row');
+  assert.ok(item.classList.contains('is-locked'), '锁上后列表糊住');
+  assert.equal(h.el('lock').textContent, '解锁', '按钮变成解锁');
+
+  h.el('lock').emit('click');
+  await h.settle();
+  assert.deepEqual(lockCalls, [[4, true], [4, false]], '再点解锁传 false');
+  item = h.list().querySelector('.clip-row');
+  assert.equal(item.classList.contains('is-locked'), false, '解锁后恢复显示');
+});

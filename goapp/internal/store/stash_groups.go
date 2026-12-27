@@ -382,7 +382,7 @@ func (s *Store) StashIndex(ctx context.Context) (StashIndex, error) {
 
 const historyMemberColumns = `SELECT h.id, h.content_key, h.kind, h.asset_hash, h.source, h.source_path,
 h.text, h.preview, h.files, h.width, h.height, h.thumb_hash, h.backup_hash, h.panel_order,
-h.note, h.favorite, h.pinned, h.created_at, h.last_used_at
+h.note, h.favorite, h.pinned, h.locked, h.created_at, h.last_used_at
 FROM history h `
 
 func scanHistoryMember(scanner interface{ Scan(...any) error }) (*HistoryRow, error) {
@@ -391,10 +391,10 @@ func scanHistoryMember(scanner interface{ Scan(...any) error }) (*HistoryRow, er
 		contentKey, kind, source, sourcePath, text string
 		preview, files, note, thumb, backup        string
 		asset                                      sql.NullString
-		favorite, pinned                           int
+		favorite, pinned, locked                   int
 	)
 	if err := scanner.Scan(&row.ID, &contentKey, &kind, &asset, &source, &sourcePath, &text, &preview, &files,
-		&row.Width, &row.Height, &thumb, &backup, &row.PanelOrder, &note, &favorite, &pinned,
+		&row.Width, &row.Height, &thumb, &backup, &row.PanelOrder, &note, &favorite, &pinned, &locked,
 		&row.CreatedAt, &row.LastUsedAt); err != nil {
 		return nil, err
 	}
@@ -408,6 +408,7 @@ func scanHistoryMember(scanner interface{ Scan(...any) error }) (*HistoryRow, er
 	row.Note = note
 	row.Favorite = favorite == 1
 	row.Pinned = pinned == 1
+	row.Locked = locked == 1
 	row.Tags = []string{}
 	if thumb != "" {
 		value := thumb

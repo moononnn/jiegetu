@@ -99,6 +99,7 @@
     removeStash: id => call('clipboard.RemoveStash', { id }),
     favorite: (id, value) => call('clipboard.Favorite', { id, value: value === true }),
     pinned: (id, value) => call('clipboard.Pinned', { id, value: value === true }),
+    locked: (id, value) => call('clipboard.Locked', { id, value: value === true }),
     note: (id, text) => call('clipboard.Note', { id, text: String(text ?? '') }),
     setText: (id, value) => call('clipboard.SetText', { id, value: String(value ?? '') }),
     tags: (id, tags) => call('clipboard.Tags', { id, tags: Array.isArray(tags) ? tags : [] }),

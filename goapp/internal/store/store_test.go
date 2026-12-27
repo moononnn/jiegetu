@@ -154,7 +154,7 @@ func TestOpenAppliesSchemaAndColumns(t *testing.T) {
 		}
 	}
 	cols := historyColumns(t, st.DB())
-	for _, name := range []string{"thumb_hash", "backup_hash", "panel_order"} {
+	for _, name := range []string{"thumb_hash", "backup_hash", "panel_order", "locked"} {
 		if _, ok := cols[name]; !ok {
 			t.Fatalf("history 缺少新列 %s，实际列：%v", name, cols)
 		}
@@ -198,7 +198,7 @@ func TestOpenUpgradesOldSchemaWithoutBackfill(t *testing.T) {
 
 	st := mustOpen(t, root)
 	cols := historyColumns(t, st.DB())
-	for _, name := range []string{"thumb_hash", "backup_hash", "panel_order"} {
+	for _, name := range []string{"thumb_hash", "backup_hash", "panel_order", "locked"} {
 		if _, ok := cols[name]; !ok {
 			t.Fatalf("升级后仍缺列 %s", name)
 		}

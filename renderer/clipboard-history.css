@@ -18,6 +18,7 @@
   --warning-wash: #f8e9ed;
   --shadow: 0 14px 34px rgba(47, 58, 52, .14);
   --shadow-row: 0 1px 2px rgba(47, 58, 52, .04);
+  --mosaic-a: #e8e2d5; --mosaic-b: #f3eee3;
   --font: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
 
@@ -164,6 +165,32 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
   content: ""; width: 3px; align-self: stretch; border-radius: 99px; background: var(--accent); flex: none; margin-right: -4px;
 }
 
+/* —— 锁住的条目：只露马赛克糊样，点一下才看原文 —— */
+.clip-thumb.is-locked {
+  background: conic-gradient(var(--mosaic-a) 0 25%, var(--mosaic-b) 0 50%, var(--mosaic-a) 0 75%, var(--mosaic-b) 0) 0 0 / 11px 11px;
+  color: var(--muted); cursor: pointer;
+}
+.clip-thumb.is-locked .clip-mark { font-size: 14px; font-weight: 600; }
+.clip-preview.clip-preview-locked { display: flex; flex-direction: column; gap: 5px; margin: 0 0 5px; }
+.clip-mosaic {
+  display: block; height: 11px; width: 74%; border-radius: 4px;
+  background: conic-gradient(var(--mosaic-a) 0 25%, var(--mosaic-b) 0 50%, var(--mosaic-a) 0 75%, var(--mosaic-b) 0) 0 0 / 11px 11px;
+}
+.clip-mosaic-short { width: 42%; }
+.clip-locked-hint { color: var(--muted); }
+.clip-unlock {
+  border: 1px solid var(--mint); background: var(--mint-wash); color: var(--mint-deep);
+  border-radius: 99px; padding: 1px 12px; font-size: 11.5px; font-weight: 600; line-height: 1.65;
+}
+.clip-unlock:hover { background: var(--mint); color: var(--surface); }
+/* 批注：单独挂在预览下面的一行，跟标签那些元数据不挤在一起。 */
+.clip-note {
+  margin: 3px 0 4px; padding: 1px 0 1px 8px; border-left: 2px solid var(--mint);
+  font-size: 12.5px; line-height: 1.55; color: var(--ink);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  white-space: pre-wrap; word-break: break-word;
+}
+
 .clip-thumb {
   flex: none; width: 46px; height: 46px; border-radius: 11px; background: var(--mint-wash);
   display: grid; place-items: center; overflow: hidden; color: var(--mint-deep); position: relative;
@@ -223,9 +250,10 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; strok
 .clip-stash-cell.is-deleted { background: transparent; border: 1px dashed var(--line); color: var(--muted); font-size: 10px; font-weight: 400; }
 .clip-stash-label { color: var(--mint-deep); font-weight: 600; }
 .clip-stash-tag {
-  background: var(--mint-wash); color: var(--mint-deep); border-radius: 99px;
-  padding: 0 7px; font-weight: 600; white-space: nowrap;
+  border: 0; background: var(--mint-wash); color: var(--mint-deep); border-radius: 99px;
+  padding: 0 7px; font-size: 11.5px; font-weight: 600; line-height: 1.55; white-space: nowrap; cursor: pointer;
 }
+.clip-stash-tag:hover { background: var(--mint); color: var(--surface); }
 /* 属于一摞的单条历史：左侧一道绿边，不抢眼但一眼能看出它在一摞里。 */
 .clip-row.in-stash { border-left: 3px solid var(--mint); padding-left: 10px; }
 
@@ -455,15 +483,6 @@ button.danger.strong:hover:not(:disabled) { background: #f3dbe2; border-color: #
 .clip-toast[hidden] { display: none; }
 .clip-toast[data-tone="warn"] { background: var(--warning); }
 
-/* —— 自绘提示：替掉系统那个方块气泡 —— */
-.clip-tip {
-  position: fixed; z-index: 60; max-width: 260px; padding: 5px 9px;
-  font-size: 11.5px; line-height: 1.5; color: var(--ink); white-space: pre-line;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
-  box-shadow: 0 8px 20px rgba(47, 58, 52, .14); pointer-events: none;
-}
-.clip-tip[hidden] { display: none; }
-
 /* —— 看大图 —— */
 .clip-lightbox {
   position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
@@ -506,6 +525,7 @@ button.danger.strong:hover:not(:disabled) { background: #f3dbe2; border-color: #
     --line: #3a5245; --line-soft: #2c4036; --hover: #24362d;
     --accent: #e89bb0; --warning: #f4a8b9; --warning-wash: #3b2730;
     --shadow: 0 14px 34px rgba(0, 0, 0, .42); --shadow-row: 0 1px 2px rgba(0, 0, 0, .3);
+    --mosaic-a: #2a3c33; --mosaic-b: #33493d;
   }
   .clip-tabs button[aria-selected="true"] { color: #14211c; }
   button.primary { color: #14211c; }
@@ -518,4 +538,46 @@ button.danger.strong:hover:not(:disabled) { background: #f3dbe2; border-color: #
   .clip-seg button:hover { border-color: #486959; }
   button.danger:hover:not(:disabled) { border-color: #6d4253; }
   button.danger.strong:hover:not(:disabled) { background: #4a2f3a; border-color: #6d4253; }
+}
+
+/* —— 行内小按钮的悬浮微动效（只动图标本身，不挪按钮） ——
+   悬着的时候一直循环：每拍先动一下，其余时间歇着，不会看着抽筋。 */
+@keyframes jg-pop { 0% { transform: none; } 18% { transform: translateY(-1.4px) scale(1.06); } 34% { transform: none; } 100% { transform: none; } }
+@keyframes jg-copy { 0% { transform: none; } 16% { transform: translate(-1.5px, -1.5px); } 32% { transform: none; } 100% { transform: none; } }
+@keyframes jg-edit { 0% { transform: rotate(0deg); } 14% { transform: rotate(-12deg); } 28% { transform: rotate(5deg); } 42% { transform: rotate(0deg); } 100% { transform: rotate(0deg); } }
+@keyframes jg-lock { 0% { transform: rotate(0deg); } 14% { transform: rotate(-34deg); } 32% { transform: rotate(-34deg); } 46% { transform: rotate(4deg); } 54% { transform: rotate(0deg); } 100% { transform: rotate(0deg); } }
+@keyframes jg-pulse { 0% { transform: none; } 42% { transform: none; } 50% { transform: scale(1.8); } 58% { transform: none; } 100% { transform: none; } }
+@keyframes jg-star { 0% { transform: none; } 14% { transform: scale(1.28) rotate(-12deg); } 32% { transform: scale(.94) rotate(5deg); } 46% { transform: none; } 100% { transform: none; } }
+@keyframes jg-square { 0% { transform: none; } 20% { transform: scale(.66); } 38% { transform: none; } 100% { transform: none; } }
+@keyframes jg-trash { 0% { transform: rotate(0deg); } 10% { transform: rotate(-9deg); } 22% { transform: rotate(7deg); } 34% { transform: rotate(-3deg); } 46% { transform: rotate(0deg); } 100% { transform: rotate(0deg); } }
+
+.clip-act[data-act="copy"]:hover svg path,
+.clip-act[data-act="copy"]:focus-visible svg path { animation: jg-copy 1.1s ease infinite; }
+.clip-act[data-act="edit-text"]:hover svg,
+.clip-act[data-act="edit-text"]:focus-visible svg { transform-origin: 45% 65%; animation: jg-edit 1.25s ease infinite; }
+.clip-act[data-act="note"]:hover svg,
+.clip-act[data-act="note"]:focus-visible svg { animation: jg-pop 1.15s ease infinite; }
+.clip-act[data-act="lock"]:hover svg path,
+.clip-act[data-act="lock"]:focus-visible svg path {
+  transform-box: view-box; transform-origin: 7.2px 9px;
+  animation: jg-lock 1.7s cubic-bezier(.3, 1.4, .5, 1) infinite;
+}
+.clip-act[data-act="lock"]:hover svg circle,
+.clip-act[data-act="lock"]:focus-visible svg circle {
+  transform-box: fill-box; transform-origin: 50% 50%; animation: jg-pulse 1.7s ease infinite;
+}
+.clip-act.star:hover, .clip-act.star:focus-visible { animation: jg-star 1.2s ease infinite; }
+.clip-act[data-act="panel"]:hover svg rect,
+.clip-act[data-act="panel"]:focus-visible svg rect {
+  transform-box: fill-box; transform-origin: 50% 50%; animation: jg-square 1.05s ease infinite both;
+}
+.clip-act[data-act="panel"]:hover svg rect:nth-child(2), .clip-act[data-act="panel"]:focus-visible svg rect:nth-child(2) { animation-delay: .045s; }
+.clip-act[data-act="panel"]:hover svg rect:nth-child(3), .clip-act[data-act="panel"]:focus-visible svg rect:nth-child(3) { animation-delay: .09s; }
+.clip-act[data-act="panel"]:hover svg rect:nth-child(4), .clip-act[data-act="panel"]:focus-visible svg rect:nth-child(4) { animation-delay: .135s; }
+.clip-act[data-act="remove"]:hover svg,
+.clip-act[data-act="remove"]:focus-visible svg { transform-origin: 50% 22%; animation: jg-trash 1.3s ease infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .clip-act:hover, .clip-act:hover svg, .clip-act:hover svg *,
+  .clip-act:focus-visible, .clip-act:focus-visible svg, .clip-act:focus-visible svg * { animation: none; }
 }

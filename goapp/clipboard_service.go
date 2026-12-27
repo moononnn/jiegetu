@@ -63,6 +63,7 @@ type clipRow struct {
 	Note       string   `json:"note"`
 	Favorite   bool     `json:"favorite"`
 	Pinned     bool     `json:"pinned"`
+	Locked     bool     `json:"locked"`
 	PanelOrder int64    `json:"panelOrder"`
 	CreatedAt  int64    `json:"createdAt"`
 	LastUsedAt int64    `json:"lastUsedAt"`
@@ -256,6 +257,12 @@ type clipboardService struct {
 
 	// pendingResume 只在定时回收成功销毁上一扇窗后交给下一扇，不落盘。
 	pendingResume *clipResume
+
+	// ownCopies 记着本工具刚从历史里写进剪贴板的内容键（值=过期毫秒）。
+	// 监听进程会把这次写入当剪贴板事件回传，认出来就跳过，免得把
+	// last_used_at 刷成现在、条目又跳回最上面。
+	ownMu     sync.Mutex
+	ownCopies map[string]int64
 }
 
 // activeClipboardService 是产品壳里唯一的服务实例；测试直接构造自己的服务。
@@ -671,7 +678,7 @@ func clipResumePayload(payload map[string]any) (*clipResume, error) {
 
 const clipHistoryColumns = `SELECT h.id, h.content_key, h.kind, h.asset_hash, h.source, h.source_path,
 h.text, h.preview, h.files, h.width, h.height, h.thumb_hash, h.backup_hash, h.panel_order,
-h.note, h.favorite, h.pinned, h.created_at, h.last_used_at,
+h.note, h.favorite, h.pinned, h.locked, h.created_at, h.last_used_at,
 (SELECT json_group_array(t.name) FROM history_tags ht JOIN tags t ON t.id = ht.tag_id WHERE ht.history_id = h.id) AS tags
 FROM history h WHERE h.id = ?`
 
@@ -701,11 +708,11 @@ func (svc *clipboardService) queryRow(ctx context.Context, id int64) (*store.His
 		preview, files, note, thumb, backup        string
 		asset                                      sql.NullString
 		tags                                       sql.NullString
-		favorite, pinned                           int
+		favorite, pinned, locked                   int
 	)
 	err = st.DB().QueryRowContext(ctx, clipHistoryColumns, id).Scan(
 		&row.ID, &contentKey, &kind, &asset, &source, &sourcePath, &text, &preview, &files,
-		&row.Width, &row.Height, &thumb, &backup, &row.PanelOrder, &note, &favorite, &pinned,
+		&row.Width, &row.Height, &thumb, &backup, &row.PanelOrder, &note, &favorite, &pinned, &locked,
 		&row.CreatedAt, &row.LastUsedAt, &tags)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -723,6 +730,7 @@ func (svc *clipboardService) queryRow(ctx context.Context, id int64) (*store.His
 	row.Note = note
 	row.Favorite = favorite == 1
 	row.Pinned = pinned == 1
+	row.Locked = locked == 1
 	row.Tags = []string{}
 	if thumb != "" {
 		value := thumb
@@ -749,7 +757,7 @@ func clipRowOf(row *store.HistoryRow) clipRow {
 		ID: row.ID, Kind: row.Kind, Source: row.Source, SourcePath: row.SourcePath,
 		Text: row.Text, Preview: row.Preview, Width: row.Width, Height: row.Height,
 		ThumbHash: row.ThumbHash, BackupHash: row.BackupHash, AssetHash: row.AssetHash,
-		Note: row.Note, Favorite: row.Favorite, Pinned: row.Pinned,
+		Note: row.Note, Favorite: row.Favorite, Pinned: row.Pinned, Locked: row.Locked,
 		PanelOrder: row.PanelOrder, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt,
 		Files: []string{}, Tags: []string{},
 	}
@@ -1329,14 +1337,6 @@ func (svc *clipboardService) publishID(id int64) (transfer.Data, error) {
 	return publishClipParts(parts)
 }
 
-func (svc *clipboardService) touch(ctx context.Context, id int64) {
-	st, err := svc.db()
-	if err != nil {
-		return
-	}
-	_ = st.Touch(ctx, id)
-}
-
 func clipIsImageFileEntry(row *clipRow) bool {
 	if row.Kind != "files" {
 		return false
@@ -1363,7 +1363,19 @@ func (svc *clipboardService) Copy(payload map[string]any) (clipCopyResult, error
 	if err := svc.authorize(payload, true); err != nil {
 		return clipCopyResult{}, err
 	}
-	return svc.copyOne(payload)
+	result, err := svc.copyOne(payload)
+	if err == nil && result.Copied {
+		svc.restStashForCopy()
+	}
+	return result, err
+}
+
+// restStashForCopy 让还在的一摞先不拦键：从历史里点「复制」后，接下来的 Ctrl+V 应该正常贴系统剪贴板。
+// 只是让 Ctrl+V 歇一会，摞里的内容不动。
+func (svc *clipboardService) restStashForCopy() {
+	if svc != nil && svc.shell != nil && svc.shell.stash != nil {
+		svc.shell.stash.RestForClipboardCopy()
+	}
 }
 
 // copyOne 真正把一条记录放进剪贴板；授权由调用方做。
@@ -1396,7 +1408,7 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 		if err := clipboardWrite(transfer.New(items...)); err != nil {
 			return clipCopyResult{}, err
 		}
-		svc.touch(ctx, id)
+		svc.markOwnCopy(svc.contentKeyOf(id))
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsGif: true}, nil
 	}
@@ -1413,7 +1425,7 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 		if err := clipboardWrite(data); err != nil {
 			return clipCopyResult{}, err
 		}
-		svc.touch(ctx, id)
+		svc.markOwnCopy(svc.contentKeyOf(id))
 		svc.emitState()
 		return clipCopyResult{OK: true, Copied: true, AsImage: true}, nil
 	}
@@ -1424,9 +1436,18 @@ func (svc *clipboardService) copyOne(payload map[string]any) (clipCopyResult, er
 	if err := clipboardWrite(data); err != nil {
 		return clipCopyResult{}, err
 	}
-	svc.touch(ctx, id)
+	svc.markOwnCopy(svc.contentKeyOf(id))
 	svc.emitState()
 	return clipCopyResult{OK: true, Copied: true}, nil
+}
+
+// contentKeyOf 取一条历史的内容键，用来认回监听进程回传的本次写入。
+func (svc *clipboardService) contentKeyOf(id int64) string {
+	row, err := svc.queryRow(context.Background(), id)
+	if err != nil || row == nil {
+		return ""
+	}
+	return row.ContentKey
 }
 
 func clipMultiCopyDir() (string, error) {
@@ -1527,13 +1548,13 @@ func (svc *clipboardService) CopyMany(payload map[string]any) (clipCopyResult, e
 	if err := clipboardWrite(transfer.New(items...)); err != nil {
 		return clipCopyResult{}, err
 	}
-	for _, id := range ids {
-		svc.touch(ctx, id)
-	}
 	svc.emitState()
 	result := clipCopyResult{
 		OK: true, Copied: true, Texts: len(texts), Images: len(images),
 		Files: len(filePaths), ImagesAsFiles: imagesAsFiles,
+	}
+	if result.Copied {
+		svc.restStashForCopy()
 	}
 	if imagesAsFiles && dir != "" {
 		result.Folder = dir
@@ -1558,6 +1579,9 @@ func (svc *clipboardService) Paste(payload map[string]any) (clipCopyResult, erro
 	result, err := svc.copyOne(payload)
 	if err != nil {
 		return result, err
+	}
+	if result.Copied {
+		svc.restStashForCopy()
 	}
 	pasted, message, reason := svc.pasteToTarget()
 	result.Pasted = pasted
@@ -1733,6 +1757,30 @@ func (svc *clipboardService) Pinned(payload map[string]any) (*clipRow, error) {
 		return nil, err
 	}
 	if err := st.SetPinned(context.Background(), id, value); err != nil {
+		return nil, err
+	}
+	svc.emitState()
+	return svc.getRow(context.Background(), id)
+}
+
+// Locked 加锁/取消锁：锁住的条目在列表里只显示马赛克的糊样，点一下才看得到原文。
+func (svc *clipboardService) Locked(payload map[string]any) (*clipRow, error) {
+	if err := svc.authorize(payload, true); err != nil {
+		return nil, err
+	}
+	id, err := clipIDPayload(payload, "id")
+	if err != nil {
+		return nil, err
+	}
+	value, err := clipBoolPayload(payload, "value")
+	if err != nil {
+		return nil, errors.New("加锁参数无效")
+	}
+	st, err := svc.db()
+	if err != nil {
+		return nil, err
+	}
+	if err := st.SetLocked(context.Background(), id, value); err != nil {
 		return nil, err
 	}
 	svc.emitState()

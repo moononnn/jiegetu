@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"goapp/internal/clipboard"
 	"goapp/internal/store"
 )
 
@@ -449,6 +450,11 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 	if len(entries) == 0 || total == 0 {
 		return
 	}
+	// 本工具刚从历史里复制/发送的那次写入，监听进程会当剪贴板事件回传；
+	// 认出来就跳过，不然同一内容再记一遍会刷新 last_used_at，条目又跳回最上面。
+	if key, ok := clipEntriesKey(entries); ok && svc.takeOwnCopy(key) {
+		return
+	}
 	// 「一摞」只收人手复制：来源是当前前台那家程序本身；后台进程或本工具自己的写入不进摞。
 	if ev.UserCopy && svc.shell != nil && svc.shell.stash != nil && ev.Source.Pid != int64(os.Getpid()) {
 		if item, ok := stashItemFromEntries(entries); ok {
@@ -472,6 +478,56 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 		svc.bumpRevision()
 	}
 	svc.emitState()
+}
+
+// markOwnCopy 记下本工具刚写进剪贴板的内容键；监听进程回传同内容的事件时跳过。
+func (svc *clipboardService) markOwnCopy(keys ...string) {
+	now := time.Now().UnixMilli()
+	expire := now + 2500
+	svc.ownMu.Lock()
+	defer svc.ownMu.Unlock()
+	if svc.ownCopies == nil {
+		svc.ownCopies = make(map[string]int64)
+	}
+	for key, at := range svc.ownCopies {
+		if at < now {
+			delete(svc.ownCopies, key)
+		}
+	}
+	for _, key := range keys {
+		if key != "" {
+			svc.ownCopies[key] = expire
+		}
+	}
+}
+
+// takeOwnCopy 命中一次自己写入对应的剪贴板事件就用掉这个键。
+func (svc *clipboardService) takeOwnCopy(key string) bool {
+	if key == "" {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	svc.ownMu.Lock()
+	defer svc.ownMu.Unlock()
+	at, ok := svc.ownCopies[key]
+	if !ok {
+		return false
+	}
+	delete(svc.ownCopies, key)
+	return at >= now
+}
+
+// clipEntriesKey 按入库同样的归一规则算内容键，用来认回本工具自己写入的那次事件。
+func clipEntriesKey(entries []store.RecordEntry) (string, bool) {
+	raw := make([]clipboard.Entry, 0, len(entries))
+	for _, entry := range entries {
+		raw = append(raw, clipboard.Entry{Key: entry.Format, Bytes: entry.Bytes, Paths: entry.Paths})
+	}
+	normalized, err := clipboard.NormalizeEntries(raw)
+	if err != nil {
+		return "", false
+	}
+	return clipboard.DedupeKey(normalized), true
 }
 
 // traceClipEvent 在显式开启调试（JIEGETU_CLIP_TRACE=1）时记一行事件，便于排查监听。

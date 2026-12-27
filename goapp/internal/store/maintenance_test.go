@@ -672,6 +672,27 @@ func TestCleanupRetentionMatchesOldNode(t *testing.T) {
 	assertMaintEqual(t, want, got)
 }
 
+func TestLockedSurvivesCleanup(t *testing.T) {
+	st := metaStore(t)
+	ctx := context.Background()
+	locked := recordMeta(t, st, "锁着的旧条", 100)
+	plain := recordMeta(t, st, "普通的旧条", 200)
+	if err := st.SetLocked(ctx, locked.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	st.now = func() int64 { return 100 * 24 * 3600 * 1000 }
+	res, err := st.Cleanup(ctx, CleanupLimits{RetentionDays: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Removed != 1 || len(res.IDs) != 1 || res.IDs[0] != plain.ID {
+		t.Fatalf("清理只该挑走没锁的那条：%+v", res)
+	}
+	if got := listByID(t, st, locked.ID); !got.Locked {
+		t.Fatalf("锁住的条被清掉了或锁丢了：%+v", got)
+	}
+}
+
 func TestCleanupMaxItemsMatchesOldNode(t *testing.T) {
 	in := maintInput{
 		Now: 1000,

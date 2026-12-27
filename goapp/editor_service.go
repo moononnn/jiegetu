@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,14 +67,26 @@ func (svc *selectionService) EditSource(rect frameRect, longToken, warning strin
 	if shell.editor != nil {
 		return editorSource{Token: shell.editor.token, Width: shell.editor.source.Bounds().Dx(), Height: shell.editor.source.Bounds().Dy()}, nil
 	}
-	sel, err := selectionToPixels(rect, innerW, innerH, frame)
-	if err != nil {
-		return editorSource{}, err
-	}
 	live.rememberViewport(innerW, innerH)
-	source, err := cropImage(frame.Image, sel)
-	if err != nil {
-		return editorSource{}, err
+	var source *image.NRGBA
+	var sel image.Rectangle
+	// 长图已经拼好：编辑窗拿整张长图，不能拿冻结帧里屏幕上那一块。
+	if strings.TrimSpace(longToken) != "" {
+		long := shell.longImageForToken(longToken)
+		if long == nil {
+			return editorSource{}, errors.New("长图尚未就绪或已失效")
+		}
+		source, sel, rounded = long, long.Bounds(), false
+	} else {
+		var err error
+		sel, err = selectionToPixels(rect, innerW, innerH, frame)
+		if err != nil {
+			return editorSource{}, err
+		}
+		source, err = cropImage(frame.Image, sel)
+		if err != nil {
+			return editorSource{}, err
+		}
 	}
 	doc := &editorDoc{
 		token:   newLeaseToken(),

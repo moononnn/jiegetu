@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"goapp/internal/clipboard"
 	"goapp/internal/settings"
 	"goapp/internal/store"
 )
@@ -125,6 +127,44 @@ func TestRecordClipEventDedupesSameContent(t *testing.T) {
 	svc.recordClipEvent(makeClipEvent("text", second, secondSize))
 	if total, _ := countRows(t, svc); total != 1 {
 		t.Fatalf("同样内容应当只占一条，实际 %d 条", total)
+	}
+}
+
+func TestOwnCopyEventDoesNotBumpHistory(t *testing.T) {
+	svc, helper := recTestService(t)
+	svc.rec = helper
+	captureClipboardWrite(t)
+
+	payload := clipboard.EncodeTextBytes("复制的字")
+	first, firstSize := writeSpool(t, helper, "clip-own-0.txt", payload)
+	svc.recordClipEvent(makeClipEvent("text", first, firstSize))
+	total, rows := countRows(t, svc)
+	if total != 1 || len(rows) != 1 {
+		t.Fatalf("准备一条历史失败：total=%d", total)
+	}
+	before := rows[0]
+
+	// 从历史里点复制：写进剪贴板；监听进程会把这次写入回传成剪贴板事件。
+	if _, err := svc.Copy(map[string]any{"id": float64(rows[0].ID)}); err != nil {
+		t.Fatalf("复制失败：%v", err)
+	}
+	own, ownSize := writeSpool(t, helper, "clip-own-1.txt", payload)
+	svc.recordClipEvent(makeClipEvent("text", own, ownSize))
+
+	total, after := countRows(t, svc)
+	if total != 1 || len(after) != 1 || after[0].ID != before.ID || after[0].LastUsedAt != before.LastUsedAt {
+		t.Fatalf("自己写入回传的事件不该刷新这条：前 %+v 后 %+v", before, after)
+	}
+
+	// 过了这个窗口真的再来一次同一内容（不是自己写入）：照旧刷新 last_used_at。
+	for time.Now().UnixMilli() <= before.LastUsedAt {
+		time.Sleep(time.Millisecond)
+	}
+	again, againSize := writeSpool(t, helper, "clip-own-2.txt", payload)
+	svc.recordClipEvent(makeClipEvent("text", again, againSize))
+	_, bumped := countRows(t, svc)
+	if len(bumped) != 1 || bumped[0].LastUsedAt <= before.LastUsedAt {
+		t.Fatalf("普通重复事件应该刷新 last_used_at：前 %d 后 %d", before.LastUsedAt, bumped[0].LastUsedAt)
 	}
 }
 

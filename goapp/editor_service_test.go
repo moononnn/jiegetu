@@ -137,6 +137,44 @@ func TestEditSourceCropsFrame(t *testing.T) {
 	}
 }
 
+func TestEditSourceUsesWholeLongImage(t *testing.T) {
+	dir := t.TempDir()
+	shell := &webShell{profile: &previewProfile{file: dir + "/settings.json", state: settings.Defaults()}}
+	frame := synthFrame(400, 300)
+	shell.sel = &webSelectionSession{frame: frame, rounded: true, done: make(chan struct{})}
+	long := image.NewNRGBA(image.Rect(0, 0, 240, 4200))
+	shell.scrollPreview = &webScrollSession{token: "long-token", long: long}
+	opened := 0
+	openEditorWindowFunc = func(s *webShell, doc *editorDoc) error {
+		opened++
+		return nil
+	}
+	t.Cleanup(func() { openEditorWindowFunc = (*webShell).openEditorWindow })
+	svc := &selectionService{shell: shell}
+	if _, err := svc.EditSource(frameRect{X: 10, Y: 10, Width: 60, Height: 40}, "stale-token", "", 400, 300); err == nil {
+		t.Fatal("长图 token 不符应当报错")
+	}
+	if shell.editor != nil || opened != 0 {
+		t.Fatal("长图 token 不符不应建文档或开窗")
+	}
+	source, err := svc.EditSource(frameRect{X: 10, Y: 10, Width: 60, Height: 40}, "long-token", "仅保留已接部分", 400, 300)
+	if err != nil {
+		t.Fatalf("打开长图编辑源失败：%v", err)
+	}
+	if source.Width != 240 || source.Height != 4200 {
+		t.Fatalf("长图编辑文档应是整张长图，实际 %dx%d", source.Width, source.Height)
+	}
+	if shell.editor == nil || shell.editor.source != long {
+		t.Fatal("编辑文档应指向拼好的长图")
+	}
+	if shell.editor.rounded {
+		t.Fatal("长图编辑不应默认圆角")
+	}
+	if opened != 1 {
+		t.Fatalf("编辑窗应当只开一次，实际 %d", opened)
+	}
+}
+
 func TestEditStateDiscardClearsDoc(t *testing.T) {
 	shell, _ := editorTestShell(t)
 	svc := &selectionService{shell: shell}

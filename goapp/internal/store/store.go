@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS history (
   note TEXT NOT NULL DEFAULT '',
   favorite INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL
 );
@@ -251,6 +252,8 @@ func migrate(ctx context.Context, tx *sql.Tx) error {
 		{"thumb_hash", "ALTER TABLE history ADD COLUMN thumb_hash TEXT NOT NULL DEFAULT ''"},
 		{"backup_hash", "ALTER TABLE history ADD COLUMN backup_hash TEXT NOT NULL DEFAULT ''"},
 		{"panel_order", "ALTER TABLE history ADD COLUMN panel_order INTEGER NOT NULL DEFAULT 0"},
+		// 加锁：锁住的条目在列表里糊住，点一下才显示。旧库靠这条升级列。
+		{"locked", "ALTER TABLE history ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, add := range adds {
 		if columns[add.name] {
