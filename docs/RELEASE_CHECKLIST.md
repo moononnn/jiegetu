@@ -1,5 +1,27 @@
 # 发布检查表
 
+## v0.100.0 · 剪贴板历史批注与加锁、一摞面板提示与键盘导航
+
+0.100.0 给剪贴板历史加了批注与加锁：条目上可以直接写批注（列表里单独一行挂在预览下面），也可以点锁图标加锁，锁住的条目在历史列表里变成马赛克糊样，只露「已锁住」与「解锁查看」按钮，点解锁恢复普通样子（显示层遮挡，不是加密；一摞预览、便签墙与批注组工作台仍显示原文）；行内小按钮悬停有循环微动效。剪贴板与一摞：复制/发送/复制所选不再把条目顶到最上（自己写入的回传事件由 `ownCopies` 跳过）；一摞面板弹着时再按 Ctrl+V 只贴最新那张，面板常显提示行，左右键循环切换焦点，热键挂上即预热隐藏窗、按 Ctrl+V 先占位最多等 150ms UIA 锚点；行尾「一摞 n/N」标签改为可点跳一摞页并去掉重复的自绘提示层；多选时点整条也能勾上或取消。另含：长截图点「编辑」取整张长图、长图固定装饰检测试验（只标不改图）、退出/崩溃留痕与设置窗关闭链诊断。
+
+- [x] 版本：`package.json` / `package-lock.json` 根两处 / `goapp/update_service.go` 默认 `appVersion` 对齐 0.100.0；`update_service_test` 对账通过；README 版本链接、文件名与 v0.100.0 说明段（及剪贴板与一摞功能说明）同步。
+- [x] `go vet ./...` 干净；`go test -count=1 ./...` 全过（goapp 74.7s、cmd/verifysetup 35.6s 与 internal/clipboard、editor、gifrecord、giftimeline、loopback、scroll、settings、store 102.3s；三个 cmd 无测试文件）。
+- [x] Node 前端/核心回归：`node scripts/check-syntax.cjs` 通过（143 个文件）；全量 2582 项 → 2566 通过、15 跳过、1 失败；唯一失败是 `test/gif-playback.test.cjs` 的隐藏合成窗口探针在并发负载下 60s 超时，单跑 28.0s 通过（同 0.98.0/0.99.1 的已知并发问题）。README 改动后 `readme-preview` 5 项与定向版本测试均过。
+- [x] 便携包 `Jiegetu-0.100.0-Portable-x64.zip`：从提交 `6f6c257` 构建（`go version -m` 看 `vcs.modified=false`、`vcs.revision=6f6c25722b7f4340afc362dec380e6e5d5289121`），439 个文件、35,988,251 字节；`截个图.exe` 24,202,752 字节；`companion/huapan` 由 `-HuapanSource L:\小花的git工作台\huapan` 现编，配出厂 `config.json`、`paper/` 与 `managed-profile-v1`；解压到 `_unzip` 后与打包目录逐文件哈希一致（439/439）。相对 0.99.1 包换新：`截个图.exe`、`native/wgc-record.exe`（构建脚本每次重编）、`core/auto-scroll-session.mjs`、新增 `core/fixed-deco.mjs`、`renderer/clipboard-history.{css,html,js}`、`renderer/index.html`、`renderer/scroll-capture.mjs`、`renderer/selection.js`、`renderer/stash-bar.{css,html,js}`、`companion/huapan/managed-profile-v1`；资源里移除 `assets/screenshots/panel-wall.png`、新增 `stash-demo.gif` 与 `wall-demo.gif`（随 12-21 README 改版进源码）。
+- [x] 安装器 `Jiegetu-0.100.0-Setup-x64.exe`：NSIS 编译（`/WX`），36,966,876 字节；`python tools/verify-go-setup.py <installer 目录> <便携目录>` → `PASS: CRC, manifest, verifier and 439 payload hashes. Runtime paths not exercised.`。
+- [x] 公开源码白名单导出 657 个文件、12,365,409 字节，基线 `6f6c257`；`prepare-public-source.cjs` 内置扫描无命中；另扫个人称呼与本机绝对路径无新增命中（仅旧文档里 1 行已公开字面量）；同步为公开提交 `17f52d8`（tag `v0.100.0` annotated → `44a4a72`），push 到 `moononnn/jiegetu`。
+- [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.100.0`，`draft=false`、`prerelease=false`，latest 为 v0.100.0，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致（SHA256SUMS.txt 195 字节、eef9f68b…）。发布时间 `2026-12-27T01:06:10Z`。
+- [x] winget：原 0.99.1 新包 PR [microsoft/winget-pkgs#513076](https://github.com/microsoft/winget-pkgs/pull/513076) 已改为 0.100.0（旧清单目录换为 0.100.0，标题/正文更新，原审阅补件 MinimumOSVersion、EdgeWebView2Runtime 依赖、PrivacyUrl 保留）；`winget validate --manifest` 本地通过（依赖提示未验证）；推送后自动验证进行中，等版主审批。
+
+未验：未在一台干净 Windows 上运行本版安装器；多屏/混合 DPI 未重跑实机验收；未签名。批注与加锁在浅/深色下的观感、一摞面板提速体感靠玥儿本机试用，未再做自动化外的人眼验收。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Jiegetu-0.100.0-Setup-x64.exe | 36966876 | c50cfa3c14db51f974a2d34f298e6459fcae902bf54d87c1a285b2fec6e8c655 |
+| Jiegetu-0.100.0-Portable-x64.zip | 35988251 | a03fcb7e811bd9a309f202d49cd0536913c671c1ef984c30f2d3e8c3a05ff3b1 |
+
+预期附件：`Jiegetu-0.100.0-Setup-x64.exe`、`Jiegetu-0.100.0-Portable-x64.zip`、`SHA256SUMS.txt`。校验值以 Release 附件为准。
+
 ## v0.99.1 · 剪贴板「一摞」收拾一通：先别攒了、重复不再占格子
 
 0.99.1 是 0.99.0 之后针对剪贴板「一摞」的小修版：一次 Ctrl+C 只记一条（修掉剪贴板监听对同一个序列号连收两次通知、一摞里同一次复制记两份）；一摞相邻重复的同一内容不再占新格子（文字按去首尾空白后的正文、文件按路径表、图片按原件指纹比，A、B、A 里后面的 A 保留）；一摞面板标题行、清空左边新增「先别攒了」：清掉当前摞并把 Ctrl+V 还回去，进入暂停，之后安静两分钟没再复制自动恢复攒摞（关掉一摞开关或从历史激活一摞也会结束暂停）；剪贴板历史里点「复制」或直接发送到窗口不再算普通复制、不触发一摞、不碰它的计时（0.99.0「历史里复制也进摞」的口径被推翻）；同一地址从浏览器与聊天窗分别复制时文字一模一样、只是附带 HTML 格式不同导致 content key 不同，去重因此漏掉，现在改按正文比。另随本版发出设置窗关闭链的窗口状态诊断日志（只加记录，不改关闭行为）。
