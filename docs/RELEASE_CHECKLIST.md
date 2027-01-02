@@ -1,5 +1,27 @@
 # 发布检查表
 
+## v0.101.0 · 界面统一一遍：选区收藏与分组、长图精简、剪贴板位置可改
+
+0.101.0 把整套界面换成同一套暖纸面加薄荷强调（设置、欢迎、剪贴板历史、一摞、编辑器、录屏与 GIF 浮条、GIF 与视频剪辑、托盘与提示确认，浅/深色镜像）；选区工具条改图标加短字、另存收进箭头菜单、按钮统一 8px 方圆；选区工具条新增收藏星与收藏分组（默认组保底、可新建/改名/删除），右键星星或分组直接收藏并退出截图，分组下拉首次展开一次右键说明；长图收起「重新框选」、右键空白同轮重框、已收藏选区右键空白退出；剪贴板历史位置可改到别的盘（便签墙清单跟随）；GIF 剪辑关闭前确认；视频与 GIF 播放键升实心主按钮；托盘录制中首项变「停止录制」与托盘防串触；录屏浮条按真实物理外框决定 WDA 保护并监听移位；设置加「喜欢截个图 · 点颗星」；独立图片编辑窗去掉重复页内关闭；便签墙悬停帧缓存键修复；一批长截图/选区/剪贴板/编辑/保存的提速与内存优化。
+
+- [x] 版本：`package.json` / `package-lock.json` 根两处 / `goapp/update_service.go` 默认 `appVersion` 对齐 0.101.0；`update_service_test` 对账通过；README 版本链接、文件名与 v0.101.0 说明段同步。
+- [x] `go vet ./...` 干净；`go test -count=1 -p 1 ./...` 全过（goapp 32.4s、cmd/verifysetup 3.1s、internal 各包，store 35.6s）。
+- [x] Node 前端/核心回归：`node scripts/check-syntax.cjs` 通过（144 个文件）；全量 2687 项 → 2672 通过、15 跳过、0 失败（253s，无并发超时）。
+- [x] 便携包 `Jiegetu-0.101.0-Portable-x64.zip`：从提交 `0e62ea1` 构建（`go version -m` 看 `vcs.modified=false`、`vcs.revision=0e62ea1c16d4679e3fec7414d3c27d97e0e8a806`），440 个文件、67,057,979 字节；`截个图.exe` 24,372,224 字节（SHA-256 `35E0752D…`）；`companion/huapan` 由 `-HuapanSource` 从便签墙源码现编；解压后与打包目录逐文件哈希一致（440/440）。
+- [x] 安装器 `Jiegetu-0.101.0-Setup-x64.exe`：NSIS 编译，37,217,892 字节；`python tools/verify-go-setup.py <installer 目录> <便携目录>` → `PASS: CRC, manifest, verifier and 440 payload hashes. Runtime paths not exercised.`
+- [x] 公开源码白名单导出 692 个文件、13,135,160 字节，基线 `0e62ea1`（`MAX_FILES` 660 → 720）；`prepare-public-source.cjs` 内置扫描无命中；另扫个人称呼与本机绝对路径无新增命中（导出前去掉 `renderer/selection.css` 注释里新增的私人称呼，旧文档已公开的字面量保留）；同步为公开提交 `5a5f453`（tag `v0.101.0` annotated → `30ce8f6`），push 到 `moononnn/jiegetu`。
+- [x] 发布后回读：Release `https://github.com/moononnn/jiegetu/releases/tag/v0.101.0`，`draft=false`、`prerelease=false`，latest 为 v0.101.0，三附件 `uploaded`；草稿阶段三个附件全部回下载 SHA-256 与本地一致（SHA256SUMS.txt 195 字节）。发布时间 `2027-01-02T12:28:51Z`。
+- [ ] winget：新开 PR microsoft/winget-pkgs#525937「New version: moononnn.Jiegetu version 0.101.0」（#513076 已合并）；`winget validate --manifest` 本地通过（依赖提示未验证）；等自动验证。
+
+未验：未在一台干净 Windows 上运行本版安装器；多屏/混合 DPI 未重跑实机验收；未签名。界面统一后的观感、右键收藏提示、GIF 关闭确认等以本机试用为准。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Jiegetu-0.101.0-Setup-x64.exe | 37217892 | ee18e4f00aec27679b7ee7db6aee878e421c6c34c1c7dacd3a41e3d7de0ed92e |
+| Jiegetu-0.101.0-Portable-x64.zip | 36241968 | 9d052d407751470c5c576e539f25d2247e58878706c96304ef705c03a6603a99 |
+
+预期附件：`Jiegetu-0.101.0-Setup-x64.exe`、`Jiegetu-0.101.0-Portable-x64.zip`、`SHA256SUMS.txt`。校验值以 Release 附件为准。
+
 ## v0.100.0 · 剪贴板历史批注与加锁、一摞面板提示与键盘导航
 
 0.100.0 给剪贴板历史加了批注与加锁：条目上可以直接写批注（列表里单独一行挂在预览下面），也可以点锁图标加锁，锁住的条目在历史列表里变成马赛克糊样，只露「已锁住」与「解锁查看」按钮，点解锁恢复普通样子（显示层遮挡，不是加密；一摞预览、便签墙与批注组工作台仍显示原文）；行内小按钮悬停有循环微动效。剪贴板与一摞：复制/发送/复制所选不再把条目顶到最上（自己写入的回传事件由 `ownCopies` 跳过）；一摞面板弹着时再按 Ctrl+V 只贴最新那张，面板常显提示行，左右键循环切换焦点，热键挂上即预热隐藏窗、按 Ctrl+V 先占位最多等 150ms UIA 锚点；行尾「一摞 n/N」标签改为可点跳一摞页并去掉重复的自绘提示层；多选时点整条也能勾上或取消。另含：长截图点「编辑」取整张长图、长图固定装饰检测试验（只标不改图）、退出/崩溃留痕与设置窗关闭链诊断。
