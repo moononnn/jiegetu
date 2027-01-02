@@ -16,8 +16,36 @@ import (
 // 只修改调用方明确传入的 Store。
 
 // SetFavorite 收藏/取消收藏（旧 setFavorite：value === true 才置 1）。
+// 取消收藏时一并清掉它挂的自定义分组：收藏没了，组关系也不该留着。
 func (s *Store) SetFavorite(ctx context.Context, id int64, value bool) error {
-	return s.setHistoryValue(ctx, "UPDATE history SET favorite = ? WHERE id = ?", id, value)
+	if id <= 0 {
+		return errors.New("store: 记录标识无效")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: 开始收藏事务失败：%w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, "UPDATE history SET favorite = ? WHERE id = ?", value, id)
+	if err != nil {
+		return fmt.Errorf("store: 更新历史失败：%w", err)
+	}
+	changed, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: 查询更新行数失败：%w", err)
+	}
+	if changed == 0 {
+		return errors.New("store: 记录不存在")
+	}
+	if !value {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM favorite_group_items WHERE history_id = ?", id); err != nil {
+			return fmt.Errorf("store: 清除收藏分组关系失败：%w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: 提交收藏事务失败：%w", err)
+	}
+	return nil
 }
 
 // SetPinned 置顶/取消置顶。

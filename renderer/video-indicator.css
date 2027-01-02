@@ -1,23 +1,33 @@
 /* 录屏浮条 = 录制指示条与录制画面共用这一份样式（video-indicator.html / video-surface.html）。
-   窗口是 frame:false + transparent 的透明窗，卡片自己画 10px 圆角：
-   不开 thickFrame，DWM 不会在四周再加那圈强调色边框。
-   观感与 GIF 录制控制条同一套：高 44、13px 字、浅绿底、深绿主按钮、'取消'用薄荷底。 */
+   窗口是 frame:false + transparent 的透明窗，卡片自己画 10px 圆角：不开 thickFrame，DWM 不会在四周再加那圈强调色边框。
+   观感按 AB14 精修：奶白轻描边（内阴影）、墨绿字、幽灵次操作成组、薄荷梯度主按钮 + 10px 圆角、
+   音源选中态走薄荷选中底与深薄荷字。几何（高 44、500 宽、点击区 min-height:26）与录制信号色（圆点/主按钮）不动；
+   深色镜像在 theme.css 的 body:has(> main.bar) 一组。
+   video-surface.html 不引 ui.css，所有共享令牌都带等值回退，两页观感一致。 */
 *{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;background:transparent;color:#2f3a34;font:13px/1.2 'Microsoft YaHei UI',system-ui,sans-serif}
-.bar{width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:0 14px;background:#fbf8f2;border:0;border-radius:10px;overflow:hidden}
-.dot{width:8px;height:8px;flex:none;border-radius:50%;background:#4f8f77}
+html,body{margin:0;width:100%;height:100%;background:transparent;color:var(--ui-ink,#2f3a34);font:13px/1.2 'Microsoft YaHei UI',system-ui,sans-serif}
+.bar{width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:0 14px;background:#fbf8f2;background:var(--ui-paper);border:0;border-radius:10px;overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.9),inset 0 0 0 1px rgba(227,220,205,.75)}
+.dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--ui-mint,#4f8f77)}
 #state{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
-#clock{flex:none;padding:2px 8px;border:1px solid #b5d9c4;border-radius:6px;font-variant-numeric:tabular-nums}
+#clock{flex:none;padding:2px 8px;border:1px solid #b5d9c4;border-radius:var(--ui-r-3,8px);font-variant-numeric:tabular-nums}
 .actions{display:flex;align-items:center;gap:6px;flex:none}
-#audio-options{display:flex;align-items:center;gap:8px;color:#6d7d73}
-.audio-option{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;font-size:12.5px}
-.audio-option input{margin:0;accent-color:#4f8f77}
-.audio-option input:focus-visible,button:focus-visible{outline:3px solid #d98aa0;outline-offset:2px}
-button{border:1px solid #e3dccd;border-radius:8px;background:#eaf2ec;color:#2f3a34;padding:3px 10px;min-height:26px;font:inherit;cursor:pointer;white-space:nowrap}
-button:hover:not(:disabled){background:#dfeae3}
+#audio-options{display:flex;align-items:center;gap:2px;flex:none;color:var(--ui-ink-soft,#6d7d73)}
+.audio-option{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:var(--ui-r-3,8px);white-space:nowrap;cursor:pointer;font-size:12.5px;transition:background var(--ui-fast,140ms) var(--ui-ease,cubic-bezier(.23,1,.32,1))}
+.audio-option:hover{background:var(--ui-hover,#ebefe7)}
+.audio-option:has(input:checked){background:var(--ui-selected,linear-gradient(180deg,#eaf5ef 0%,#ddeee5 100%));color:var(--ui-selected-ink,#3f7561)}
+.audio-option input{margin:0;accent-color:var(--ui-mint,#4f8f77)}
+.audio-option input:focus-visible,button:focus-visible{outline:2px solid var(--ui-focus,#3f7561);outline-offset:2px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid transparent;border-radius:var(--ui-r-3,8px);background:transparent;color:var(--ui-ink,#2f3a34);padding:3px 10px;min-height:26px;font:inherit;letter-spacing:.01em;cursor:pointer;white-space:nowrap;transition:background var(--ui-fast,140ms) var(--ui-ease,cubic-bezier(.23,1,.32,1))}
+button:hover:not(:disabled){background:var(--ui-hover,#ebefe7)}
 button:disabled{opacity:.55;cursor:default}
-/* 与 GIF 控制条同一套主次：采屏动作是深绿实心，取消是薄荷描边。 */
-#start,#pause,#stop{background:#4f8f77;border-color:#4f8f77;color:#fffdf8}
-#start:hover:not(:disabled),#pause:hover:not(:disabled),#stop:hover:not(:disabled){background:#3f7561}
-#start:active:not(:disabled),#pause:active:not(:disabled),#stop:active:not(:disabled){background:#35654f;border-color:#35654f}
+/* 采屏动作是唯一主按钮：停止薄荷梯度 + 10px 圆角（开始同层）；深色镜成浅绿底深绿字。
+   录制中「暂停」是次要操作：薄荷浅底 + 深薄荷字，不与停止抢主操作。 */
+#start,#stop{border-radius:var(--ui-r-2,10px);background:#4f8f77;background:var(--ui-primary,linear-gradient(180deg,#5b9f87 0%,#4b8d74 100%));border-color:transparent;color:var(--ui-on-primary,#fffdf8);font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.24)}
+#start:hover:not(:disabled),#stop:hover:not(:disabled){background:var(--ui-primary-hover,linear-gradient(180deg,#62a78e 0%,#50937a 100%))}
+#start:active:not(:disabled),#stop:active:not(:disabled){background:var(--ui-primary-active,linear-gradient(180deg,#529179 0%,#43806c 100%))}
+#pause{border-radius:var(--ui-r-2,10px);background:var(--ui-mint-soft,#eaf2ec);border-color:transparent;color:var(--ui-selected-ink,#3f7561);font-weight:600}
+#pause:hover:not(:disabled){background:var(--ui-selected-hover,linear-gradient(180deg,#e3f2ea 0%,#d6ebe0 100%));color:var(--ui-selected-ink,#3f7561)}
+#pause:active:not(:disabled){background:var(--ui-selected,linear-gradient(180deg,#eaf5ef 0%,#ddeee5 100%));color:var(--ui-selected-ink,#3f7561)}
 [hidden]{display:none!important}
+/* 极窄兜底（真实窗为 500/520 宽）：只收紧间距与计时内边距，不缩按钮点击区、不藏状态与错误。 */
+@media(max-width:400px){.bar{gap:6px;padding:0 10px}#clock{padding:2px 6px}.actions{gap:4px}}

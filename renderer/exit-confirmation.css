@@ -8,21 +8,23 @@
   padding: 16px;
   box-sizing: border-box;
   background: rgba(21, 46, 37, .38);
-  font: 14px/1.55 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  font: 14px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   color: #2f3a34;
 }
+/* 通用确认面板：奶白卡 + 14px 圆角（层次一档），按钮 10px 圆角；安全项是薄荷实心主按钮，另一项是细边次按钮。
+   深色镜像在 theme.css 的 .exit-confirm-* 里（选区页与编辑窗都引入 theme.css）；遮罩色不改。 */
 .exit-confirm-panel {
   box-sizing: border-box;
   width: min(420px, 100%);
   max-height: 100%;
   overflow: auto;
   padding: 24px;
-  background: #fbf8f2;
-  border: 1px solid #d6cbb8;
-  border-radius: 12px;
-  box-shadow: 0 12px 36px rgba(47, 58, 52, .2);
+  background: #fffdf8;
+  border: 1px solid #e3dccd;
+  border-radius: 14px;
+  box-shadow: 0 14px 30px -18px rgba(47, 58, 52, .32), 0 3px 8px -4px rgba(47, 58, 52, .1);
 }
-.exit-confirm-title { margin: 0 0 14px; font-size: 19px; line-height: 1.3; }
+.exit-confirm-title { margin: 0 0 14px; font-size: 19px; font-weight: 600; line-height: 1.3; }
 .exit-confirm-description, .exit-confirm-saved { margin: 0 0 8px; }
 .exit-confirm-tip { margin: 16px 0; color: #6d7d73; font-size: 12px; }
 .exit-confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
@@ -30,11 +32,23 @@
   min-height: 36px;
   padding: 6px 16px;
   border: 1px solid #e3dccd;
-  border-radius: 7px;
+  border-radius: 10px;
   background: #fffdf8;
   color: #2f3a34;
   font: inherit;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 140ms cubic-bezier(.23, 1, .32, 1);
 }
-.exit-confirm-actions .exit-confirm-keep { background: #eaf2ec; }
+.exit-confirm-actions button:hover:not(:disabled) { background: #ebefe7; }
 .exit-confirm-actions button:focus-visible { outline: 2px solid #3f7561; outline-offset: 2px; }
+/* 默认安全项：与选区「复制」同一套薄荷梯度。 */
+.exit-confirm-actions .exit-confirm-keep {
+  border-color: transparent;
+  background: linear-gradient(180deg, #5b9f87 0%, #4b8d74 100%);
+  color: #fffdf8;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 5px 14px -8px rgba(79, 143, 119, .55);
+}
+.exit-confirm-actions .exit-confirm-keep:hover:not(:disabled) { background: linear-gradient(180deg, #62a78e 0%, #50937a 100%); }
+.exit-confirm-actions .exit-confirm-keep:active:not(:disabled) { background: linear-gradient(180deg, #529179 0%, #43806c 100%); }

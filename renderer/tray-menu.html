@@ -4,17 +4,18 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
 <title>截个图 · 快捷菜单</title>
-<link rel="stylesheet" href="tray-menu.css"><link rel="stylesheet" href="tooltip.css"><script src="tooltip.js" defer></script><script src="tray-menu.js" defer></script>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="tray-menu.css"><link rel="stylesheet" href="tooltip.css"><link rel="stylesheet" href="theme.css"><script src="tooltip.js" defer></script><script src="tray-menu.js" defer></script>
 </head>
-<body>
+<body data-ui="tray">
 <header class="brand">
 <img class="brand-icon" src="../assets/app-icon.png" alt="" draggable="false">
 <div class="brand-copy"><strong>截个图</strong><span>随手截一下</span></div>
 </header>
 <main id="menu" class="menu" role="menu" aria-label="截个图快捷菜单">
 <button id="capture" class="item primary" type="button" role="menuitem" data-action="capture">
-<svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2H2v4m12-4h4v4M2 14v4h4m12-4v4h-4"/><rect x="6" y="6" width="8" height="8" rx="1"/></svg>
-<span class="label">开始截图</span>
+<svg id="capture-icon" class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2H2v4m12-4h4v4M2 14v4h4m12-4v4h-4"/><rect x="6" y="6" width="8" height="8" rx="1"/></svg>
+<svg id="stop-icon" class="icon" viewBox="0 0 20 20" aria-hidden="true" hidden><rect x="5" y="5" width="10" height="10" rx="2"/></svg>
+<span id="capture-label" class="label">开始截图</span>
 <kbd id="hotkey">F1</kbd>
 </button>
 <button id="finish-scroll" class="item" type="button" role="menuitem" data-action="finish-scroll" hidden>

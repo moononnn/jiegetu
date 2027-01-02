@@ -135,12 +135,14 @@ test('文字编辑窗：纸色小窗、可拖动标题行、存回在左取消�
   assert.match(html, /src="stash-text-edit\.js" defer/);
   assert.match(html, /href="theme\.css"/);
   const css = fs.readFileSync(path.join(__dirname, '../renderer/stash-text-edit.css'), 'utf8');
-  assert.match(css, /--bg:#fbf8f2/);
-  assert.match(css, /#text-editor\{[^}]*border-radius:14px/);
+  assert.match(html, /<link rel="stylesheet" href="ui\.css">/, '先引共享视觉基础');
+  assert.match(html, /<body data-ui="stash-text-edit">/, '显式声明接入');
+  assert.match(html, /id="save"[^>]*class="primary"|class="primary"[^>]*id="save"/, '存回一摞用共享主按钮配方');
+  assert.match(css, /#text-editor\{[^}]*background:var\(--ui-paper\)[^}]*border-radius:var\(--ui-r-1\)/, '窗面走纸色令牌与 14px 面板圆角');
   assert.match(css, /\.editor-head\{[^}]*--app-region:drag/);
   assert.match(css, /#text\{[^}]*user-select:text/);
   assert.match(css, /#save\{flex:1\.5/);
   assert.match(css, /#cancel\{flex:1/);
   const theme = fs.readFileSync(path.join(__dirname, '../renderer/theme.css'), 'utf8');
-  assert.match(theme, /body:has\(> #text-editor\)\{/);
+  assert.match(theme, /body:has\(> #text-editor\) #text-editor\{box-shadow:/, '深色只留窗影，颜色走共享镜像');
 });

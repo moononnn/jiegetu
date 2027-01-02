@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"goapp/internal/clipboard"
 	"goapp/internal/store"
 )
 
@@ -450,14 +449,19 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 	if len(entries) == 0 || total == 0 {
 		return
 	}
+	// 同一事件的归一/去重只算这一次：自复制过滤、一摞与落库共用这个已验证的键。
+	prepared, err := store.PrepareRecord(entries)
+	if err != nil {
+		return
+	}
 	// 本工具刚从历史里复制/发送的那次写入，监听进程会当剪贴板事件回传；
 	// 认出来就跳过，不然同一内容再记一遍会刷新 last_used_at，条目又跳回最上面。
-	if key, ok := clipEntriesKey(entries); ok && svc.takeOwnCopy(key) {
+	if svc.takeOwnCopy(prepared.Key()) {
 		return
 	}
 	// 「一摞」只收人手复制：来源是当前前台那家程序本身；后台进程或本工具自己的写入不进摞。
 	if ev.UserCopy && svc.shell != nil && svc.shell.stash != nil && ev.Source.Pid != int64(os.Getpid()) {
-		if item, ok := stashItemFromEntries(entries); ok {
+		if item, ok := stashItemFromEntriesWithKey(entries, prepared.Key()); ok {
 			svc.shell.stash.observeUserCopy(item)
 		}
 	}
@@ -467,7 +471,7 @@ func (svc *clipboardService) recordClipEvent(ev clipEvent) {
 	}
 	ctx := context.Background()
 	result, err := st.Record(ctx, store.RecordInput{
-		Entries:    entries,
+		Prepared:   &prepared,
 		Source:     sanitizeSource(ev.Source.Name),
 		QuotaLimit: settings.MaxStorageBytes,
 	})
@@ -515,19 +519,6 @@ func (svc *clipboardService) takeOwnCopy(key string) bool {
 	}
 	delete(svc.ownCopies, key)
 	return at >= now
-}
-
-// clipEntriesKey 按入库同样的归一规则算内容键，用来认回本工具自己写入的那次事件。
-func clipEntriesKey(entries []store.RecordEntry) (string, bool) {
-	raw := make([]clipboard.Entry, 0, len(entries))
-	for _, entry := range entries {
-		raw = append(raw, clipboard.Entry{Key: entry.Format, Bytes: entry.Bytes, Paths: entry.Paths})
-	}
-	normalized, err := clipboard.NormalizeEntries(raw)
-	if err != nil {
-		return "", false
-	}
-	return clipboard.DedupeKey(normalized), true
 }
 
 // traceClipEvent 在显式开启调试（JIEGETU_CLIP_TRACE=1）时记一行事件，便于排查监听。

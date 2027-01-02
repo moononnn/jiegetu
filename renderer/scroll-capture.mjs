@@ -51,31 +51,130 @@ function boundedCheckpoint(image) {
   if (!ArrayBuffer.isView(image.data) || image.data.byteLength !== image.width * image.height * 4) return undefined;
   return { width: image.width, height: image.height, data: new Uint8ClampedArray(image.data) };
 }
+function isExactBytes(view, bytes) {
+  return ArrayBuffer.isView(view) && view.BYTES_PER_ELEMENT === 1 && view.byteOffset === 0 &&
+    view.byteLength === bytes && view.buffer.byteLength === bytes;
+}
 function validCheckpoint(checkpoint, pixels) {
   if (!checkpoint || typeof checkpoint !== 'object' || !pixels) return false;
   const { width, height, data } = checkpoint;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 16 || height < 48) return false;
   if (width !== pixels.width || height < pixels.height || width * height > MAX_CHECKPOINT_PIXELS) return false;
-  return ArrayBuffer.isView(data) && data.BYTES_PER_ELEMENT === 1 && data.byteLength === width * height * 4;
+  return isExactBytes(data, width * height * 4);
 }
-function canvasPixels(checkpoint) {
-  const { width, height, data } = checkpoint;
-  if (!ArrayBuffer.isView(data) || data.BYTES_PER_ELEMENT !== 1 || data.byteLength !== width * height * 4) return undefined;
-  return new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
+function validFooterRows(value, height) {
+  return Number.isInteger(value) && value >= 0 && value <= height ? value : -1;
+}
+function checkpointUsable(state) {
+  const cp = state.checkpoint, pixels = state.config?.pixels;
+  if (!cp || !Array.isArray(cp.segments) || !pixels) return false;
+  if (cp.width !== pixels.width || cp.height < pixels.height || cp.width * cp.height > MAX_CHECKPOINT_PIXELS) return false;
+  if (!Number.isInteger(cp.footerRows) || cp.footerRows < 0) return false;
+  const rowBytes = cp.width * 4, buffers = new Set();
+  let rows = 0;
+  for (const seg of cp.segments) {
+    if (!Number.isInteger(seg.rows) || seg.rows < 1) return false;
+    if (!isExactBytes(seg.data, seg.rows * rowBytes)) return false;
+    if (buffers.has(seg.data.buffer)) return false;
+    buffers.add(seg.data.buffer);
+    rows += seg.rows;
+  }
+  if (rows !== cp.bodyRows || rows + cp.footerRows !== cp.height) return false;
+  if (cp.footerRows > 0) {
+    if (!isExactBytes(cp.footer, cp.footerRows * rowBytes)) return false;
+    if (buffers.has(cp.footer.buffer)) return false;
+    buffers.add(cp.footer.buffer);
+  }
+  return true;
+}
+// 恢复输出用的分段视图：顺序列出每段起始行与高度，不复制像素。
+function checkpointPieces(cp) {
+  const pieces = [];
+  let row = 0;
+  for (const seg of cp.segments || []) { pieces.push({ row, rows: seg.rows, data: seg.data }); row += seg.rows; }
+  if (cp.footerRows > 0) pieces.push({ row, rows: cp.footerRows, data: cp.footer });
+  return pieces;
+}
+// 只告诉 worker 主端是否采用这份检查点（只带序号）；接受才允许下一份增量以它为基底。
+function checkpointAck(state, seq, accepted) {
+  if (!Number.isInteger(seq) || !state.matcher) return;
+  try { state.matcher.postMessage({ type: accepted ? 'checkpoint-ack' : 'checkpoint-reject', seq }); } catch { /* 丢了 ack 只会退回完整快照。 */ }
 }
 // 只接受与本次选区尺寸一致、且与回包高度一致的有界快照；不合规就不替换上一份检查点。
 // 检查点自带证据版本：已知更新的证据（新增掩码/未知区）到达后，旧快照立即失效。
 // 同一帧的 autoEvidence 与检查点版本必须一致；检查点不能比已知失效的版本旧，也不能比本帧证据新。
+// 主端按「正文分段 + 单份页尾」保存：新协议正文/页尾由 worker 分开独立分配并直接 transfer，
+// 主端直接持有原数组（不再 subarray 切分、不复制）；增量只追加新正文段、替换页尾，
+// 旧页尾不会滞留在旧正文段的底层 ArrayBuffer 里。旧包（整张 data）只能整块持有，整块可用。
 function rememberCheckpoint(state, checkpoint, update) {
-  if (!validCheckpoint(checkpoint, state.config?.pixels)) return;
-  if (update && update.height !== checkpoint.height) return;
+  if (!checkpoint || typeof checkpoint !== 'object') return false;
   const frameRevision = update?.autoEvidence?.evidenceRevision;
   const revision = Number.isInteger(checkpoint.evidenceRevision) ? checkpoint.evidenceRevision
     : Number.isInteger(frameRevision) ? frameRevision : 0;
-  if (Number.isInteger(frameRevision) && frameRevision !== revision) return;
-  if (revision < (state.evidenceRevision ?? 0)) return;
-  state.checkpoint = { width: checkpoint.width, height: checkpoint.height, data: canvasPixels(checkpoint) };
+  const reject = () => { checkpointAck(state, checkpoint.seq, false); return false; };
+  if (Number.isInteger(frameRevision) && frameRevision !== revision) return reject();
+  if (revision < (state.evidenceRevision ?? 0)) return reject();
+  if (update && update.height !== checkpoint.height) return reject();
+  const pixels = state.config?.pixels;
+  if (!pixels) return reject();
+  if (checkpoint.kind === 'delta') {
+    if (!checkpointUsable(state)) return reject();
+    const base = state.checkpoint, seq = checkpoint.seq, footerRows = checkpoint.footerRows;
+    if (!base.modern) return reject();
+    if (!Number.isInteger(seq) || seq <= (base.seq ?? 0)) return reject();
+    if (checkpoint.baseSeq !== base.seq || checkpoint.baseHeight !== base.height) return reject();
+    if (checkpoint.width !== base.width || footerRows !== base.footerRows) return reject();
+    if (!Number.isInteger(footerRows) || footerRows < 0) return reject();
+    if (checkpoint.fromRow !== base.height - base.footerRows || checkpoint.height <= base.height) return reject();
+    const bodyDelta = checkpoint.height - base.height, rowBytes = base.width * 4;
+    if (checkpoint.bodyRows !== bodyDelta) return reject();
+    if (!isExactBytes(checkpoint.body, bodyDelta * rowBytes)) return reject();
+    if (footerRows > 0) {
+      if (!isExactBytes(checkpoint.footer, footerRows * rowBytes)) return reject();
+      if (checkpoint.footer.buffer === checkpoint.body.buffer) return reject();
+    } else if (checkpoint.footer != null) return reject();
+    const segments = base.segments.slice();
+    if (bodyDelta > 0) segments.push({ rows: bodyDelta, data: checkpoint.body });
+    state.checkpoint = { width: base.width, height: checkpoint.height, bodyRows: base.bodyRows + bodyDelta, footerRows,
+      segments, footer: footerRows > 0 ? checkpoint.footer : null, seq, modern: true, evidenceRevision: revision };
+    state.checkpointRevision = revision;
+    checkpointAck(state, seq, true);
+    return true;
+  }
+  const current = state.checkpoint;
+  // 新完整快照：正文/页尾分开独立分配并直接持有；序号必须单调递增，旧包乱序到达不替换当前检查点。
+  if (checkpoint.kind === 'full' && checkpoint.body !== undefined) {
+    const seq = checkpoint.seq, width = checkpoint.width, height = checkpoint.height;
+    if (!Number.isInteger(seq) || seq <= (current && Number.isInteger(current.seq) ? current.seq : 0)) return reject();
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width !== pixels.width || height < pixels.height ||
+        height < 48 || width < 16 || width * height > MAX_CHECKPOINT_PIXELS) return reject();
+    const footerRows = validFooterRows(checkpoint.footerRows, height);
+    if (footerRows < 0) return reject();
+    const bodyRows = height - footerRows, rowBytes = width * 4;
+    if (checkpoint.bodyRows !== bodyRows || bodyRows < 1) return reject();
+    if (!isExactBytes(checkpoint.body, bodyRows * rowBytes)) return reject();
+    if (footerRows > 0) {
+      if (!isExactBytes(checkpoint.footer, footerRows * rowBytes)) return reject();
+      if (checkpoint.footer.buffer === checkpoint.body.buffer) return reject();
+    } else if (checkpoint.footer != null) return reject();
+    state.checkpoint = { width, height, bodyRows, footerRows,
+      segments: [{ rows: bodyRows, data: checkpoint.body }],
+      footer: footerRows > 0 ? checkpoint.footer : null, seq, modern: true, evidenceRevision: revision };
+    state.checkpointRevision = revision;
+    checkpointAck(state, seq, true);
+    return true;
+  }
+  // 旧包（无 kind/seq 的整张 data；或早期合并格式）：只接受整块精确缓冲区，存成一个整段（不切 subarray 藏旧页尾）。
+  // 已有新协议检查点时不再接受旧包降级，避免旧完整包覆盖新分段状态。
+  if (current?.modern) return reject();
+  if (!validCheckpoint(checkpoint, pixels)) return reject();
+  const legacySeq = Number.isInteger(checkpoint.seq) ? checkpoint.seq : null;
+  if (legacySeq !== null && current && Number.isInteger(current.seq) && legacySeq <= current.seq) return reject();
+  state.checkpoint = { width: checkpoint.width, height: checkpoint.height, bodyRows: checkpoint.height, footerRows: 0,
+    segments: [{ rows: checkpoint.height, data: checkpoint.data }], footer: null,
+    seq: legacySeq ?? (Number.isInteger(current?.seq) ? current.seq : 0), modern: false, evidenceRevision: revision };
   state.checkpointRevision = revision;
+  return true;
 }
 // 新增遮挡证据会让之前“已确认”的像素重新可疑；不丢像素，只丢不再可信的快照。
 // 只认非负递增版本号（幂等），保留 seed 保底，也不动正在跑的匹配/收尾计时器。
@@ -108,8 +207,7 @@ function pendingInfo(state) {
 function recover(state, error) {
   if (running !== state || state.aborted || state.recovering || !state.config) return false;
   if (state.startedAt === undefined || state.lastProcessedId <= 0) return false;
-  const trusted = state.checkpoint && (state.checkpointRevision ?? 0) >= (state.evidenceRevision ?? 0) &&
-    validCheckpoint(state.checkpoint, state.config.pixels) ? state.checkpoint : undefined;
+  const trusted = checkpointUsable(state) && (state.checkpointRevision ?? 0) >= (state.evidenceRevision ?? 0) ? state.checkpoint : undefined;
   const seed = !trusted && validCheckpoint(state.seedCheckpoint, state.config.pixels) ? state.seedCheckpoint : undefined;
   const checkpoint = trusted ?? seed;
   if (!checkpoint) return false;
@@ -121,7 +219,8 @@ function recover(state, error) {
   state.matcher?.terminate(); state.matcher = undefined; state.matcherReady = false;
   state.queue = []; state.queueBytes = 0; state.inflight = undefined;
   trace('worker-recovering', { reason, height: checkpoint.height, seeded: !trusted, chunks: state.chunks, capturedHeight: state.capturedHeight, evidenceRevision: state.evidenceRevision });
-  encodedResult(state, { width: checkpoint.width, height: checkpoint.height, data: checkpoint.data, complete: false, missingRanges: [], warning: state.recoveryWarning }, true);
+  const pieces = trusted ? checkpointPieces(checkpoint) : [{ row: 0, rows: checkpoint.height, data: checkpoint.data }];
+  encodedResult(state, { width: checkpoint.width, height: checkpoint.height, pieces, complete: false, missingRanges: [], warning: state.recoveryWarning }, true);
   return true;
 }
 function fail(state, error) {
@@ -176,15 +275,31 @@ async function mapPreview(state, image, sourceHeight) {
     progress(state, true);
   } catch { /* 缩略图失败不阻断原始像素拼接；不冒充已刷新。 */ }
 }
+function dropQueued(state, index) {
+  const dropped = state.queue.splice(index, 1)[0];
+  state.queueBytes -= dropped.image.data.byteLength;
+  state.queueDropped++; state.lastDroppedId = Math.max(state.lastDroppedId, dropped.id);
+}
 function pruneQueue(state) {
   const age = state.finishing ? state.finishAt : performance.now() - state.startedAt;
   while (state.queue.length && (state.queue.length > MAX_QUEUE_FRAMES || state.queueBytes > state.queueCap || age - state.queue[0].atMs > MAX_QUEUE_AGE)) {
-    const dropped = state.queue.shift(); state.queueBytes -= dropped.image.data.byteLength;
-    state.queueDropped++; state.lastDroppedId = dropped.id;
+    if (age - state.queue[0].atMs > MAX_QUEUE_AGE) { dropQueued(state, 0); continue; }
+    // 超限时保最新帧，在非末尾帧里挑一个淘汰后合并相邻采集时间间隔最小的冗余帧；
+    // 平局取靠后的候选，尽量保留前面的桥帧，队列顺序不变。
+    const last = state.queue.length - 1, anchor = Number.isFinite(state.inflight?.atMs) ? state.inflight.atMs
+      : Number.isFinite(state.lastDispatchAtMs) ? state.lastDispatchAtMs : state.queue[0].atMs;
+    let pick = -1, best = Infinity;
+    for (let i = 0; i < last; i++) {
+      const span = state.queue[i + 1].atMs - (i > 0 ? state.queue[i - 1].atMs : anchor);
+      if (span <= best) { best = span; pick = i; }
+    }
+    if (pick < 0) break;
+    dropQueued(state, pick);
   }
 }
 function dispatch(state, packet) {
   if (running !== state || state.aborted || state.recovering) return;
+  state.lastDispatchAtMs = packet.atMs;
   state.inflight = { id: packet.id, atMs: packet.atMs, captureDurationMs: packet.captureDurationMs };
   state.jobTimer = setTimeout(() => {
     if (running === state && state.inflight?.id === packet.id) fail(state, failure('match-timeout', '图片匹配超时，未确认部分没有拼入'));
@@ -284,7 +399,13 @@ async function encodedResult(state, output, recovered = false) {  // 同一场�
       await window.selection.scrollError(state.config.token, stopped || state.layoutEstablished ? warning || '没有新增内容' : unconfirmed, reason); return;
     }
     const canvas = new OffscreenCanvas(output.width, output.height);
-    canvas.getContext('2d').putImageData(new ImageData(output.data, output.width, output.height), 0, 0);
+    const context = canvas.getContext('2d');
+    if (Array.isArray(output.pieces)) {
+      // 分段检查点直接逐段画到画布：不再先拼一整张数组（恢复时峰值不多一份整图）。
+      for (const piece of output.pieces) context.putImageData(new ImageData(piece.data, output.width, piece.rows), 0, piece.row);
+    } else {
+      context.putImageData(new ImageData(output.data, output.width, output.height), 0, 0);
+    }
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     if (running !== state || state.aborted) return;
     trace('png-ready', { width: output.width, height: output.height, bytes: blob.size });
@@ -476,7 +597,7 @@ window.startScrollCapture = async () => {
   if (running) throw new Error('长截图仍在进行');
   const state = { queue: [], queueBytes: 0, queueDropped: 0, captureIndex: 0, lastDroppedId: 0, lastProcessedId: 0,
     chunks: 1, failures: 0, lastProgress: 0, sampleIndex: 0, duplicateFrames: 0, recoveredUntil: 0, recoveryPending: false, queueCap: MIN_QUEUE_BYTES,
-    recovering: false, encoding: false, checkpoint: undefined, seedCheckpoint: undefined, evidenceRevision: 0, checkpointRevision: 0,
+    recovering: false, encoding: false, checkpoint: undefined, seedCheckpoint: undefined, evidenceRevision: 0, checkpointRevision: 0, lastDispatchAtMs: undefined,
     layoutEstablished: false, referenceVersion: 0, previewVersion: 0, message: '已对齐 · 上下滚动继续接长', analysisMetrics: {} };
   running = state;
   let streamPromise;

@@ -734,3 +734,39 @@ func TestStashHotkeyUsesCtrlV(t *testing.T) {
 		t.Fatalf("应该注销 Ctrl+V，得到 %v", unregistered)
 	}
 }
+
+// TestStashItemFromEntriesReusesValidatedKeyAndBorrowsBytes 验证构造成员时复用已校验键、
+// 不再做中间 PNG 克隆；入摞时由 observeUserCopy 统一克隆，建立所有权边界。
+func TestStashItemFromEntriesReusesValidatedKeyAndBorrowsBytes(t *testing.T) {
+	entries := []store.RecordEntry{{Format: "png", Bytes: stashTestPNG(t, 64, 48, color.NRGBA{50, 100, 150, 255})}}
+	key := stashKeyFromEntries(entries)
+	item, ok := stashItemFromEntriesWithKey(entries, key)
+	if !ok || item.Kind != stashKindImage || item.Key != key || item.Asset == "" {
+		t.Fatalf("复用已验证键构造成员失败：ok=%v item=%+v key=%q", ok, item, key)
+	}
+	if &item.PNG[0] != &entries[0].Bytes[0] {
+		t.Fatal("构造成员时不该先克隆一份 PNG（中间多余拷贝）")
+	}
+	svc, _, _ := newStashTestService(t)
+	svc.observeUserCopy(item)
+	if svc.count() != 1 {
+		t.Fatalf("应入摞一项，实际 %d", svc.count())
+	}
+	svc.mu.Lock()
+	stored := svc.items[0]
+	sameBacking := len(stored.PNG) > 0 && &stored.PNG[0] == &entries[0].Bytes[0]
+	snapshot := append([]byte(nil), stored.PNG...)
+	svc.mu.Unlock()
+	if sameBacking {
+		t.Fatal("入摞应保留所有权边界，不能与上游共用同一份字节")
+	}
+	// 上游（cliprec 读出的 spool 切片）之后被改/丢弃，不应影响已入摞的图片。
+	entries[0].Bytes[0] ^= 0xFF
+	entries[0].Bytes = nil
+	svc.mu.Lock()
+	after := append([]byte(nil), svc.items[0].PNG...)
+	svc.mu.Unlock()
+	if !bytes.Equal(after, snapshot) {
+		t.Fatal("上游数据变化影响了已入摞的 PNG")
+	}
+}

@@ -138,7 +138,7 @@ func runGIF(ctx context.Context, helper string, roi image.Rectangle, rounded boo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := encoder.Frame(paletted, 0); err != nil {
+	if err := encoder.FrameOwned(paletted, 0); err != nil {
 		return nil, err
 	}
 	frames = 1
@@ -206,7 +206,7 @@ func runGIF(ctx context.Context, helper string, roi image.Rectangle, rounded boo
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := encoder.Frame(paletted, elapsedMs); err != nil {
+		if err := encoder.FrameOwned(paletted, elapsedMs); err != nil {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {

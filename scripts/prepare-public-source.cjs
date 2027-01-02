@@ -54,8 +54,8 @@ const EXCLUDED_FILES = new Set([
 // 白名单内的目录也可能混进构建产物，一律不复制。
 // .syso 是资源目标文件（二进制），公开源码不带它：缺它构建出的程序用默认图标，其余功能正常。
 const BLOCKED_SUFFIX = /\.(exe|dll|node|asar|zip|7z|blockmap|syso)$/i;
-// 旧 Electron 版公开导出 340 个文件；0.98.0 加上 goapp 的 Go 源码后约 600 个。上限留余量。
-const MAX_FILES = 660;
+// 旧 Electron 版公开导出 340 个文件；0.98.0 加上 goapp 的 Go 源码后约 600 个；0.101.0 约 690 个。上限留余量。
+const MAX_FILES = 720;
 
 // —— 隐私规则：只写通用形状，不嵌任何真实用户名、目录名或称呼 ——
 // 用户目录：先把每行归一成“小写 + 只用正斜杠”的 flat 再匹配，反斜杠与正斜杠两种写法都吃得下。

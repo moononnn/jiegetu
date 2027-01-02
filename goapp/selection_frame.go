@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"net/http"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ const selectionPreviewMinBytes = 4 << 20
 
 // previewRGBA 把冻结帧按 2×2 面积平均缩成半分辨率 RGBA。
 // 选区页先拿这张小得多的图把窗口亮出来，高清整帧到了再换上去。
+// 内循环一次读入相邻两个像素（8 字节小端），把四个通道拆进两条 16 位车道（R/B 与 G/A），
+// 四像素相加后统一 +2 再 >>2（先清掉每车道低 2 位，避免右移跨车道串位），
+// 与逐通道 (a+b+c+d+2)>>2 完全一致，只是省掉每像素 16 次单字节读取与转换。
 func (s *webSelectionSession) previewRGBA() ([]byte, int, int) {
 	data, w, h := s.frameRGBA()
 	rowBytes := w * 4
@@ -55,18 +59,22 @@ func (s *webSelectionSession) previewRGBA() ([]byte, int, int) {
 		return nil, 0, 0
 	}
 	out := make([]byte, pw*ph*4)
+	rowOut := pw * 4
 	for y := 0; y < ph; y++ {
-		top := data[(2*y)*rowBytes:]
-		bottom := data[(2*y+1)*rowBytes:]
-		dst := out[y*pw*4 : (y+1)*pw*4]
+		top := data[(2*y)*rowBytes : (2*y+1)*rowBytes]
+		bottom := data[(2*y+1)*rowBytes : (2*y+2)*rowBytes]
+		dst := out[y*rowOut : (y+1)*rowOut]
 		for x := 0; x < pw; x++ {
-			t0, t1 := top[8*x:8*x+4], top[8*x+4:8*x+8]
-			b0, b1 := bottom[8*x:8*x+4], bottom[8*x+4:8*x+8]
-			d := dst[4*x : 4*x+4]
-			d[0] = uint8((uint16(t0[0]) + uint16(t1[0]) + uint16(b0[0]) + uint16(b1[0]) + 2) >> 2)
-			d[1] = uint8((uint16(t0[1]) + uint16(t1[1]) + uint16(b0[1]) + uint16(b1[1]) + 2) >> 2)
-			d[2] = uint8((uint16(t0[2]) + uint16(t1[2]) + uint16(b0[2]) + uint16(b1[2]) + 2) >> 2)
-			d[3] = 255
+			at := x * 8
+			topPair := binary.LittleEndian.Uint64(top[at:])
+			bottomPair := binary.LittleEndian.Uint64(bottom[at:])
+			t0, t1 := uint32(topPair), uint32(topPair>>32)
+			b0, b1 := uint32(bottomPair), uint32(bottomPair>>32)
+			lo := (t0 & 0x00ff00ff) + (t1 & 0x00ff00ff) + (b0 & 0x00ff00ff) + (b1 & 0x00ff00ff) + 0x00020002
+			hi := ((t0 >> 8) & 0x00ff00ff) + ((t1 >> 8) & 0x00ff00ff) + ((b0 >> 8) & 0x00ff00ff) + ((b1 >> 8) & 0x00ff00ff) + 0x00020002
+			lo = (lo & 0xfffcfffc) >> 2
+			hi = (hi & 0xfffcfffc) >> 2
+			binary.LittleEndian.PutUint32(dst[x*4:], lo|((hi&0xff)<<8)|0xff000000)
 		}
 	}
 	return out, pw, ph

@@ -19,6 +19,15 @@ type shotState struct {
 	Theme            themeState       `json:"theme"`
 	Clipboard        clipboardSummary `json:"clipboard"`
 	Update           updateSummary    `json:"update"`
+	// ClipboardMove 只在搬剪贴板历史时有值，页面据此显示进度条。
+	ClipboardMove *clipboardMoveProgress `json:"clipboardMove,omitempty"`
+}
+
+// clipboardMoveProgress 是搬剪贴板历史的进度（字节）。
+type clipboardMoveProgress struct {
+	Done    int64 `json:"done"`
+	Total   int64 `json:"total"`
+	Percent int   `json:"percent"`
 }
 
 // clipboardSummary 只给设置页摘要：开关、暂停、快捷键与监听相位，不含历史内容。
@@ -33,6 +42,9 @@ type clipboardSummary struct {
 	HotkeyRegistered bool   `json:"hotkeyRegistered"`
 	HotkeyEditing    bool   `json:"hotkeyEditing"`
 	Phase            string `json:"phase"`
+	// HistoryDir 是剪贴板历史当前存哪；HistoryCustom 为真表示用户改过位置。
+	HistoryDir    string `json:"historyDir"`
+	HistoryCustom bool   `json:"historyCustom"`
 }
 
 // windowState 是设置窗自己的最大化状态，由原生事件推送。

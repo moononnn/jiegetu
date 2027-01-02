@@ -54,29 +54,36 @@ export function createFixedDecoDetector({ width, height } = {}) {
     instances.push(box);
   }
 
+  // 格子的饱和度与邻格最大通道差直接从采样场算：不另开 sat/grad 数组（每次扫描少两块临时缓冲），
+  // 也不在循环里创建闭包；边界用 topCell/bottomCell 限住，与原来的整表数组口径一致。
+  function cellSat(cur, idx) {
+    const o = idx * 3;
+    const r = cur[o], g = cur[o + 1], b = cur[o + 2];
+    return Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  function cellGrad(cur, idx, topCell, bottomCell) {
+    const o = idx * 3, r = cur[o], g = cur[o + 1], b = cur[o + 2];
+    let d = 0;
+    const x = idx % cols, y = (idx - x) / cols;
+    if (x > 0) { const p = o - 3; d = Math.max(d, Math.abs(r - cur[p]), Math.abs(g - cur[p + 1]), Math.abs(b - cur[p + 2])); }
+    if (x + 1 < cols) { const p = o + 3; d = Math.max(d, Math.abs(r - cur[p]), Math.abs(g - cur[p + 1]), Math.abs(b - cur[p + 2])); }
+    if (y > topCell) { const p = o - cols * 3; d = Math.max(d, Math.abs(r - cur[p]), Math.abs(g - cur[p + 1]), Math.abs(b - cur[p + 2])); }
+    if (y + 1 < bottomCell) { const p = o + cols * 3; d = Math.max(d, Math.abs(r - cur[p]), Math.abs(g - cur[p + 1]), Math.abs(b - cur[p + 2])); }
+    return d;
+  }
+  function isCellCandidate(cur, idx, topCell, bottomCell) {
+    return cellSat(cur, idx) >= CELL_SAT || cellGrad(cur, idx, topCell, bottomCell) >= CELL_GRAD;
+  }
+
   function scan(cur, offset, layout) {
     const topCell = Math.max(0, Math.floor(layout.top / CELL));
     const bottomCell = Math.min(rows, Math.ceil(layout.bottom / CELL));
-    const sat = new Uint8Array(count), grad = new Uint8Array(count);
-    for (let cy = topCell; cy < bottomCell; cy++) {
-      for (let cx = 0; cx < cols; cx++) {
-        const idx = cy * cols + cx, o = idx * 3;
-        const r = cur[o], g = cur[o + 1], b = cur[o + 2];
-        sat[idx] = Math.max(r, g, b) - Math.min(r, g, b);
-        let d = 0;
-        const cmp = j => { const p = j * 3; d = Math.max(d, Math.abs(cur[o] - cur[p]), Math.abs(cur[o + 1] - cur[p + 1]), Math.abs(cur[o + 2] - cur[p + 2])); };
-        if (cx > 0) cmp(idx - 1);
-        if (cx + 1 < cols) cmp(idx + 1);
-        if (cy > topCell) cmp(idx - cols);
-        if (cy + 1 < bottomCell) cmp(idx + cols);
-        grad[idx] = d;
-      }
-    }
-    marks.fill(0);
+    // 只清本次会读写的行段：marks 的设置和读取都限在 [topCell, bottomCell) 内。
+    marks.fill(0, topCell * cols, bottomCell * cols);
     for (let cy = topCell; cy < bottomCell; cy++) {
       for (let cx = 0; cx < cols; cx++) {
         const idx = cy * cols + cx;
-        if (marks[idx] || votes[idx] < MIN_VOTES || (sat[idx] < CELL_SAT && grad[idx] < CELL_GRAD)) continue;
+        if (marks[idx] || votes[idx] < MIN_VOTES || !isCellCandidate(cur, idx, topCell, bottomCell)) continue;
         const queue = [idx]; marks[idx] = 1;
         let head = 0, minX = cx, maxX = cx, minY = cy, maxY = cy;
         let sumSat = 0, sumGrad = 0, sumR = 0, sumG = 0, sumB = 0;
@@ -84,14 +91,14 @@ export function createFixedDecoDetector({ width, height } = {}) {
           const id = queue[head++], x = id % cols, y = (id - x) / cols;
           if (x < minX) minX = x; if (x > maxX) maxX = x;
           if (y < minY) minY = y; if (y > maxY) maxY = y;
-          sumSat += sat[id]; sumGrad += grad[id];
+          sumSat += cellSat(cur, id); sumGrad += cellGrad(cur, id, topCell, bottomCell);
           sumR += cur[id * 3]; sumG += cur[id * 3 + 1]; sumB += cur[id * 3 + 2];
           for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
             if (!dx && !dy) continue;
             const nx = x + dx, ny = y + dy;
             if (nx < 0 || nx >= cols || ny < topCell || ny >= bottomCell) continue;
             const n = ny * cols + nx;
-            if (marks[n] || votes[n] < MIN_VOTES || (sat[n] < CELL_SAT && grad[n] < CELL_GRAD)) continue;
+            if (marks[n] || votes[n] < MIN_VOTES || !isCellCandidate(cur, n, topCell, bottomCell)) continue;
             marks[n] = 1; queue.push(n);
           }
         }

@@ -25,6 +25,25 @@ const copyRounded = document.querySelector('#copy-rounded');
 const editButton = document.querySelector('#edit');
 const recordGif = document.querySelector('#record-gif');
 const recordVideo = document.querySelector('#record-video');
+// 收藏：星本体收藏/取消，旁边箭头开多选分组菜单。
+const favoriteBtn = document.querySelector('#favorite');
+const favoriteMore = document.querySelector('#favorite-more');
+const favoriteLabel = document.querySelector('#favorite-label');
+const favoritePanel = document.querySelector('#favorite-panel');
+// 保存：主按钮仍是原来的「保存并复制」，旁边箭头菜单里放原来的「另存并复制」。
+const saveMore = document.querySelector('#save-more');
+const saveMenu = document.querySelector('#save-menu');
+// 输出动作的统一忙态锁：另存箭头跟着 #save 走，锁住时先收起另存菜单，忙时不能从菜单再提交一次。
+function lockOutput(locked) {
+  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = locked;
+  if (saveMore) saveMore.disabled = locked;
+  if (locked) closeSaveMenu(false);
+}
+// 长图右键重框的前端轻量确认（沿用 exit-confirm 样式），默认保留。
+const reboxConfirm = document.querySelector('#rebox-confirm');
+const reboxKeep = document.querySelector('#rebox-confirm-keep');
+const reboxDiscard = document.querySelector('#rebox-confirm-discard');
+let reboxConfirmOpen = false, reboxFocus = 'keep', reboxReturnFocus = null;
 // 图片编辑在独立的普通窗口（有标题栏/任务栏）里进行：本页只负责把当前成图交出去、接回缩略图。
 // 本页不再创建编辑器，编辑期间选区 DOM、冻结基准和选框都保持原样。
 let editorDocument, editorLoading = false;
@@ -38,7 +57,6 @@ function setPreviewFromEditor(payload) {
       for (const [key, value] of Object.entries({ left: rect.x, top: rect.y, width: rect.width, height: rect.height })) longPreview.style[key] = `${value}px`;
       longPreview.hidden = false;
       longPreview.alt = '当前成图，点击继续编辑';
-      longPreview.title = '点击继续编辑完整原图，保存和复制包含当前标注';
       box.hidden = true; veil.hidden = false;
       retake.hidden = false;
       hideDecorations();
@@ -59,7 +77,7 @@ async function openEditor() {
   if (!ready || committing || exitPending || editorLoading || origin || !rect || rect.width < 2 || rect.height < 2) return;
   closeViewer();
   editorLoading = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   hint.textContent = '正在打开原图编辑…';
   try {
     if (editorDocument) {
@@ -80,19 +98,19 @@ async function openEditor() {
     hint.textContent = `编辑未能打开：${error.message} · 成图仍保留`;
   } finally {
     editorLoading = false;
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+    lockOutput(false);
     updateActions();
   }
 }
 async function discardEditorAndClear(dismissSource) {
   editorLoading = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   try {
     await window.selection.editState(editorDocument.token, 'discard');
     editorDocument = undefined;
     clearSelection(dismissSource);
   } catch (error) { hint.textContent = `未能重新框选：${error.message} · 编辑仍保留`; }
-  finally { editorLoading = false; save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false; }
+  finally { editorLoading = false; lockOutput(false); }
 }
 editButton.addEventListener('click', openEditor);
 // 编辑窗口交回预览时的缩略图/输出尺寸：只更新本页预览，不重建草稿。
@@ -450,9 +468,17 @@ function ensureControlWorker() {
   } catch { controlWorker = null; }
   return controlWorker;
 }
-function paintSelection(r) {
+// 选框几何缓存：坐标没变就不重复写 style（拖动 pointermove 密集时省掉无效 DOM 写入）。
+let paintedBox = null;
+function writeBoxGeometry(r) {
+  const p = paintedBox;
+  if (p && p.x === r.x && p.y === r.y && p.width === r.width && p.height === r.height) return;
   box.style.left = `${r.x}px`; box.style.top = `${r.y}px`;
   box.style.width = `${r.width}px`; box.style.height = `${r.height}px`;
+  paintedBox = { x: r.x, y: r.y, width: r.width, height: r.height };
+}
+function paintSelection(r) {
+  writeBoxGeometry(r);
 }
 function clearCandidates() {
   document.body.classList.remove('window-hover');
@@ -485,6 +511,21 @@ let videoPreparing = false;
 // 初始勾选状态跟设置里的「截图默认带圆角」走；用户当次改过就只影响当次。
 let roundedDefault = false;
 let rounded = false;
+// 当前成图的收藏状态：换框、收到新长图、清空选择时归零；改组/取消都按这个历史 id 走。
+let favoriteState = { id: 0, favorite: false, groups: [] };
+let favoriteGroups = [];
+let favoriteMenuOpen = false;
+let favoriteBusy = false;
+let favoriteQuickTipVisible = false;
+let favoriteQuickTipSeenInMemory = false;
+const favoriteQuickTipKey = 'jiegetu.selection.favorite-quick-tip.v4';
+// 另存菜单（保存旁的箭头）：与收藏分组菜单互斥，开时只由脚本切 hidden。
+let saveMenuOpen = false;
+// 收藏请求代次：换选区/清框/换圆角后旧回包一律作废，不得把状态或退出套到新选区上。
+let favoriteEpoch = 0;
+let favoriteNewOpen = false;
+let favoriteDraft = '';
+let favoriteError = '';
 // 跨屏普通截图：一扇窗盖住整组屏。屏幕矩形只用来把控件留在真实屏幕上，不参与取图坐标。
 let desktopMode = false;
 let desktopFrame;
@@ -504,8 +545,51 @@ function releasePointer() {
   pointerId = undefined;
   if (released !== undefined && document.body.hasPointerCapture(released)) document.body.releasePointerCapture(released);
 }
+function setReboxFocus(which) {
+  reboxFocus = which === 'discard' ? 'discard' : 'keep';
+  const node = reboxFocus === 'discard' ? reboxDiscard : reboxKeep;
+  node?.focus?.();
+}
+function placeReboxConfirm() {
+  if (!reboxConfirm) return;
+  // 跨屏选区窗盖住整组屏幕：遮罩仍全屏拦截，面板靠遮罩 padding 收敛到宿主屏内居中。
+  if (!desktopMode || !desktopScreens?.length) { reboxConfirm.style.padding = ''; return; }
+  const host = hostScreen() || largestScreen();
+  if (!host) { reboxConfirm.style.padding = ''; return; }
+  const edge = 16;
+  const top = Math.max(0, host.y) + edge, left = Math.max(0, host.x) + edge;
+  const right = Math.max(0, innerWidth - host.right) + edge, bottom = Math.max(0, innerHeight - host.bottom) + edge;
+  reboxConfirm.style.padding = `${top}px ${right}px ${bottom}px ${left}px`;
+}
+function openReboxConfirm() {
+  if (reboxConfirmOpen || !reboxConfirm) return false;
+  reboxConfirmOpen = true;
+  reboxReturnFocus = document.activeElement || longPreview;
+  reboxConfirm.hidden = false;
+  placeReboxConfirm();
+  setReboxFocus('keep');
+  return true;
+}
+function closeReboxConfirm(restoreFocus) {
+  if (!reboxConfirmOpen) return;
+  reboxConfirmOpen = false;
+  if (reboxConfirm) { reboxConfirm.hidden = true; reboxConfirm.style.padding = ''; }
+  const target = reboxReturnFocus;
+  reboxReturnFocus = null;
+  if (restoreFocus) {
+    const node = target && typeof target.focus === 'function' ? target : longPreview;
+    node?.focus?.();
+  }
+}
+function discardRebox() {
+  if (!reboxConfirmOpen) return;
+  closeReboxConfirm(false);
+  clearSelection('retake');
+}
 function clearSelection(dismissSource) {
+  closeReboxConfirm(false);
   clearCandidates();
+  resetFavorite();
   if (editorDocument) return discardEditorAndClear(dismissSource);
   diagnostic('selection-dismiss', { dismissSource, hasLongImage: Boolean(longToken), hasRect: Boolean(rect), accepted: true });
   stopViewerDrag();
@@ -515,7 +599,6 @@ function clearSelection(dismissSource) {
   viewerImage.src = '';
   retake.hidden = true;
   longWarning = '';
-  longPreview.title = '点击查看完整长图；预览缩放不会改变保存或复制的图片尺寸';
   longPreview.alt = '点击放大查看已接长图';
   origin = undefined;
   dragMode = undefined;
@@ -589,14 +672,438 @@ function canRecordGif() {
 }
 // 录制按钮只跟这套资格走，不改动保存/复制/编辑各自的分工。
 function updateActions() {
-  if (recordGif) recordGif.disabled = !canRecordGif();
+  // 长图与编辑稿不能转录制：收起录屏按钮，别留看起来能点的空控件。
+  const noRecord = Boolean(editorDocument || longToken);
+  if (recordGif) { recordGif.hidden = noRecord; recordGif.disabled = noRecord || !canRecordGif(); }
+  if (recordVideo) { recordVideo.hidden = noRecord; recordVideo.disabled = noRecord || !canRecordGif(); }
   // 圆角开关只对普通 raw 成图开放；已有编辑文档或长图预览时收起。
-  if (copyRounded) copyRounded.hidden = Boolean(editorDocument || longToken);
+  if (copyRounded) copyRounded.hidden = noRecord;
+  syncFavoriteUI();
+  // 忙碌、工具栏收起或选区不可用时，另存菜单不能还开着。
+  if (saveMenuOpen && (toolbar.hidden || !canOpenSaveMenu())) closeSaveMenu(false);
 }
 function syncRounded() {
   if (copyRounded) copyRounded.setAttribute('aria-pressed', rounded ? 'true' : 'false');
 }
 syncRounded();
+// —— 收藏：星本体收/取，箭头开多选分组菜单（可新建分组） ——
+function favoriteNames() { return favoriteState.groups.map(group => group.name).join('、'); }
+function canFavorite() {
+  return Boolean(ready && !committing && !exitPending && !recording && !videoPreparing && !editorLoading && !editLocked() && !origin &&
+    rect && rect.width >= 2 && rect.height >= 2 && !editorDocument);
+}
+function favoriteMessage(error) {
+  const text = String(error?.message || error || '请重试');
+  return text.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
+}
+function favoriteStatusText() {
+  const names = favoriteNames();
+  return names ? `已收藏 · ${names}` : '已收藏 · 默认分组';
+}
+function syncFavoriteUI() {
+  if (!favoriteBtn) return;
+  if (favoriteLabel) favoriteLabel.textContent = favoriteState.favorite ? '已收藏' : '收藏';
+  favoriteBtn.setAttribute('aria-pressed', favoriteState.favorite ? 'true' : 'false');
+  const names = favoriteNames();
+  favoriteBtn.title = favoriteState.favorite
+    ? (names ? `已收藏 · 分组：${names}；左键取消收藏；右键保留当前收藏并退出截图` : '已收藏 · 在默认分组；左键取消收藏；右键保留当前收藏并退出截图')
+    : '左键收藏；右键收藏到默认分组并退出截图（不复制）；箭头可选分组';
+  const locked = !canFavorite() || favoriteBusy;
+  favoriteBtn.disabled = locked;
+  if (favoriteMore) {
+    favoriteMore.disabled = locked;
+    favoriteMore.setAttribute('aria-expanded', favoriteMenuOpen ? 'true' : 'false');
+  }
+}
+function applyFavoriteState(next) {
+  if (!next || typeof next !== 'object' || !next.id) return false;
+  const groups = Array.isArray(next.groups) ? next.groups : [];
+  favoriteState = {
+    id: Number(next.id),
+    favorite: Boolean(next.favorite),
+    groups: groups.map(group => ({ id: Number(group.id), name: String(group.name || '') })),
+  };
+  return true;
+}
+function resetFavorite() {
+  favoriteEpoch += 1;
+  closeFavoriteMenu();
+  // 换框、清框、换圆角都是一张新图：另存菜单一并收起，不留到新选区上。
+  closeSaveMenu(false);
+  favoriteState = { id: 0, favorite: false, groups: [] };
+  favoriteNewOpen = false;
+  favoriteDraft = '';
+  favoriteError = '';
+  favoriteBusy = false;
+  syncFavoriteUI();
+}
+// 圆角开关换了就是另一张成图：上一张的收藏状态和分组菜单一起归零。
+function toggleRounded() {
+  rounded = !rounded;
+  syncRounded();
+  resetFavorite();
+}
+function favoriteInside(target) {
+  if (target === favoriteBtn || target === favoriteMore) return true;
+  return Boolean(favoritePanel && typeof favoritePanel.contains === 'function' && favoritePanel.contains(target));
+}
+function closeFavoriteMenu() {
+  if (!favoriteMenuOpen) return;
+  favoriteMenuOpen = false;
+  favoriteNewOpen = false;
+  favoriteQuickTipVisible = false;
+  favoriteDraft = '';
+  favoriteError = '';
+  if (favoritePanel) {
+    favoritePanel.hidden = true;
+    favoritePanel.textContent = '';
+  }
+  if (favoriteMore) favoriteMore.setAttribute('aria-expanded', 'false');
+}
+// —— 另存并复制菜单：放在保存按钮旁的箭头里，与收藏分组菜单互斥 ——
+function saveMenuItems() {
+  if (!saveMenu || typeof saveMenu.querySelectorAll !== 'function') return [];
+  return Array.from(saveMenu.querySelectorAll('[role="menuitem"]')).filter(item => !item.hidden && !item.disabled);
+}
+function saveMenuInside(target) {
+  if (!target) return false;
+  if (target === saveMore || (saveMore && typeof saveMore.contains === 'function' && saveMore.contains(target))) return true;
+  return Boolean(saveMenu && typeof saveMenu.contains === 'function' && saveMenu.contains(target));
+}
+function canOpenSaveMenu() {
+  return Boolean(ready && !committing && !exitPending && !recording && !videoPreparing && !editorLoading && !editLocked() && !origin &&
+    rect && rect.width >= 2 && rect.height >= 2 && !save.disabled && !(saveMore && saveMore.disabled));
+}
+// 默认在整条工具条上方、右沿对齐箭头；上方放不下翻到整条下方，下方更挤就仍留上方；横向夹回屏内。
+// 跨屏时同样只留在宿主屏内，不跑进另一块屏或屏间黑洞；工具栏换行时也不会盖住上一排。
+function placeSaveMenu() {
+  if (!saveMenuOpen || !saveMenu || !saveMore) return;
+  if (typeof saveMenu.getBoundingClientRect !== 'function' || typeof saveMore.getBoundingClientRect !== 'function' ||
+      typeof toolbar.getBoundingClientRect !== 'function') return;
+  const pad = 8, gap = 8;
+  const area = hostScreen() ?? { x: 0, y: 0, right: innerWidth, bottom: innerHeight };
+  const anchor = saveMore.getBoundingClientRect();
+  const bar = toolbar.getBoundingClientRect();
+  const width = saveMenu.offsetWidth || anchor.width;
+  const height = saveMenu.offsetHeight || 0;
+  let top = bar.top - gap - height;
+  if (top < area.y + pad) {
+    const below = bar.bottom + gap;
+    // 下方也放不下时，保留空间更大的一侧。
+    if (below + height <= area.bottom - pad || (bar.top - area.y) <= (area.bottom - bar.bottom)) top = below;
+    else top = area.y + pad;
+  }
+  let left = anchor.right - width;
+  if (left + width > area.right - pad) left = area.right - pad - width;
+  if (left < area.x + pad) left = area.x + pad;
+  const host = saveMenu.offsetParent || toolbar;
+  const origin = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : { left: 0, top: 0 };
+  saveMenu.style.left = `${Math.round(left - origin.left)}px`;
+  saveMenu.style.top = `${Math.round(top - origin.top)}px`;
+}
+function openSaveMenu(focusFirst) {
+  if (saveMenuOpen || !canOpenSaveMenu()) return;
+  // 两个菜单互斥：开另存菜单先收分组菜单，不给同时开两层。
+  closeFavoriteMenu();
+  saveMenuOpen = true;
+  if (saveMenu) { saveMenu.hidden = false; saveMenu.classList.toggle('open', true); }
+  if (saveMore) saveMore.setAttribute('aria-expanded', 'true');
+  placeSaveMenu();
+  if (focusFirst) saveMenuItems()[0]?.focus?.();
+}
+function closeSaveMenu(refocus) {
+  if (!saveMenuOpen) return;
+  saveMenuOpen = false;
+  if (saveMenu) {
+    saveMenu.hidden = true;
+    saveMenu.classList.toggle('open', false);
+  }
+  if (saveMore) {
+    saveMore.setAttribute('aria-expanded', 'false');
+    if (refocus) saveMore.focus?.();
+  }
+}
+function placeFavoritePanel() {
+  if (!favoritePanel || !favoriteMore || typeof favoriteMore.getBoundingClientRect !== 'function') return;
+  const anchor = favoriteMore.getBoundingClientRect();
+  const panelHeight = favoritePanel.offsetHeight || 200;
+  const tipHeight = favoriteQuickTipVisible ? (favoritePanel.querySelector?.('.fav-quick-tip')?.offsetHeight || 0) + 2 : 0;
+  const contentHeight = Math.max(0, panelHeight - tipHeight);
+  const below = innerHeight - anchor.bottom - 8;
+  const flipUp = below < contentHeight + 12 && anchor.top > below;
+  favoritePanel.classList.toggle('fav-panel-up', flipUp);
+  // 首次说明不参与上下方向判定；若面板连同说明放不下，就在原方向内滚动，避免提示把下拉意外翻成上拉。
+  favoritePanel.style.maxHeight = favoriteQuickTipVisible && !flipUp ? `${Math.max(48, Math.min(260, below))}px` : '';
+}
+function renderFavoriteMenu() {
+  if (!favoritePanel) return;
+  favoritePanel.textContent = '';
+  if (favoriteQuickTipVisible) {
+    const quickTip = document.createElement('div');
+    quickTip.className = 'fav-quick-tip';
+    quickTip.setAttribute('role', 'note');
+    const title = document.createElement('strong');
+    title.className = 'fav-quick-tip-title';
+    title.textContent = '右键星星：快捷收藏并退出截图';
+    const makeQuickTipRow = (labelText, actionText) => {
+      const row = document.createElement('div');
+      row.className = 'fav-quick-tip-row';
+      const label = document.createElement('span');
+      label.className = 'fav-quick-tip-label';
+      label.textContent = labelText;
+      const action = document.createElement('span');
+      action.className = 'fav-quick-tip-action';
+      action.textContent = actionText;
+      row.append(label, action);
+      return row;
+    };
+    const note = document.createElement('small');
+    note.className = 'fav-quick-tip-note';
+    note.textContent = '已收藏时，右键星星保留原分组并退出';
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'fav-quick-tip-close';
+    dismiss.setAttribute('aria-label', '关闭右键收藏提示');
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', event => {
+      event?.stopPropagation?.();
+      favoriteQuickTipVisible = false;
+      renderFavoriteMenu();
+      favoriteMore?.focus?.();
+    });
+    quickTip.append(title, makeQuickTipRow('未收藏', '收藏到默认分组'), makeQuickTipRow('分组', '收藏到此组并退出'), note, dismiss);
+    favoritePanel.append(quickTip);
+  }
+  if (!favoriteGroups.length && !favoriteNewOpen) {
+    const empty = document.createElement('p');
+    empty.className = 'fav-empty';
+    empty.textContent = '还没有自定义分组';
+    favoritePanel.append(empty);
+  }
+  for (const group of favoriteGroups) {
+    const checked = favoriteState.groups.some(item => item.id === group.id);
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'fav-item';
+    item.setAttribute('role', 'menuitemcheckbox');
+    item.setAttribute('aria-checked', checked ? 'true' : 'false');
+    item.title = checked ? '再点一下移出此分组；右键收藏到此组并退出截图' : '点一下放进这个分组；右键收藏到此组并退出截图';
+    item.addEventListener('contextmenu', event => {
+      if (keyboardMenuEvent(event)) return;
+      event?.preventDefault?.();
+      event?.stopPropagation?.();
+      favoriteGroupThenExit(group.id);
+    });
+    const check = document.createElement('span');
+    check.className = 'fav-check';
+    check.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'fav-name';
+    name.textContent = group.name;
+    item.append(check, name);
+    item.addEventListener('click', () => toggleFavoriteGroup(group.id));
+    favoritePanel.append(item);
+  }
+  if (favoriteNewOpen) {
+    const row = document.createElement('div');
+    row.className = 'fav-new';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'fav-new-input';
+    input.maxLength = 20;
+    input.placeholder = '分组名，回车新建';
+    input.value = favoriteDraft;
+    input.setAttribute('aria-label', '新收藏分组名');
+    input.addEventListener('input', () => { favoriteDraft = input.value; });
+    input.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.key === 'Enter') { event.preventDefault(); createFavoriteGroup(input.value); }
+      else if (event.key === 'Escape') {
+        event.preventDefault();
+        favoriteNewOpen = false; favoriteDraft = ''; favoriteError = '';
+        renderFavoriteMenu();
+        favoriteMore?.focus?.();
+      }
+    });
+    const tip = document.createElement('p');
+    tip.className = 'fav-new-tip';
+    tip.textContent = favoriteError;
+    row.append(input, tip);
+    favoritePanel.append(row);
+    input.focus();
+  } else {
+    const adder = document.createElement('button');
+    adder.type = 'button';
+    adder.className = 'fav-item fav-add';
+    adder.setAttribute('role', 'menuitem');
+    adder.textContent = '＋ 新建分组…';
+    adder.addEventListener('click', () => {
+      favoriteNewOpen = true; favoriteDraft = ''; favoriteError = '';
+      renderFavoriteMenu();
+    });
+    favoritePanel.append(adder);
+  }
+  placeFavoritePanel();
+}
+async function openFavoriteMenu() {
+  if (favoriteMenuOpen || !canFavorite() || favoriteBusy) return;
+  // 另存菜单开着时先收它：两层菜单不并存。
+  closeSaveMenu(false);
+  favoriteMenuOpen = true;
+  favoriteNewOpen = false;
+  favoriteDraft = '';
+  favoriteError = '';
+  try {
+    const storage = window.localStorage;
+    favoriteQuickTipVisible = storage ? storage.getItem(favoriteQuickTipKey) !== '1' : !favoriteQuickTipSeenInMemory;
+    if (favoriteQuickTipVisible) {
+      favoriteQuickTipSeenInMemory = true;
+      storage?.setItem(favoriteQuickTipKey, '1');
+    }
+  } catch {
+    favoriteQuickTipVisible = !favoriteQuickTipSeenInMemory;
+    favoriteQuickTipSeenInMemory = true;
+  }
+  if (favoritePanel) {
+    favoritePanel.hidden = false;
+    favoritePanel.textContent = '';
+  }
+  if (favoriteMore) favoriteMore.setAttribute('aria-expanded', 'true');
+  try {
+    const list = await window.selection.favoriteGroups?.();
+    if (list && Array.isArray(list.groups)) favoriteGroups = list.groups;
+  } catch { /* 读不到分组就用上一份 */ }
+  if (favoriteMenuOpen) renderFavoriteMenu();
+}
+async function toggleFavorite(options) {
+  if (!canFavorite() || favoriteBusy) return false;
+  const ensure = Boolean(options && options.ensure === true);
+  const epoch = favoriteEpoch;
+  favoriteBusy = true;
+  syncFavoriteUI();
+  try {
+    let next;
+    if (favoriteState.id) {
+      next = await window.selection.favoriteSet(favoriteState.id, ensure ? true : !favoriteState.favorite);
+    } else {
+      const passRounded = rounded && !longToken;
+      next = await window.selection.favoriteCapture({ ...rect }, longToken || '', passRounded);
+    }
+    if (epoch !== favoriteEpoch) return false;
+    if (!applyFavoriteState(next)) throw new Error('收藏没有成功');
+    if (ensure && !favoriteState.favorite) throw new Error('收藏没有成功');
+    hint.textContent = favoriteState.favorite ? favoriteStatusText() : '已取消收藏 · 图还在剪贴板历史里';
+    return true;
+  } catch (error) {
+    if (epoch !== favoriteEpoch) return false;
+    hint.textContent = `收藏没成：${favoriteMessage(error)} · 可重试`;
+    return false;
+  } finally {
+    if (epoch === favoriteEpoch) {
+      favoriteBusy = false;
+      syncFavoriteUI();
+      if (favoriteMenuOpen) renderFavoriteMenu();
+    }
+  }
+}
+async function toggleFavoriteGroup(groupId) {
+  if (!canFavorite() || favoriteBusy) return;
+  const epoch = favoriteEpoch;
+  favoriteBusy = true;
+  try {
+    if (!favoriteState.id) {
+      const passRounded = rounded && !longToken;
+      const captured = await window.selection.favoriteCapture({ ...rect }, longToken || '', passRounded);
+      if (epoch !== favoriteEpoch) return;
+      if (!applyFavoriteState(captured)) throw new Error('收藏没有成功');
+    }
+    const has = favoriteState.groups.some(group => group.id === groupId);
+    const nextIds = favoriteState.groups.filter(group => group.id !== groupId).map(group => group.id);
+    if (!has) nextIds.push(groupId);
+    // 取消最后一个分组就是取消收藏，不再落回「默认分组」：默认分组是没勾过自定义组的收藏，不是取消分组后的去处。
+    const next = nextIds.length
+      ? await window.selection.favoriteSetGroups(favoriteState.id, nextIds)
+      : await window.selection.favoriteSet(favoriteState.id, false);
+    if (epoch !== favoriteEpoch) return;
+    if (!applyFavoriteState(next)) throw new Error('分组没改成功');
+    hint.textContent = favoriteState.favorite ? favoriteStatusText() : '已取消收藏 · 图还在剪贴板历史里';
+  } catch (error) {
+    if (epoch !== favoriteEpoch) return;
+    hint.textContent = `分组没改成功：${favoriteMessage(error)} · 可重试`;
+  } finally {
+    if (epoch === favoriteEpoch) {
+      favoriteBusy = false;
+      syncFavoriteUI();
+      if (favoriteMenuOpen) renderFavoriteMenu();
+    }
+  }
+}
+async function createFavoriteGroup(name) {
+  const clean = String(name ?? '').trim();
+  if (!clean) {
+    favoriteError = '分组名不能为空';
+    if (favoriteMenuOpen) renderFavoriteMenu();
+    return;
+  }
+  if (favoriteBusy || !canFavorite()) return;
+  const epoch = favoriteEpoch;
+  favoriteBusy = true;
+  syncFavoriteUI();
+  let created = null;
+  try {
+    const group = await window.selection.favoriteCreateGroup(clean);
+    if (!group || !group.id) throw new Error('没收下这个分组名');
+    if (epoch !== favoriteEpoch) return;
+    created = { id: Number(group.id), name: String(group.name || clean) };
+    favoriteGroups = favoriteGroups.filter(item => item.id !== created.id).concat(created);
+    if (!favoriteState.id) {
+      const passRounded = rounded && !longToken;
+      const captured = await window.selection.favoriteCapture({ ...rect }, longToken || '', passRounded);
+      if (epoch !== favoriteEpoch) return;
+      if (!applyFavoriteState(captured)) throw new Error('收藏没有成功');
+    }
+    const nextIds = favoriteState.groups.map(item => item.id).filter(id => id !== created.id).concat(created.id);
+    const next = await window.selection.favoriteSetGroups(favoriteState.id, nextIds);
+    if (epoch !== favoriteEpoch) return;
+    if (!applyFavoriteState(next)) throw new Error('分组没改成功');
+    favoriteNewOpen = false;
+    favoriteDraft = '';
+    favoriteError = '';
+    hint.textContent = favoriteStatusText();
+  } catch (error) {
+    if (epoch !== favoriteEpoch) return;
+    favoriteError = favoriteMessage(error);
+  } finally {
+    if (epoch === favoriteEpoch) {
+      favoriteBusy = false;
+      syncFavoriteUI();
+      if (favoriteMenuOpen) renderFavoriteMenu();
+    }
+  }
+}
+// click 监听只转交调用，不把事件对象当参数传给 toggleFavorite。
+favoriteBtn?.addEventListener('click', () => toggleFavorite());
+favoriteMore?.addEventListener('click', () => {
+  if (favoriteMenuOpen) closeFavoriteMenu(); else openFavoriteMenu();
+});
+saveMore?.addEventListener('click', () => {
+  if (saveMenuOpen) closeSaveMenu(false); else openSaveMenu(false);
+});
+// 重框确认：遮罩层拦掉鼠标/滚轮/右键，按钮默认聚焦「保留」，Esc 视为保留并还焦点。
+if (reboxConfirm) {
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousedown', 'mousemove', 'mouseup', 'dblclick', 'wheel', 'contextmenu']) {
+    reboxConfirm.addEventListener(type, event => {
+      event?.stopPropagation?.();
+      if (type === 'wheel' || type === 'contextmenu') event?.preventDefault?.();
+    });
+  }
+  reboxConfirm.addEventListener('click', event => {
+    event?.stopPropagation?.();
+    if (event?.target === reboxConfirm) closeReboxConfirm(true);
+  });
+}
+reboxKeep?.addEventListener('click', event => { event?.stopPropagation?.(); closeReboxConfirm(true); });
+reboxDiscard?.addEventListener('click', event => { event?.stopPropagation?.(); discardRebox(); });
 function overlapArea(area, screen) {
   const width = Math.min(area.x + area.width, screen.right) - Math.max(area.x, screen.x);
   const height = Math.min(area.y + area.height, screen.bottom) - Math.max(area.y, screen.y);
@@ -674,18 +1181,16 @@ function update(event) {
     rect = { x: left, y: top, width: right - left, height: bottom - top };
   }
   syncLongCaptureState();
-  box.style.left = `${rect.x}px`;
-  box.style.top = `${rect.y}px`;
-  box.style.width = `${rect.width}px`;
-  box.style.height = `${rect.height}px`;
-  hint.textContent = `${dimensions()} · 松手固定 · 右键清框`;
+  writeBoxGeometry(rect);
+  const nextHint = `${dimensions()} · 松手固定 · 右键清框`;
+  if (hint.textContent !== nextHint) hint.textContent = nextHint;
 }
 async function commit(action) {
   if (!ready || committing || exitPending || editorLoading || origin || !rect || rect.width < 2 || rect.height < 2) return;
   clearCandidates();
   stopViewerDrag();
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   updateActions();
   hint.textContent = action === 'copy' ? '正在复制…' : action === 'save' ? '正在另存并复制…' : '正在保存并复制…';
   // 看长图原图预览时按钮在预览上方，那里也要看到“正在复制…”，否则像点了没反应。
@@ -699,7 +1204,7 @@ async function commit(action) {
       : await window.selection.commit({ ...rect }, action, longToken);
     if (result?.canceled) {
       committing = false;
-      save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+      lockOutput(false);
       updateActions();
       hint.textContent = result.message || '已取消保存 · 成图保留，可重新保存或复制';
       if (!viewer.hidden) viewerStatus.textContent = hint.textContent;
@@ -707,7 +1212,7 @@ async function commit(action) {
     }
     if (!result?.ok) {
       committing = false;
-      save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+      lockOutput(false);
       updateActions();
       // 部分成功也要说清楚：主进程给的消息里已带“已保存到…／已复制…”，不笼统说失败。
       hint.textContent = `${result?.message || result?.errors?.join('；') || '操作未完成，请重试'} · 可重试`;
@@ -716,7 +1221,7 @@ async function commit(action) {
     }
   } catch (error) {
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+    lockOutput(false);
     updateActions();
     hint.textContent = `未完成：${error.message} · 可重试保存或复制`;
     if (!viewer.hidden) viewerStatus.textContent = hint.textContent;
@@ -732,11 +1237,13 @@ async function requestExit(source) {
   const token = editorDocument?.token ?? longToken;
   if (!token) return false;
   exitPending = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   updateActions();
   try {
     const exited = await window.selection.requestExit(token, source);
-    if (exited !== true) hint.textContent = '已保留成图与批注 · 保存或复制成功后退出；重来请点「重新框选」';
+    if (exited !== true) hint.textContent = editorDocument
+      ? '已保留成图与批注 · 保存或复制成功后退出；重来请点「重新框选」'
+      : '已保留长图 · 保存或复制成功后退出 · 右键重框';
     return exited === true;
   } catch (error) {
     hint.textContent = `退出没能确认：${error.message} · 成图与批注仍保留`;
@@ -744,30 +1251,53 @@ async function requestExit(source) {
   } finally {
     exitPending = false;
     // 退出成功时窗口已销毁，这里重写按钮无副作用；提交中则留给 commit 自己收尾。
-    if (!committing) { save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false; }
+    if (!committing) lockOutput(false);
     updateActions();
   }
 }
+// 冻结帧像素预算与 Go 侧采集上限一致（captureMaxPixels 3600 万像素，RGBA 每像素 4 字节）：
+// 预期字节数只从受信的窗口/预览尺寸算出，非整数或不落在预算内直接拒绝，不拿它去分配内存。
+const FRAME_MAX_PIXELS = 36000000;
+const FRAME_MAX_BYTES = FRAME_MAX_PIXELS * 4;
+function frameByteLength(pixelW, pixelH) {
+  if (!Number.isInteger(pixelW) || !Number.isInteger(pixelH) || pixelW < 1 || pixelH < 1) return -1;
+  if (pixelW > FRAME_MAX_PIXELS / pixelH) return -1;
+  return pixelW * pixelH * 4;
+}
 // 读冻结帧响应体：分块读能记下第一块什么时候到、一共几块（只记数字），
 // 读不到分块能力就退回整块 arrayBuffer。
-async function readFrameBody(response, timing, startedAt, now) {
+// 预期字节数已知时不再囤 parts：分块直接填一块定长数组，省掉把各块再整体拷一遍；
+// 首块恰好整帧且视图正好铺满底层 buffer 时连这一块都不拷，直接交原 ArrayBuffer，
+// 但仍要把余流读完，后面再冒字节就按长短错拒绝。
+async function readFrameBody(response, timing, startedAt, now, expectedBytes) {
   const reader = response.body?.getReader?.();
   if (!reader) return response.arrayBuffer();
-  const parts = [];
-  let length = 0;
+  if (!Number.isInteger(expectedBytes) || expectedBytes <= 0 || expectedBytes > FRAME_MAX_BYTES) throw new Error('冻结帧尺寸无效');
+  let out = null;
+  let direct = null;
+  let offset = 0;
+  let chunks = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (parts.length === 0) timing.firstChunkMs = Math.round(now() - startedAt);
-    parts.push(value);
-    length += value.length;
+    if (!value || typeof value.length !== 'number') throw new Error('冻结帧数据不完整');
+    if (chunks === 0) timing.firstChunkMs = Math.round(now() - startedAt);
+    chunks += 1;
+    if (value.length === 0) continue;
+    if (value.length > expectedBytes - offset) throw new Error('冻结帧数据不完整');
+    if (offset === 0 && value.length === expectedBytes) {
+      if (value.byteOffset === 0 && value.buffer && value.buffer.byteLength === expectedBytes) direct = value.buffer;
+      else { out = new Uint8Array(expectedBytes); out.set(value, 0); }
+    } else {
+      if (!out) out = new Uint8Array(expectedBytes);
+      out.set(value, offset);
+    }
+    offset += value.length;
   }
-  timing.chunks = parts.length;
+  timing.chunks = chunks;
   timing.lastChunkMs = Math.round(now() - startedAt);
-  const out = new Uint8Array(length);
-  let offset = 0;
-  for (const part of parts) { out.set(part, offset); offset += part.length; }
-  return out.buffer;
+  if (offset !== expectedBytes) throw new Error('冻结帧数据不完整');
+  return direct || out.buffer;
 }
 // 读一张 RGBA 原始像素帧，校验字节数后整张画进桌面画布（canvas 由 CSS 铺满窗口，
 // 半分辨率预览会被等比放大显示）。
@@ -776,10 +1306,12 @@ async function drawRgbaFrame(url, pixelW, pixelH, timing, timeNow) {
   const response = await fetch(url, { cache: 'no-store' });
   if (!response || !response.ok) throw new Error('冻结帧读取失败');
   timing.fetchMs = Math.round(timeNow() - fetchAt);
+  const expectedBytes = frameByteLength(pixelW, pixelH);
+  if (expectedBytes < 0) throw new Error('冻结帧数据不完整');
   const bufferAt = timeNow();
-  const buffer = await readFrameBody(response, timing, bufferAt, timeNow);
+  const buffer = await readFrameBody(response, timing, bufferAt, timeNow, expectedBytes);
   timing.bufferMs = Math.round(timeNow() - bufferAt);
-  if (!desktopCanvas || !(pixelW > 0) || !(pixelH > 0) || buffer.byteLength !== pixelW * pixelH * 4) {
+  if (!desktopCanvas || buffer.byteLength !== expectedBytes) {
     throw new Error('冻结帧数据不完整');
   }
   desktopCanvas.width = pixelW; desktopCanvas.height = pixelH;
@@ -892,13 +1424,22 @@ async function upgradeSharpFrame(url, pixelW, pixelH, timeNow) {
   }
 })();
 document.addEventListener('pointerdown', event => {
+  if (reboxConfirmOpen) return;
+  // 另存菜单开着时点菜单外：只收菜单，不穿透成新框选，也不误触被菜单盖住的控件。
+  if (saveMenuOpen && !saveMenuInside(event.target)) {
+    closeSaveMenu(false);
+    if (!toolbar.contains(event.target)) return;
+  }
   if (!ready || committing || exitPending || editLocked() || event.button !== 0 || toolbar.contains(event.target) || !viewer.hidden) return;
+  if (favoriteMenuOpen) closeFavoriteMenu();
   if (longToken || editorDocument) {
     const p = point(event);
     if (p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height) openViewer();
     return;
   }
   if (origin) return;
+  // 重新拖框就换成图了：上一张的收藏状态和菜单作废。
+  resetFavorite();
   origin = point(event);
   candidateDown = candidateAt(origin, event.shiftKey);
   hoverCandidate = undefined;
@@ -919,6 +1460,7 @@ document.addEventListener('pointerdown', event => {
   else { veil.hidden = true; update(event); }
 });
 document.addEventListener('pointermove', event => {
+  if (reboxConfirmOpen) return;
   if (!ready || committing || exitPending || editLocked() || !viewer.hidden) return;
   if (origin) {
     if (event.pointerId !== pointerId) return;
@@ -957,6 +1499,7 @@ document.addEventListener('pointermove', event => {
   }
 });
 document.addEventListener('pointerup', event => {
+  if (reboxConfirmOpen) return;
   if (!origin || committing || event.button !== 0 || event.pointerId !== pointerId) return;
   if (candidateDown && Math.hypot(event.clientX-origin.x,event.clientY-origin.y) <= 3) {
     rect = { ...candidateDown }; paintSelection(rect); syncLongCaptureState();
@@ -982,6 +1525,7 @@ document.addEventListener('pointerup', event => {
   placeToolbar();
 });
 function cancelSelectionGesture(event) {
+  if (reboxConfirmOpen) return;
   if (event && pointerId !== undefined && event.pointerId !== pointerId) return;
   if (origin && !committing) clearSelection('pointer-cancel');
   else clearCandidates();
@@ -997,23 +1541,178 @@ window.selectionRecordingEnded = () => {
   videoPreparing = false;
   committing = false;
   toolbar.hidden = false;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+  lockOutput(false);
   updateActions();
   hint.textContent = '已退出录制，可以重新选择或再录一次';
 };
+// 键盘菜单键（Shift+F10 / 菜单键）触发的 contextmenu 不是鼠标右键：不劫持原生菜单，也不清框。
+function keyboardMenuEvent(event) { return event.button !== 2 && event.detail === 0; }
+// 收藏主按钮含星形 svg/path 和文字：按包含关系判定，点在按钮哪一块都算主按钮本身。
+function favoriteButtonHit(target) {
+  if (!target || !favoriteBtn) return false;
+  if (target === favoriteBtn) return true;
+  return typeof favoriteBtn.contains === 'function' && favoriteBtn.contains(target);
+}
+// 右键收藏主按钮：确保收藏成功再退出、不复制不保存。
+// 已收藏不取消也不重复写；取消后有历史 id 用 favoriteSet true；失败/无效/未确认成功一律留框。
+// 长图/编辑稿仍走 requestExit 带确认的退出保护；等待中不抢退，换选区后旧回包不再生效。
+async function favoriteThenExit() {
+  if (!canFavorite() || favoriteBusy) return;
+  const epoch = favoriteEpoch;
+  if (!favoriteState.favorite) {
+    const ok = await toggleFavorite({ ensure: true });
+    if (!ok || epoch !== favoriteEpoch) return;
+  }
+  if (!rect || favoriteBusy || !favoriteState.favorite) return;
+  exitAfterFavorite(epoch);
+}
+function exitAfterFavorite(epoch) {
+  if (epoch !== favoriteEpoch || !rect || favoriteBusy || !favoriteState.favorite) return;
+  if (longToken || editorDocument) {
+    diagnostic('selection-dismiss', { dismissSource: 'context-menu', hasLongImage: true, accepted: false });
+    requestExit('context-menu');
+    return;
+  }
+  diagnostic('selection-dismiss', { dismissSource: 'context-menu', hasLongImage: false, accepted: true });
+  window.selection.cancel('context-menu');
+}
+async function favoriteGroupThenExit(groupId) {
+  if (!canFavorite() || favoriteBusy) return;
+  const epoch = favoriteEpoch;
+  favoriteBusy = true;
+  syncFavoriteUI();
+  try {
+    if (!favoriteState.id) {
+      const captured = await window.selection.favoriteCapture({ ...rect }, longToken || '', rounded && !longToken);
+      if (epoch !== favoriteEpoch) return;
+      if (!applyFavoriteState(captured)) throw new Error('收藏没有成功');
+    }
+    const ids = favoriteState.groups.map(group => group.id);
+    if (!favoriteState.favorite || !ids.includes(groupId)) {
+      const next = await window.selection.favoriteSetGroups(favoriteState.id, [...ids, ...(ids.includes(groupId) ? [] : [groupId])]);
+      if (epoch !== favoriteEpoch) return;
+      if (!applyFavoriteState(next)) throw new Error('分组没改成功');
+    }
+    if (!favoriteState.favorite || !favoriteState.groups.some(group => group.id === groupId)) throw new Error('分组没改成功');
+    syncFavoriteUI();
+    if (favoriteMenuOpen) renderFavoriteMenu();
+    hint.textContent = `已收藏到「${favoriteGroups.find(group => group.id === groupId)?.name || '分组'}」· 正在退出截图`;
+    await new Promise(resolve => setTimeout(resolve, 320));
+    if (epoch !== favoriteEpoch) return;
+    closeFavoriteMenu();
+    favoriteBusy = false;
+    syncFavoriteUI();
+    exitAfterFavorite(epoch);
+  } catch (error) {
+    if (epoch !== favoriteEpoch) return;
+    hint.textContent = `分组收藏没成：${favoriteMessage(error)} · 可重试`;
+  } finally {
+    if (epoch === favoriteEpoch) {
+      favoriteBusy = false;
+      syncFavoriteUI();
+      if (favoriteMenuOpen) renderFavoriteMenu();
+    }
+  }
+}
 document.addEventListener('contextmenu', event => {
+  if (keyboardMenuEvent(event)) return;
   event.preventDefault();
+  if (reboxConfirmOpen) return;
   if (!ready || committing || exitPending || editLocked() || !viewer.hidden) return;
-  // 成图/编辑稿：右键不再被忽略，也不再直接清图，而是申请一次带确认的退出。
-  // 主进程先问「保留截图 / 放弃退出」，确认后才按取消语义结束；拒绝时选框、标注和预览都不动。
-  if (longToken || editorDocument) { diagnostic('selection-dismiss', { dismissSource: 'context-menu', hasLongImage: true, accepted: false }); requestExit('context-menu'); return; }
+  // 分组菜单开着时右键先只收菜单，不清框也不退出。
+  if (favoriteMenuOpen) { closeFavoriteMenu(); return; }
+  // 另存菜单开着时右键同样只收菜单，不清框、不退出、不误触。
+  if (saveMenuOpen) { closeSaveMenu(false); return; }
+  // 编辑稿：右键仍申请一次带确认的退出，不丢草稿也不重新框选。
+  if (editorDocument) {
+    if (longToken && favoriteButtonHit(event.target)) {
+      if (!favoriteBusy) favoriteThenExit();
+      return;
+    }
+    diagnostic('selection-dismiss', { dismissSource: 'context-menu', hasLongImage: true, accepted: false }); requestExit('context-menu'); return;
+  }
+  // 未编辑长图：右键预览或空白＝同轮重新框选，不再直接退出。
+  // 星形主按钮仍先确保收藏再退出；工具栏其它按钮不误触。
+  if (longToken) {
+    if (favoriteButtonHit(event.target)) {
+      if (!favoriteBusy) favoriteThenExit();
+      return;
+    }
+    if (toolbar.contains(event.target) || favoriteInside(event.target)) return;
+    if (favoriteBusy) return;
+    if (favoriteState.favorite) { clearSelection('context-menu'); return; }
+    openReboxConfirm();
+    return;
+  }
+  // 工具栏里只有收藏主按钮接右键收藏退出；其余按钮、分组箭头与分组弹层不误触也不清框。
+  if (favoriteButtonHit(event.target)) {
+    if (!favoriteBusy) favoriteThenExit();
+    return;
+  }
+  if (toolbar.contains(event.target) || favoriteInside(event.target)) return;
+  // 收藏异步进行中右键不抢退也不清框，等回包再说。
+  if (favoriteBusy) return;
+  // 普通选区：已收藏的右键空白处直接退出并保留收藏；未收藏仍是原逻辑（先清框，再右键退出）。
+  if (favoriteState.favorite) {
+    diagnostic('selection-dismiss', { dismissSource: 'context-menu', hasLongImage: false, accepted: true });
+    window.selection.cancel('context-menu');
+    return;
+  }
   if (origin || rect) clearSelection('context-menu');
   else window.selection.cancel('context-menu');
 });
 document.addEventListener('keyup', event => {
+  if (reboxConfirmOpen) return;
   if (event.key === 'Shift' && ready && !committing && !exitPending && !origin && !rect) hint.textContent = initialHint;
 });
 document.addEventListener('keydown', event => {
+  if (reboxConfirmOpen) {
+    event.preventDefault?.();
+    if (event.repeat) return;
+    if (event.key === 'Escape') { closeReboxConfirm(true); return; }
+    if (event.key === 'Tab') { setReboxFocus(reboxFocus === 'keep' ? 'discard' : 'keep'); return; }
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (reboxFocus === 'discard') discardRebox(); else closeReboxConfirm(true);
+    }
+    return;
+  }
+  if (favoriteMenuOpen && event.key === 'Escape' && !event.repeat) {
+    event.preventDefault();
+    closeFavoriteMenu();
+    return;
+  }
+  // 另存菜单：Esc 只收菜单并还焦点给箭头；方向键/Home/End 在菜单项间移动；Tab 收起后照常走焦点。
+  if (saveMenuOpen && event.key === 'Escape' && !event.repeat) {
+    event.preventDefault?.();
+    closeSaveMenu(true);
+    return;
+  }
+  if (saveMenuOpen && saveMenuInside(event.target)) {
+    const items = saveMenuItems();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault?.();
+      if (items.length) {
+        const at = items.indexOf(document.activeElement);
+        const next = event.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+        items[next].focus();
+      }
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault?.();
+      if (items.length) items[event.key === 'Home' ? 0 : items.length - 1].focus();
+      return;
+    }
+    if (event.key === 'Tab') { closeSaveMenu(true); return; }
+  }
+  // 焦点在箭头或菜单项上时回车归它们自己：箭头开合菜单、菜单项原生激活。
+  if (event.key === 'Enter' && saveMenuInside(event.target)) return;
+  // 箭头上的上下键：开菜单并落到第一项，已打开则先聚焦项。
+  if (event.target === saveMore && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.repeat) {
+    event.preventDefault?.();
+    if (saveMenuOpen) saveMenuItems()[0]?.focus?.(); else openSaveMenu(true);
+    return;
+  }
   if (event.key === 'Shift' && ready && !committing && !exitPending && !editLocked() && !rect) {
     if (origin) {
       // 候选待定态里按 Shift：立刻转手动，回到旧的遮罩路径，框回到按下点由下一次移动重画。
@@ -1076,14 +1775,14 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); if (!event.repeat) openViewer(); return;
   }
   if (event.key !== 'Enter' || event.repeat || viewer.contains(event.target) || event.target === retake) return;
-  // 焦点在保存按钮时，保留原生回车激活对应按钮；其余位置默认复制。
-  if (event.target === save || event.target === saveAs) return;
+  // 焦点在保存按钮、它的箭头或另存菜单项时，保留原生回车激活对应按钮；其余位置默认复制。
+  if (event.target === save || event.target === saveAs || saveMenuInside(event.target)) return;
+  // 收藏按钮、分组菜单和新建分组输入框里的回车只归它们自己。
+  if (favoriteInside(event.target)) return;
   // 焦点在「圆角」开关上：普通回车只切换，修饰键不做副作用。
   if (event.target === copyRounded) {
     event.preventDefault();
-    if (!copyRounded.disabled && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-      rounded = !rounded; syncRounded();
-    }
+    if (!copyRounded.disabled && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) toggleRounded();
     return;
   }
   // 带修饰键的回车不是“确认复制”：Ctrl/⌘+Enter 是聊天里发消息的手势，Shift+Enter 是换行，
@@ -1093,14 +1792,14 @@ document.addEventListener('keydown', event => {
   commit('copy');
 });
 save.addEventListener('click', () => commit('save-quick'));
-saveAs.addEventListener('click', () => commit('save'));
+saveAs.addEventListener('click', () => { closeSaveMenu(false); return commit('save'); });
 copy.addEventListener('click', () => commit('copy'));
-copyRounded.addEventListener('click', () => { rounded = !rounded; syncRounded(); });
+copyRounded.addEventListener('click', toggleRounded);
 recordGif.addEventListener('click', startRecording);
 recordVideo?.addEventListener('click', startVideoRecording);
 
 document.addEventListener('wheel', async event => {
-  if (exitPending || editLocked()) return;
+  if (exitPending || editLocked() || reboxConfirmOpen) return;
   if (editorDocument && viewer.hidden) { event.preventDefault(); hint.textContent = '成图与编辑已保留 · 点击「编辑」查看或继续标注；重来请点「重新框选」'; return; }
   if (!viewer.hidden) {
     stopViewerDrag();
@@ -1115,7 +1814,7 @@ document.addEventListener('wheel', async event => {
   if (p.x < rect.x || p.x > rect.x + rect.width || p.y < rect.y || p.y > rect.y + rect.height) return;
   event.preventDefault();
   // 先看成图：视口比例变化可能让原框重算成跨屏，不能把完成图或未完整警告盖成跨屏提示。
-  if (longToken) { hint.textContent = longWarning ? `本次长图仅保留已接部分：${longWarning} · 保存或复制成功后退出；重来请点「重新框选」。` : '本次长图已完成 · 保存或复制成功后退出；重来请点「重新框选」。'; return; }
+  if (longToken) { hint.textContent = `${longWarning ? `仅保留已接部分：${longWarning} · ` : ''}点击放大 · 右键重框 · 保存或复制成功后退出`; return; }
   // 选框跨了屏或落进屏间空洞：合成图不是可滚动窗口，滚轮不接长图；静态保存/复制照常。
   if (crossScreenSelection()) { hint.textContent = CROSS_SCROLL_MESSAGE; return; }
   return startScrolling(p);
@@ -1134,7 +1833,7 @@ async function startRecording(event) {
   recording = true;
   committing = true;
   document.body.style.cursor = 'default';
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   updateActions();
   hint.textContent = '正在开启 GIF 录制…';
   try {
@@ -1149,7 +1848,7 @@ async function startRecording(event) {
     recording = false;
     committing = false;
     document.body.style.cursor = event ? cursors[hitTest(point(event))] : 'default';
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+    lockOutput(false);
     updateActions();
     hint.textContent = `GIF 录制未开始：${error.message}`;
   }
@@ -1168,7 +1867,7 @@ async function startVideoRecording(event) {
   recording = true;
   committing = true;
   document.body.style.cursor = 'default';
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = true;
+  lockOutput(true);
   updateActions();
   hint.textContent = '正在开启视频录制…';
   try {
@@ -1184,7 +1883,7 @@ async function startVideoRecording(event) {
     recording = false;
     committing = false;
     document.body.style.cursor = event ? cursors[hitTest(point(event))] : 'default';
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = editButton.disabled = false;
+    lockOutput(false);
     updateActions();
     const message = String(error?.message || '请重试').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
     hint.textContent = `视频录制未开始：${message}`;
@@ -1198,13 +1897,13 @@ async function startScrolling(p) {
   const epoch = ++scrollEpoch;
   document.body.style.cursor = 'default';
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = true;
+  lockOutput(true);
   updateActions();
   hint.textContent = '正在开启长截图，等选区界面收起后，鼠标放正文内用滚轮或 ↑↓ 滚动；用浮条或托盘完成。';
   try {
     const result = await window.selection.beginScroll({ ...rect });
     if(result?.canceled&&epoch===scrollEpoch){
-      committing=false;document.body.style.cursor=cursors[hitTest(p)];save.disabled=saveAs.disabled=copy.disabled=copyRounded.disabled=false;updateActions();
+      committing=false;document.body.style.cursor=cursors[hitTest(p)];lockOutput(false);updateActions();
       hint.textContent='已返回框选 · 可再试长截图';return;
     }
     if (!result?.started && epoch === scrollEpoch) throw new Error('长截图没有开始，请重试');
@@ -1212,7 +1911,7 @@ async function startScrolling(p) {
     if (epoch !== scrollEpoch) return;
     committing = false;
     document.body.style.cursor = cursors[hitTest(p)];
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
+    lockOutput(false);
     updateActions();
     diagnostic('worker-error', { errorName: error.name, errorMessage: error.message });
     hint.textContent = `长截图未开始：${error.message}`;
@@ -1221,27 +1920,30 @@ async function startScrolling(p) {
 // 屏幕重置或视口变化后，物理↔CSS 比例与控件位置都要重算。
 window.addEventListener?.('resize', () => {
   cancelSelectionGesture();
+  if (saveMenuOpen) placeSaveMenu();
   if (!desktopMode) return;
   remapDesktopScreens();
   syncLongCaptureState();
   if (rect && !toolbar.hidden) placeToolbar(); else placeDesktopChrome();
+  if (reboxConfirmOpen) placeReboxConfirm();
 });
 window.selection.onScrollComplete(async result => {
   const epoch = ++scrollEpoch;
   if (!result.ok) {
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
+    lockOutput(false);
     updateActions();
     hint.textContent = result.message;
     return;
   }
   committing = true;
-  save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = true;
+  lockOutput(true);
   updateActions();
   let errorCode = 'preview-layout';
   try {
     if (!rect) throw new Error('预览选区已失效');
     longToken = result.token;
+    resetFavorite();
     longWarning = result.warning || '';
     const report = window.__longDeco && window.__longDeco.width === result.width && window.__longDeco.height === result.height ? window.__longDeco : null;
     longDecorations = report && Array.isArray(report.decorations) ? report.decorations : [];
@@ -1274,10 +1976,10 @@ window.selection.onScrollComplete(async result => {
     if (!await window.selection.previewReady(result.token)) throw new Error('预览事务已失效');
     if (epoch !== scrollEpoch) return;
     committing = false;
-    save.disabled = saveAs.disabled = copy.disabled = copyRounded.disabled = false;
-    retake.hidden = false;
+    lockOutput(false);
+    retake.hidden = true;
     updateActions();
-    hint.textContent = `${result.width} × ${result.height} 像素 · ${result.warning ? `仅保留已接部分：${result.warning} · ` : ''}${thumbnailFailed ? '缩略图未能显示，点击查看原图；仍可保存或复制' : '长图已完成 · 点击图片放大查看'}${longDecorations.length ? ` · 试验检测：认出 ${longDecorations.length} 处固定装饰` : ''} · 尚未保存`;
+    hint.textContent = `${result.width} × ${result.height} 像素 · ${result.warning ? `仅保留已接部分：${result.warning} · ` : ''}点击放大 · 右键重框${thumbnailFailed ? ' · 缩略图未能显示，仍可保存或复制' : ''} · 尚未保存`;
     drawDecorations();
   } catch (error) {
     if (epoch !== scrollEpoch) return;

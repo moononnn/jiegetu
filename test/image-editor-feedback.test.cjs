@@ -5212,3 +5212,17 @@ test('成品标记不受预览缩放/开关影响，用户原文中的数字与�
   assert.equal(h.q('.ie-marker-layer').hidden, true);
   assert.deepEqual(await snapshot(), before, '源几何、编号、关系线、字号和线宽不随预览变化');
 });
+
+test('编辑器接受受限原图 URL：走原图 img 解码路径，不用 dataUrl；尺寸不符/非法地址会拒绝', async () => {
+  const h = harness();
+  const sourceUrl = '/_capture/editor/url-doc/source.png';
+  h.dom.document.images.set(sourceUrl, { width: 400, height: 300 });
+  await h.editor.open({ token: 'url-doc', width: 400, height: 300, sourceUrl });
+  assert.equal(h.root.hidden, false, 'URL 打开成功应进入编辑态');
+  assert.equal(h.editor.debug().preview, false);
+
+  await assert.rejects(h.editor.open({ token: 'url-bad', width: 401, height: 300, sourceUrl }), /图片尺寸与来源声明不符/);
+  await assert.rejects(h.editor.open({ token: 'url-evil', width: 400, height: 300, sourceUrl: 'https://example.com/a.png' }), /新图片需要有效 dataUrl/);
+  // 路由 404/失效时 img 解码失败，不能假装打开成功。
+  await assert.rejects(h.editor.open({ token: 'url-404', width: 400, height: 300, sourceUrl: '/_capture/editor/expired/source.png' }), /decode 失败/);
+});

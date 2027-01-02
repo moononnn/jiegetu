@@ -1,0 +1,114 @@
+/* 截个图 · 共享视觉基础（浅色令牌 + 复用样式）。深色镜像统一写在 theme.css 的 prefers-color-scheme: dark 里。
+   接入方式：页面先引入本文件，再引入自己的样式表（最后 theme.css），并在 <body data-ui="…"> 显式声明接入。
+   没写 data-ui 的页面（剪贴板、编辑器、录制、一摞、长截图浮条等）完全不受影响，后续批次逐页迁移。
+   约定：
+   - 页面自己的样式表只保留几何与特例，颜色、圆角、字重、图标线宽都取这里的令牌；
+   - 圆角按层次：14 面板/卡片 → 10 按钮/输入/弹层 → 8 行/键帽/分段/选中块；只有开关轨道这类天生圆形的才用全圆；
+   - 配色：奶白纸面 --ui-paper、墨绿字 --ui-ink、薄荷选中 --ui-selected / --ui-mint-soft、主行动 --ui-primary；
+   - 只用静态 CSS 变量与小的过渡，不写脚本、不加常驻层与滤镜，热路径没有新的内存或动画开销。 */
+:root {
+  /* 纸面与墨色 */
+  --ui-paper: #fbf8f2;
+  --ui-card: #fffdf8;
+  --ui-ink: #2f3a34;
+  --ui-ink-soft: #6d7d73;
+  --ui-ink-faint: #8b998f;
+  /* 薄荷：主行动、选中、悬停 */
+  --ui-mint: #4f8f77;
+  --ui-selected-ink: #3f7561;
+  --ui-mint-soft: #eaf2ec;
+  --ui-selected: linear-gradient(180deg, #eaf5ef 0%, #ddeee5 100%);
+  --ui-selected-hover: linear-gradient(180deg, #e3f2ea 0%, #d6ebe0 100%);
+  --ui-selected-ring: rgba(79, 143, 119, .18);
+  --ui-primary: linear-gradient(180deg, #5b9f87 0%, #4b8d74 100%);
+  --ui-primary-hover: linear-gradient(180deg, #62a78e 0%, #50937a 100%);
+  --ui-primary-active: linear-gradient(180deg, #529179 0%, #43806c 100%);
+  --ui-on-primary: #fffdf8;
+  --ui-hover: #ebefe7;
+  /* 细线、警示、焦点与滚动条 */
+  --ui-line: #e3dccd;
+  --ui-line-soft: #efe9dd;
+  --ui-line-strong: #d6cbb8;
+  --ui-warn: #b45f74;
+  --ui-warn-soft: #f8e9ed;
+  --ui-accent: #d98aa0;
+  --ui-focus: #3f7561;
+  --ui-switch-off: #c3c1b2;
+  --ui-switch-hover: #aeb3a3;
+  --ui-checked-hover: #2f5d4c;
+  --ui-knob: #fffdf8;
+  --ui-scroll: #cfe0d6;
+  /* 圆角层次：面板 → 按钮/弹层 → 行/键帽/选中块 */
+  --ui-r-1: 14px;
+  --ui-r-2: 10px;
+  --ui-r-3: 8px;
+  --ui-r-full: 999px;
+  /* 间距刻度 */
+  --ui-sp-1: 4px;
+  --ui-sp-2: 6px;
+  --ui-sp-3: 8px;
+  --ui-sp-4: 12px;
+  --ui-sp-5: 16px;
+  --ui-sp-6: 22px;
+  /* 字重与字体 */
+  --ui-fw-1: 400;
+  --ui-fw-2: 500;
+  --ui-fw-3: 600;
+  --ui-font: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --ui-font-mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  /* 线性图标：统一圆头圆角与 1.6 线宽，尺寸按层次取 18 / 16 / 14 */
+  --ui-icon: 18px;
+  --ui-icon-sm: 16px;
+  --ui-icon-xs: 14px;
+  --ui-stroke: 1.6;
+  /* 阴影、高光与动效（只照亮小控件，不做大面积模糊） */
+  --ui-shadow-1: 0 1px 2px rgba(47, 58, 52, .06);
+  --ui-shadow-2: 0 14px 30px -18px rgba(47, 58, 52, .32), 0 3px 8px -4px rgba(47, 58, 52, .1);
+  --ui-shadow-hero: 0 6px 18px rgba(62, 84, 52, .22);
+  --ui-sheen: rgba(255, 255, 255, .22);
+  --ui-knob-shadow: 0 1px 3px rgba(47, 58, 52, .25);
+  --ui-ease: cubic-bezier(.23, 1, .32, 1);
+  --ui-fast: 140ms;
+}
+
+/* —— 基础层：接入页面共用线性图标与键盘焦点环（:where 零特异性，页面自己的规则优先） —— */
+:where([data-ui]) svg { fill: none; stroke: currentColor; stroke-width: var(--ui-stroke); stroke-linecap: round; stroke-linejoin: round; }
+:where([data-ui] :is(button, summary, kbd, a)):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+
+/* —— 主按钮：薄荷实心 + 顶部高光（与选区工具条「复制」同一套梯度）；深色镜像成浅绿底深绿字 —— */
+[data-ui] .primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--ui-sp-2);
+  border: 1px solid transparent; border-radius: var(--ui-r-2);
+  background: var(--ui-primary); color: var(--ui-on-primary);
+  font-weight: var(--ui-fw-3); letter-spacing: .01em;
+  box-shadow: inset 0 1px 0 var(--ui-sheen), 0 5px 14px -8px rgba(79, 143, 119, .55);
+  transition: background var(--ui-fast) var(--ui-ease), box-shadow var(--ui-fast) var(--ui-ease);
+}
+[data-ui] .primary:hover:not(:disabled) { background: var(--ui-primary-hover); }
+[data-ui] .primary:active:not(:disabled) { background: var(--ui-primary-active); }
+[data-ui] .primary:disabled { opacity: .5; box-shadow: none; }
+
+/* —— 开关：42×24 轨道 + 18 圆钮；关是灰轨，开是深薄荷，钮色跟纸面走 —— */
+[data-ui] .switch {
+  appearance: none; position: relative; display: block; flex: 0 0 42px;
+  width: 42px; height: 24px; min-width: 42px; min-height: 24px; margin: 0; padding: 0;
+  border: 0; border-radius: var(--ui-r-full); background: var(--ui-switch-off);
+  box-shadow: none; vertical-align: middle;
+  transition: background var(--ui-fast) var(--ui-ease);
+}
+[data-ui] .switch::before, [data-ui] .switch::after { content: none; }
+[data-ui] .switch > span {
+  position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--ui-knob); box-shadow: 0 1px 3px var(--ui-knob-shadow); pointer-events: none;
+  transform: translateX(0); transition: transform 160ms var(--ui-ease);
+}
+[data-ui] .switch[aria-checked='true'] { background: var(--ui-focus); }
+[data-ui] .switch[aria-checked='true'] > span { transform: translateX(18px); }
+[data-ui] .switch:hover:not(:disabled), [data-ui] .switch:active:not(:disabled) { background: var(--ui-switch-hover); }
+[data-ui] .switch[aria-checked='true']:hover:not(:disabled),
+[data-ui] .switch[aria-checked='true']:active:not(:disabled) { background: var(--ui-checked-hover); }
+[data-ui] .switch:disabled { opacity: .45; }
+[data-ui] .switch:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
+
+/* —— 页面级排版基线：接入页面统一字体栈（字号与行高仍由各页自己定） —— */
+:where(body[data-ui]) { font-family: var(--ui-font); }

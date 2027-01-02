@@ -196,14 +196,10 @@ func (s *webShell) openEditorWindow(doc *editorDoc) error {
 	return nil
 }
 
-// sendEditorOpen 把文档交出去：宽高、物理矩形、默认圆角与整图 data URL。
+// sendEditorOpen 把文档交出去：宽高、物理矩形、默认圆角与受限的取原图地址。
+// 事件不再携带整图 PNG/base64；编辑页按需从 /_capture/editor/<token>/source.rgba 取原始像素。
 func (s *webShell) sendEditorOpen(doc *editorDoc) {
-	if doc == nil || doc.win == nil {
-		return
-	}
-	buf := &bytes.Buffer{}
-	if err := png.Encode(buf, doc.source); err != nil {
-		s.setStatus("编辑原图编码失败："+err.Error(), true)
+	if doc == nil || doc.win == nil || doc.source == nil {
 		return
 	}
 	payload := editorOpenPayload{
@@ -212,7 +208,7 @@ func (s *webShell) sendEditorOpen(doc *editorDoc) {
 		Height:         doc.source.Bounds().Dy(),
 		Rect:           rectToFrameRect(doc.rect),
 		RoundedDefault: doc.rounded,
-		DataURL:        "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()),
+		SourceURL:      editorSourceURL(doc.token),
 		Warning:        doc.warning,
 	}
 	if doc.stashItemID > 0 {
@@ -227,7 +223,7 @@ type editorOpenPayload struct {
 	Height         int       `json:"height"`
 	Rect           frameRect `json:"rect"`
 	RoundedDefault bool      `json:"roundedDefault"`
-	DataURL        string    `json:"dataUrl"`
+	SourceURL      string    `json:"sourceUrl"`
 	Warning        string    `json:"warning"`
 	Mode           string    `json:"mode,omitempty"`
 }
@@ -411,7 +407,7 @@ func (svc *editorService) Commit(action string, edited map[string]any) (commitRe
 	if action != "save" && action != "save-quick" {
 		return commitResult{}, errors.New("请选择保存或复制")
 	}
-	path, canceled, err := shell.saveImage(img, action == "save")
+	path, canceled, copyErr, err := shell.saveImageAndCopy(img, action == "save")
 	if err != nil {
 		return commitResult{OK: false, Message: "保存失败：" + err.Error()}, nil
 	}
@@ -419,7 +415,6 @@ func (svc *editorService) Commit(action string, edited map[string]any) (commitRe
 		return commitResult{Canceled: true, Message: "已取消保存，编辑保留，可重新保存或复制"}, nil
 	}
 	shell.lastFile = path
-	copyErr := shell.copyImageToClipboard(img)
 	shell.closeEditor("saved")
 	shell.closeSelection("saved")
 	message := "已保存到 " + path

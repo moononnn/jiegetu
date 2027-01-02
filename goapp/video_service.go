@@ -125,6 +125,10 @@ type videoSession struct {
 
 	mu     sync.Mutex
 	closed bool
+	// barProtected 记浮条已设过 WDA_EXCLUDEFROMCAPTURE（只单向补，不撤）。
+	barProtected bool
+	// barWatchOff 是浮条移位/缩放监听的解绑函数；交接给剪辑或收尾时摘掉。
+	barWatchOff []func()
 }
 
 // videoRecordingResult 是一轮录制交上来的原片与格式，保存与剪辑都从这份字节走。
@@ -286,28 +290,11 @@ func (s *webShell) openVideoWindows(session *videoSession) error {
 
 // openVideoIndicator 建浮条窗：停在选区所在屏幕、工作区底部，尽量不挡画面。
 func (s *webShell) openVideoIndicator(session *videoSession) (*mygo.Window, error) {
-	x, y, scale := videoBarPlacement(session.rect, videoBarWidth, videoBarHeight)
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "截个图 · 录制",
-		Width:           videoBarWidth,
-		Height:          videoBarHeight,
-		X:               x,
-		Y:               y,
-		UseContentSize:  true,
-		Frameless:       true,
-		AlwaysOnTop:     true,
-		SkipTaskbar:     true,
-		BackgroundColor: "light-dark(#fbf8f2, #17231f)",
-		URL:             "/renderer/video-indicator.html",
-		Page: mygo.PageOptions{
-			PreloadScript: videoRegionPreload + "\n" + webVideoPreloadScript,
-			DevTools:      mygo.DevToolsEnabled,
-		},
-	})
+	x, y, _ := videoBarPlacement(session.rect, videoBarWidth, videoBarHeight)
+	win := mygo.NewWindow(videoIndicatorWindowOptions(x, y))
 	if win == nil {
 		return nil, errors.New("录制浮条创建失败")
 	}
-	_ = scale
 	win.Page().SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		session.mu.Lock()
 		defer session.mu.Unlock()
@@ -330,12 +317,41 @@ func (s *webShell) openVideoIndicator(session *videoSession) (*mygo.Window, erro
 	return win, nil
 }
 
-// 浮条尺寸（DIP）。
+// videoBarWidth/videoBarHeight/videoBarGap 是浮条尺寸与间隙（DIP）。
 const (
 	videoBarWidth  = 520
 	videoBarHeight = 52
 	videoBarGap    = 8
 )
+
+// videoIndicatorWindowOptions 是录制浮条窗的创建选项：尺寸、样式与置顶照旧，
+// 只禁移动/缩放/最大化（并关阴影）把它固定住，不被人或误操作拖进采集区；
+// 关阴影后视觉像素不出 GetWindowRect，安全间隙只需极小余量。
+func videoIndicatorWindowOptions(x, y int) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:             "截个图 · 录制",
+		Width:             videoBarWidth,
+		Height:            videoBarHeight,
+		X:                 x,
+		Y:                 y,
+		UseContentSize:    true,
+		Frameless:         true,
+		AlwaysOnTop:       true,
+		SkipTaskbar:       true,
+		DisableMove:       true,
+		DisableResize:     true,
+		DisableMinimize:   true,
+		DisableMaximize:   true,
+		DisableFullScreen: true,
+		DisableShadow:     true,
+		BackgroundColor:   "light-dark(#fbf8f2, #17231f)",
+		URL:               "/renderer/video-indicator.html",
+		Page: mygo.PageOptions{
+			PreloadScript: videoRegionPreload + "\n" + webVideoPreloadScript,
+			DevTools:      mygo.DevToolsEnabled,
+		},
+	}
+}
 
 // videoBarPlacement 算出浮条位置（DIP）：贴着选区外放，优先在选区正下方且左缘对齐，
 // 放不下再依次试上方、右侧、左侧，最后夹进工作区；不把浮条甩到屏幕中间去。
@@ -345,6 +361,12 @@ func videoBarPlacement(selection frameRect, width, height int) (int, int, float6
 	if err != nil || work.Empty() {
 		return 0, 0, 1
 	}
+	return videoBarPlacementIn(work, owner, width, height, scale)
+}
+
+// videoBarPlacementIn 是 videoBarPlacement 的纯几何版（工作区/选区为物理像素，返回 DIP）。
+// 放不进工作区或选区外无位置时退回底部居中（会压在选区上，但至少能操作）。
+func videoBarPlacementIn(work, owner image.Rectangle, width, height int, scale float64) (int, int, float64) {
 	if scale <= 0 {
 		scale = 1
 	}
@@ -365,9 +387,14 @@ func videoBarPlacement(selection frameRect, width, height int) (int, int, float6
 }
 
 // placeVideoBar 在选区外找浮条位置：下、上、右、左依次试，下方与上方都与选区左缘对齐。
+// 先选满足完整 gap 的候选，都没才退回只需不重叠的候选：clamp 可能把下方挤到只剩 0~1px
+// 的缝，而上方明明很宽裕，优先满足间隙可避免白白触发 WDA 保护。
 func placeVideoBar(work, owner image.Rectangle, barW, barH, gap int) (image.Rectangle, bool) {
 	if barW <= 0 || barH <= 0 || barW > work.Dx() || barH > work.Dy() {
 		return image.Rectangle{}, false
+	}
+	if gap < 0 {
+		gap = 0
 	}
 	clamp := func(value, low, high int) int { return min(max(value, low), high) }
 	candidates := [][2]int{
@@ -376,11 +403,17 @@ func placeVideoBar(work, owner image.Rectangle, barW, barH, gap int) (image.Rect
 		{owner.Max.X + gap, owner.Min.Y},
 		{owner.Min.X - barW - gap, owner.Min.Y},
 	}
-	for _, c := range candidates {
-		x := clamp(c[0], work.Min.X, work.Max.X-barW)
-		y := clamp(c[1], work.Min.Y, work.Max.Y-barH)
-		bar := image.Rect(x, y, x+barW, y+barH)
-		if bar.In(work) && !bar.Overlaps(owner) {
+	for _, requireGap := range []bool{true, false} {
+		for _, c := range candidates {
+			x := clamp(c[0], work.Min.X, work.Max.X-barW)
+			y := clamp(c[1], work.Min.Y, work.Max.Y-barH)
+			bar := image.Rect(x, y, x+barW, y+barH)
+			if !bar.In(work) || bar.Overlaps(owner) {
+				continue
+			}
+			if requireGap && bar.Overlaps(owner.Inset(-gap)) {
+				continue
+			}
 			return bar, true
 		}
 	}
@@ -848,8 +881,8 @@ func (s *webShell) startVideoRecording(session *videoSession) error {
 	// 顺带不会有 WebView2 的「正在共享屏幕」提示窗。
 	native := true
 	_ = screens
-	if session.indicatorWin == nil || excludeVideoOverlayFromCapture(session.indicatorWin.NativeHandle()) != nil {
-		return errors.New("无法确认录制浮条不会入镜，录制未开始")
+	if err := s.prepareVideoBarGuard(session, session.indicatorWin); err != nil {
+		return err
 	}
 	// 录制页就是实际点了「开始」的浮条页；备录时的 16×16 小窗不再需要。
 	previous := win
@@ -890,6 +923,7 @@ func (s *webShell) startVideoRecording(session *videoSession) error {
 	if err != nil || started != true {
 		return errors.New("录制页尚未就绪，请关闭后重试")
 	}
+	s.watchVideoBarBounds(session, win)
 	return nil
 }
 
@@ -956,6 +990,7 @@ func (s *webShell) handoffVideoToEditor(session *videoSession) {
 	if s.video != session || s.videoEditor == nil || s.videoEditor.owner != session {
 		return
 	}
+	s.unwatchVideoBarBounds(session)
 	s.video = nil
 	session.mu.Lock()
 	recorder, indicator := session.recorderWin, session.indicatorWin
@@ -985,6 +1020,7 @@ func (s *webShell) finishVideo(reason string, message string) {
 		return
 	}
 	s.video = nil
+	s.unwatchVideoBarBounds(session)
 	session.mu.Lock()
 	closed := session.closed
 	session.closed = true

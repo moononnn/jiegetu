@@ -9,9 +9,9 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// selectionBridgeMethodCount 是桥要转发的导出方法数（selectionService 现有 25 个）。
+// selectionBridgeMethodCount 是桥要转发的导出方法数（selectionService 现有 30 个）。
 // 服务新增方法而桥没跟上时，方法集比对会先报出来；这个数只是把「少了哪个」说清楚。
-const selectionBridgeMethodCount = 25
+const selectionBridgeMethodCount = 30
 
 // TestSelectionBridgeMethodSet 比对桥与服务的导出方法集：
 // 名字一致、桥多一个 context.Context 首参数、其余参数与返回值原样不变。

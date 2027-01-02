@@ -1,23 +1,12 @@
-/* 首次运行引导页：配色与排版跟设置页同一套变量，不做第二套长相。 */
-:root {
-  color-scheme: light;
-  --paper: #fbf8f2;
-  --ink: #2f3a34;
-  --muted: #6d7d73;
-  --mint: #4f8f77;
-  --soft: #eaf2ec;
-  --line: #e3dccd;
-  --surface: #fffdf8;
-  --hover: #f4efe4;
-  --focus: #3f7561;
-  --switch-off: #c3c1b2;
-  --checked-hover: #2f5d4c;
-  --font-body: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
-  --radius-control: 6px;
-}
+/* 首次运行引导页：令牌、主按钮与开关配方在 ui.css，深色镜像在 theme.css（body[data-ui='welcome']）。 */
+:root { color-scheme: light; }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
+  --paper: var(--ui-paper); --ink: var(--ui-ink); --muted: var(--ui-ink-soft); --mint: var(--ui-mint);
+  --soft: var(--ui-mint-soft); --line: var(--ui-line); --surface: var(--ui-card); --hover: var(--ui-hover);
+  --focus: var(--ui-focus); --checked-hover: var(--ui-checked-hover);
+  --font-body: var(--ui-font); --radius-control: var(--ui-r-2);
   display: grid;
   grid-template-rows: 44px minmax(0, 1fr) auto;
   margin: 0; overflow: hidden;
@@ -25,23 +14,26 @@ body {
   font: 13px/1.55 var(--font-body);
 }
 h1, h2, p { margin: 0; }
-svg { display: block; width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+svg { display: block; width: var(--ui-icon-sm); height: var(--ui-icon-sm); flex: none; }
 button { color: inherit; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 
 .titlebar {
   display: flex; align-items: center; justify-content: space-between;
   height: 44px; padding-left: 18px; user-select: none;
   -webkit-app-region: drag; app-region: drag;
 }
-.titlebar h1 { display: flex; align-items: center; gap: 8px; font: 600 15px/1.4 var(--font-body); pointer-events: none; }
+.titlebar h1 { display: flex; align-items: center; gap: 8px; font: 600 15px/1.4 var(--ui-font); pointer-events: none; }
 .app-icon { width: 18px; height: 18px; }
 .window-button {
   display: grid; place-items: center; width: 46px; height: 44px; margin: 0; padding: 0;
   border: 0; background: transparent; color: var(--muted);
   -webkit-app-region: no-drag; app-region: no-drag;
 }
-.window-button:active { background: var(--line); }
+.window-button:hover { background: var(--ui-hover); color: var(--ui-ink); }
+/* 关闭叉悬停用警示色（与设置窗 #window-close 同一口径），平时保持安静。 */
+#close.window-button:hover:not(:disabled) { background: var(--ui-warn-soft); color: var(--ui-warn); }
+.window-button:active { background: var(--ui-line); }
 
 .body {
   display: flex; flex-direction: column; align-items: center;
@@ -49,19 +41,20 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 }
 .hero {
   width: 84px; height: 84px; border-radius: 20px; margin-bottom: 16px;
-  box-shadow: 0 6px 18px rgba(62, 84, 52, .22);
+  box-shadow: var(--ui-shadow-hero);
 }
 h2 { font-size: 20px; font-weight: 600; letter-spacing: .01em; }
 .lede { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 kbd {
   display: inline-block; min-width: 26px; padding: 1px 6px; margin: 0 1px;
-  border: 1px solid var(--line); border-radius: 5px; background: var(--surface);
-  font: 600 11.5px/1.5 var(--font-body); color: var(--ink);
+  border: 1px solid var(--ui-line); border-radius: var(--ui-r-3); background: var(--ui-card);
+  font: 600 11.5px/1.5 var(--ui-font-mono); color: var(--ui-ink);
 }
 
 .options {
   width: 100%; margin-top: 22px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  border: 1px solid var(--ui-line); border-radius: var(--ui-r-1); background: var(--ui-card);
+  box-shadow: var(--ui-shadow-1);
   overflow: hidden;
 }
 .option {
@@ -70,53 +63,11 @@ kbd {
 }
 /* display:flex 会盖过 hidden 属性自带的 display:none，这里显式补上。 */
 .option[hidden] { display: none; }
-.option + .option { border-top: 1px solid var(--line); }
+.option + .option { border-top: 1px solid var(--ui-line); }
 .option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .option-title { font-size: 13px; font-weight: 600; }
-.option-note { font-size: 11.5px; color: var(--muted); }
+.option-note { font-size: 11.5px; color: var(--ui-ink-soft); }
 
-/* 开关：跟设置页一样是一条圆角胶囊，开是深绿、关是灰。 */
-.switch {
-  position: relative; flex: none;
-  width: 42px; height: 24px; padding: 0; border: 0; border-radius: 999px;
-  background: var(--switch-off); transition: background .18s cubic-bezier(.23, 1, .32, 1);
-}
-.switch .knob {
-  position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
-  background: var(--surface); box-shadow: 0 1px 3px rgba(47, 58, 52, .25);
-  transition: transform .18s cubic-bezier(.23, 1, .32, 1);
-}
-.switch[aria-checked='true'] { background: var(--focus); }
-.switch[aria-checked='true'] .knob { transform: translateX(18px); }
-.switch:active .knob { transform: scale(.94); }
-.switch[aria-checked='true']:active .knob { transform: translateX(18px) scale(.94); }
-
-.hint { margin-top: 14px; font-size: 11.5px; color: var(--muted); }
-
+/* 开关（.switch）与主按钮（.primary）的配色/圆角在 ui.css，这里只留尺寸与位置。 */
 .foot { padding: 18px 34px 22px; }
-.primary {
-  width: 100%; min-height: 38px; border: 0; border-radius: var(--radius-control);
-  background: var(--mint); color: var(--surface); font-weight: 600;
-}
-.primary:active { background: var(--checked-hover); }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --paper: #17231f;
-    --ink: #e0eee5;
-    --muted: #acbfb4;
-    --mint: #7cc3a1;
-    --soft: #26362f;
-    --line: #405d4e;
-    --surface: #202f29;
-    --hover: #30483d;
-    --focus: #9ed3b6;
-    --switch-off: #4a6156;
-    --checked-hover: #2b4038;
-  }
-  .hero { box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
-  .switch .knob { box-shadow: 0 1px 3px rgba(0, 0, 0, .35); }
-  .primary:active { color: #e0eee5; }
-}
-
+.primary { width: 100%; min-height: 38px; }

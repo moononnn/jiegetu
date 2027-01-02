@@ -45,8 +45,9 @@ function harness({ media, configGate, configError = false, diagnostic = false, f
   let pixels = view(seedOffset), now = 0, interval, output, sampleError, matcher, captureReads = 0, renderingResult = false;
   const alarms = [], renders = [], encoded = [], samples = [];
   class Worker {
-    constructor() { renderingResult = false; matcher = this; this.held = []; this.frames = 0; this.processed = 0; this.paused = matcherPaused; this.holdNext = false; this.holdFinish = false; this.errorNext = undefined; }
+    constructor() { renderingResult = false; matcher = this; this.held = []; this.frames = 0; this.processed = 0; this.paused = matcherPaused; this.holdNext = false; this.holdFinish = false; this.errorNext = undefined; this.sent = []; }
     postMessage(packet, transfer = []) {
+      this.sent.push(packet?.type);
       const copy = structuredClone(packet, { transfer });
       if (copy.type === 'frame') { this.frames++; if (this.paused || this.holdNext) { this.holdNext = false; this.held.push(copy); return; } }
       this.process(copy);
@@ -103,12 +104,22 @@ function harness({ media, configGate, configError = false, diagnostic = false, f
     traces.push({ event, fields }); return Promise.resolve(true);
   };
   class Canvas {
-    constructor(w, h) { this.width = w; this.height = h; }
+    constructor(w, h) { this.width = w; this.height = h; this.pixels = null; }
     getContext() {
       let input;
       return { drawImage(value) { input = value; },
         getImageData: () => { if (input === video && sampleError) throw new Error(sampleError); if (input === video) captureReads++; return { data: input === video ? pixels.slice() : staleSeed ? new Uint8ClampedArray(width * height * 4).fill(127) : view(0) }; },
-        putImageData: data => { this.image = data; if (data.width === width && data.height >= height) { renders.push(data); if (renderingResult) output = data; } } };
+        putImageData: (data, dx = 0, dy = 0) => {
+          // 画到本 canvas 的像素缓冲上：既支持一次性整张输出，也支持检查点分段恢复的多次写入。
+          if (!this.pixels) this.pixels = new Uint8ClampedArray(this.width * this.height * 4);
+          const src = data.data || data, rowBytes = data.width * 4;
+          for (let y = 0; y < data.height && dy + y < this.height; y++) {
+            const cols = Math.max(0, Math.min(data.width, this.width - dx));
+            if (cols > 0) this.pixels.set(src.subarray(y * rowBytes, y * rowBytes + cols * 4), ((dy + y) * this.width + dx) * 4);
+          }
+          this.image = { width: this.width, height: this.height, data: this.pixels };
+          if (data.width === width && data.height >= height) { renders.push(data); if (renderingResult) output = this.image; }
+        } };
     }
     async convertToBlob() { encoded.push(this.image); if (encodeGate) await encodeGate.promise; return new Blob(['fake-png'], { type: 'image/png' }); }
   }
@@ -913,6 +924,32 @@ test('队列按年龄收敛：超过2500ms的旧帧被丢弃，完成仍需排�
   assert.equal(h.getOutput().height, 180);
   assert.deepEqual(h.getOutput().data, h.expected(180));
 });
+test('原生自动模式计算暂停时突发采样：队列优先淘汰密集冗余帧，排空后整图逐字节一致', async () => {
+  const h = harness({ native: true, autoMode: true, matcherPaused: true, diagnostic: true });
+  await h.window.startScrollCapture();
+  for (let i = 1; i <= 32; i++) {
+    h.sample(i * 15, i * 40);
+    await tick();
+  }
+  assert.equal(h.captureReads(), 33, '种子帧 + 32 帧原生采样');
+  assert.equal(h.getMatcher().frames, 1, '暂停时只允许一帧在途');
+  assert.equal(h.traces.filter(row => row.event === 'sample').length, 0);
+  h.events.stop(h.config.token); await tick();
+  h.getMatcher().release(); await tick(); await tick();
+  assert.equal(h.results.length, 1);
+  assert.equal(h.results[0].warning, '');
+  assert.equal(h.getOutput().height, 600);
+  assert.deepEqual(h.getOutput().data, h.expected(600), '丢冗余帧不能割断相邻帧衔接，整图必须与原文档一致');
+  const frameBytes = h.config.pixels.width * h.config.pixels.height * 4;
+  const cap = Math.min(64 * 1024 * 1024, Math.max(16 * 1024 * 1024, frameBytes * 4));
+  const sampleRows = h.traces.filter(row => row.event === 'sample').map(row => row.fields);
+  assert.ok(sampleRows.length > 0);
+  assert.ok(sampleRows.every(row => row.queueFrames <= 24 && row.queueBytes <= cap));
+  assert.ok(sampleRows.some(row => row.queueDropped > 0), '确实发生了队列淘汰');
+  const finish = h.traces.find(row => row.event === 'worker-finishing');
+  assert.ok(finish.fields.queueDropped >= 7, '32 帧突发超出 24 帧上限，应淘汰掉多余帧');
+});
+
 test('高帧频同一提示：纯视口进度按60ms更新，不等250ms窗口，也不在60ms内重复发', async () => {
   const h = harness({ preview: false }); await h.window.startScrollCapture(); await tick();
   h.sample(20, 100); await tick();
@@ -951,4 +988,104 @@ test('旧legacy路径没有完整预览时，底部参照仍随帧更新', async
   assert.ok(h.progress.at(-1).reference);
   assert.equal(h.progress.at(-1).preview, undefined);
   h.events.abort(h.config.token);
+});
+
+// —— 检查点增量协议（主端分段存储/校验/恢复） ——
+function ckRows(width, fromRow, rows, blue) {
+  const rowBytes = width * 4, data = new Uint8ClampedArray(rows * rowBytes);
+  for (let y = 0; y < rows; y++) for (let x = 0; x < width; x++) {
+    const i = y * rowBytes + x * 4;
+    data[i] = (fromRow + y) % 256; data[i + 1] = x % 256; data[i + 2] = blue; data[i + 3] = 255;
+  }
+  return data;
+}
+function ckUpdate(height, checkpoint, extra = {}) {
+  return { autoEvidence: { analysisStage: 'ready', evidenceRevision: 0 }, checkpoint,
+    height, capturedHeight: height, capturedChunks: 2, chunks: 2, added: 20, capturedAdded: 20, complete: true,
+    result: { kind: 'forward', auto: true, content: { top: 0, bottom: 120 } }, ...extra };
+}
+
+test('分段增量检查点：主端只追加新行+替换页尾，不复制旧前缀、不藏旧页尾（底层缓冲账目）', async () => {
+  const width = 100, foot = 20;
+  const fullBody = ckRows(width, 0, 140, 77), fullFooter = ckRows(width, 140, 20, 77);
+  const deltaBody = ckRows(width, 140, 20, 77), deltaFooter = ckRows(width, 160, 20, 77);
+  const replace = packet => {
+    if (packet.id === 1) return ckUpdate(160, { kind: 'full', seq: 1, width, height: 160, bodyRows: 140, footerRows: foot, footerHeight: foot, evidenceRevision: 0, body: fullBody, footer: fullFooter });
+    if (packet.id === 2) return ckUpdate(180, { kind: 'delta', seq: 2, baseSeq: 1, baseHeight: 160, width, height: 180,
+      fromRow: 140, footerRows: foot, bodyRows: 20, rows: 40, evidenceRevision: 0, body: deltaBody, footer: deltaFooter });
+    return ckUpdate(180, { kind: 'delta', seq: 3, baseSeq: 2, baseHeight: 180, width, height: 200,
+      fromRow: 160, footerRows: foot, bodyRows: 20, rows: 40, evidenceRevision: 0, body: ckRows(width, 160, 20, 77), footer: ckRows(width, 180, 20, 77) });
+  };
+  const h = harness({ autoMode: true, preview: false, sampleReplace: replace });
+  await h.window.startScrollCapture();
+  h.sample(0, 100); await tick(); h.sample(0, 200); await tick();
+  const worker = h.getMatcher(); worker.holdNext = true; h.sample(0, 300);
+  h.alarms.at(-1)(); await tick();
+  assert.equal(h.results.length, 1); assert.equal(h.results[0].recovered, true);
+  assert.equal(worker.sent.filter(type => type === 'checkpoint-ack').length, 2, '主端对采用的两份检查点各回一次 ack');
+  assert.equal(worker.sent.filter(type => type === 'checkpoint-reject').length, 0);
+  assert.equal(h.encoded.at(-1).height, 180, '恢复高度应为最后采用的增量档');
+  assert.deepEqual(h.encoded.at(-1).data, ckRows(width, 0, 180, 77), '分段采用后按段画布应与完整拼法逐像素一致');
+});
+
+test('分段增量检查点：错基底/旧合并 delta/旧包被拒，保留上一份有效检查点恢复', async () => {
+  const width = 100;
+  const fullData = ckRows(width, 0, 160, 41);
+  const replace = packet => {
+    if (packet.id === 1) return ckUpdate(160, { kind: 'full', seq: 1, width, height: 160, bodyRows: 160, footerRows: 0, footerHeight: 0, evidenceRevision: 0, body: fullData, footer: null });
+    // 第二份：R1 旧合并格式（只有 data），不允许主端再 subarray 切出隐藏旧页尾→拒。
+    if (packet.id === 2) return ckUpdate(180, { kind: 'delta', seq: 2, baseSeq: 1, baseHeight: 160, width, height: 180,
+      fromRow: 160, footerRows: 0, rows: 20, evidenceRevision: 0, data: ckRows(width, 160, 20, 41) });
+    // 第三份：新分段格式但基底序号不对→拒。
+    if (packet.id === 3) return ckUpdate(180, { kind: 'delta', seq: 3, baseSeq: 99, baseHeight: 160, width, height: 180,
+      fromRow: 160, footerRows: 0, bodyRows: 20, rows: 20, evidenceRevision: 0, body: ckRows(width, 160, 20, 41), footer: null });
+    // 第四份：旧序号的旧格式完整包，乱序到达不能把当前检查点换回去。
+    return ckUpdate(160, { kind: 'full', seq: 1, width, height: 160, evidenceRevision: 0, data: ckRows(width, 0, 160, 99) });
+  };
+  const h = harness({ autoMode: true, preview: false, sampleReplace: replace });
+  await h.window.startScrollCapture();
+  h.sample(0, 100); await tick(); h.sample(0, 200); await tick(); h.sample(0, 250); await tick(); h.sample(0, 270); await tick();
+  const worker = h.getMatcher(); worker.holdNext = true; h.sample(0, 300);
+  h.alarms.at(-1)(); await tick();
+  assert.equal(worker.sent.filter(type => type === 'checkpoint-reject').length, 3, '旧合并 delta/错基底增量/旧包完整快照都应回 reject');
+  assert.equal(worker.sent.filter(type => type === 'checkpoint-ack').length, 1);
+  assert.equal(h.results.length, 1); assert.equal(h.results[0].recovered, true);
+  assert.equal(h.encoded.at(-1).height, 160);
+  assert.deepEqual(h.encoded.at(-1).data, fullData, '被拒后只能恢复上一份有效检查点');
+});
+
+test('分段增量检查点：新序号完整快照可重置（包括较矮高度），旧段不再保留', async () => {
+  const width = 100;
+  const first = ckRows(width, 0, 160, 55);
+  const reset = ckRows(width, 0, 140, 88);
+  const replace = packet => packet.id === 1
+    ? ckUpdate(160, { kind: 'full', seq: 1, width, height: 160, bodyRows: 160, footerRows: 0, footerHeight: 0, evidenceRevision: 0, body: first, footer: null })
+    : ckUpdate(140, { kind: 'full', seq: 5, width, height: 140, bodyRows: 140, footerRows: 0, footerHeight: 0, evidenceRevision: 0, body: reset, footer: null });
+  const h = harness({ autoMode: true, preview: false, sampleReplace: replace });
+  await h.window.startScrollCapture();
+  h.sample(0, 100); await tick(); h.sample(0, 200); await tick();
+  const worker = h.getMatcher(); worker.holdNext = true; h.sample(0, 300);
+  h.alarms.at(-1)(); await tick();
+  assert.equal(h.results[0].recovered, true);
+  assert.equal(h.encoded.at(-1).height, 140);
+  assert.deepEqual(h.encoded.at(-1).data, reset, '重置后的恢复图只含新快照');
+});
+
+test('分段增量检查点：页尾 0 行（无尾）完整快照+增量直接持有精确缓冲，恢复逐像素正确', async () => {
+  const width = 100;
+  const fullBody = ckRows(width, 0, 160, 63);
+  const deltaBody = ckRows(width, 160, 20, 63);
+  const replace = packet => packet.id === 1
+    ? ckUpdate(160, { kind: 'full', seq: 1, width, height: 160, bodyRows: 160, footerRows: 0, footerHeight: 0, evidenceRevision: 0, body: fullBody, footer: null })
+    : ckUpdate(180, { kind: 'delta', seq: 2, baseSeq: 1, baseHeight: 160, width, height: 180, fromRow: 160,
+      footerRows: 0, bodyRows: 20, rows: 20, evidenceRevision: 0, body: deltaBody, footer: null });
+  const h = harness({ autoMode: true, preview: false, sampleReplace: replace });
+  await h.window.startScrollCapture();
+  h.sample(0, 100); await tick(); h.sample(0, 200); await tick();
+  const worker = h.getMatcher(); worker.holdNext = true; h.sample(0, 300);
+  h.alarms.at(-1)(); await tick();
+  assert.equal(h.results[0].recovered, true);
+  assert.equal(worker.sent.filter(type => type === 'checkpoint-ack').length, 2);
+  assert.equal(h.encoded.at(-1).height, 180);
+  assert.deepEqual(h.encoded.at(-1).data, ckRows(width, 0, 180, 63));
 });

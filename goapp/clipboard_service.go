@@ -77,6 +77,8 @@ type clipRow struct {
 	StashID    int64 `json:"stashId,omitempty"`
 	StashPos   int   `json:"stashPos,omitempty"`
 	StashCount int   `json:"stashCount,omitempty"`
+	// 这条收藏挂的自定义收藏分组；没收藏或没挂组就省略（默认分组不自带行）。
+	FavGroups []clipFavoriteRef `json:"favGroups,omitempty"`
 }
 
 // clipStashMember 是一摞里的成员（对应一条历史）；HistoryID 为 0 表示历史里已被删除。
@@ -282,8 +284,19 @@ func (s *webShell) clipboard() *clipboardService {
 	return newClipboardService(s)
 }
 
-// clipboardStoreDir 用预览配置的隔离目录，不碰日用那份真实剪贴板数据。
+// clipboardStoreDir 返回剪贴板历史的当前存放目录。
+// 日用版可在设置里把它改到别处；预览配置仍用隔离目录，不碰日用那份真实剪贴板数据。
 func (s *webShell) clipboardStoreDir() (string, error) {
+	if s.profile != nil && s.profile.file != "" && !isolateProfile {
+		if custom := strings.TrimSpace(s.profile.state.Clipboard.HistoryDir); custom != "" {
+			return custom, nil
+		}
+	}
+	return s.defaultClipboardStoreDir()
+}
+
+// defaultClipboardStoreDir 是没改过位置时的默认历史目录。
+func (s *webShell) defaultClipboardStoreDir() (string, error) {
 	if s.profile != nil && s.profile.file != "" {
 		return filepath.Join(filepath.Dir(s.profile.file), "clipboard"), nil
 	}
@@ -798,6 +811,11 @@ func (svc *clipboardService) getRow(ctx context.Context, id int64) (*clipRow, er
 	}
 	out := clipRowOf(row)
 	svc.decorateRow(&out)
+	if out.Favorite {
+		if groups := svc.favoriteGroupsForRows(ctx, []int64{id}); len(groups[id]) > 0 {
+			out.FavGroups = groups[id]
+		}
+	}
 	return &out, nil
 }
 
@@ -825,6 +843,15 @@ func (svc *clipboardService) List(payload map[string]any) (clipListResult, error
 	source, _ := clipString(payload["source"])
 	tag, _ := clipString(payload["tag"])
 	favorite, _ := clipBool(payload["favorite"])
+	// 收藏分组：0/缺省 = 全部，-1 = 默认分组，正数 = 某个自定义分组。
+	var favoriteGroup int64
+	if raw, ok := payload["group"]; ok && raw != nil {
+		value, valid := clipInt64(raw)
+		if !valid {
+			return clipListResult{}, errors.New("收藏分组筛选无效")
+		}
+		favoriteGroup = value
+	}
 	page, _ := clipInt64(payload["page"])
 	pageSize, _ := clipInt64(payload["pageSize"])
 	// 「一摞」分类不是历史单条，改查摞记录；开关关着就当作没有。
@@ -835,15 +862,20 @@ func (svc *clipboardService) List(payload map[string]any) (clipListResult, error
 		return svc.listStashes(context.Background(), query, int(page), int(pageSize))
 	}
 	result, err := st.ListTextHistory(context.Background(), store.ListFilter{
-		Query: query, Kind: kind, Source: source, Tag: tag, Favorite: favorite,
+		Query: query, Kind: kind, Source: source, Tag: tag, Favorite: favorite, FavoriteGroup: favoriteGroup,
 		Page: int(page), PageSize: int(pageSize),
 	})
 	if err != nil {
 		return clipListResult{}, err
 	}
-	index, _ := st.StashIndex(context.Background())
+	// 一摞关着、或这一页本来就空，不用扫库建索引。
 	stashOn := svc.clipboardSettings().StashEnabled
+	var index store.StashIndex
+	if stashOn && len(result.Rows) > 0 {
+		index, _ = st.StashIndex(context.Background())
+	}
 	rows := make([]clipRow, 0, len(result.Rows))
+	rowIDs := make([]int64, 0, len(result.Rows))
 	for i := range result.Rows {
 		row := clipRowOf(&result.Rows[i])
 		if _, ok := clipboard.GifFileOf(row.Files); ok {
@@ -858,7 +890,18 @@ func (svc *clipboardService) List(payload map[string]any) (clipListResult, error
 				row.StashID, row.StashPos, row.StashCount = ref.GroupID, ref.Pos, ref.Count
 			}
 		}
+		if row.Favorite {
+			rowIDs = append(rowIDs, row.ID)
+		}
 		rows = append(rows, row)
+	}
+	if len(rowIDs) > 0 {
+		groupsByRow := svc.favoriteGroupsForRows(context.Background(), rowIDs)
+		for i := range rows {
+			if refs := groupsByRow[rows[i].ID]; len(refs) > 0 {
+				rows[i].FavGroups = refs
+			}
+		}
 	}
 	return clipListResult{
 		Rows: rows, Total: result.Total, Page: result.Page,
@@ -879,10 +922,20 @@ func (svc *clipboardService) listStashes(ctx context.Context, query string, page
 	groups := make([]clipStashGroup, 0, len(res.Rows))
 	for _, g := range res.Rows {
 		view := clipStashGroup{ID: g.ID, CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt, Summary: g.Summary, Count: len(g.Members), Members: make([]clipStashMember, 0, len(g.Members))}
-		for _, m := range g.Members {
+		// 每个组整批查一次历史行（按组有界），语义同逐项：先指纹后内容键，缺失仍标已删除。
+		found, err := st.HistoryByAssetOrKeyBatch(ctx, g.Members)
+		if err != nil {
+			found = make([]*store.HistoryRow, len(g.Members))
+			for i, m := range g.Members {
+				if row, e := st.HistoryByAssetOrKey(ctx, m.Asset, m.Key); e == nil {
+					found[i] = row
+				}
+			}
+		}
+		for i, m := range g.Members {
 			mv := clipStashMember{Kind: m.Kind, Preview: m.Preview}
-			row, err := st.HistoryByAssetOrKey(ctx, m.Asset, m.Key)
-			if err == nil && row != nil {
+			row := found[i]
+			if row != nil {
 				mv.HistoryID = row.ID
 				mv.Kind = row.Kind
 				if row.Preview != "" {
@@ -1062,6 +1115,8 @@ func scaleClipPNG(data []byte, maxEdge, maxPixels int) ([]byte, error) {
 }
 
 // scaleClipImage 双线性缩放；缩略图很小，这个精度够用。
+// 取样按源图实际类型选路：标准类型直接取 NRGBAAt/RGBAAt 等值类型再 .RGBA()，不经过 color.Color 接口装箱；
+// 每通道数学、透明预乘、取整与通用 src.At(...).RGBA() 逐位一致，其它类型仍走通用路径。
 func scaleClipImage(src image.Image, width, height int) image.Image {
 	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
 	sb := src.Bounds()
@@ -1069,6 +1124,7 @@ func scaleClipImage(src image.Image, width, height int) image.Image {
 	if sw <= 0 || sh <= 0 {
 		return dst
 	}
+	sample := clipImageSampler(src)
 	for y := 0; y < height; y++ {
 		fy := (float64(y) + 0.5) * float64(sh) / float64(height)
 		y0 := int(math.Floor(fy))
@@ -1091,10 +1147,10 @@ func scaleClipImage(src image.Image, width, height int) image.Image {
 				x1 = sw - 1
 			}
 			wx := fx - float64(x0)
-			r00, g00, b00, a00 := src.At(sb.Min.X+x0, sb.Min.Y+y0).RGBA()
-			r10, g10, b10, a10 := src.At(sb.Min.X+x1, sb.Min.Y+y0).RGBA()
-			r01, g01, b01, a01 := src.At(sb.Min.X+x0, sb.Min.Y+y1).RGBA()
-			r11, g11, b11, a11 := src.At(sb.Min.X+x1, sb.Min.Y+y1).RGBA()
+			r00, g00, b00, a00 := sample(sb.Min.X+x0, sb.Min.Y+y0)
+			r10, g10, b10, a10 := sample(sb.Min.X+x1, sb.Min.Y+y0)
+			r01, g01, b01, a01 := sample(sb.Min.X+x0, sb.Min.Y+y1)
+			r11, g11, b11, a11 := sample(sb.Min.X+x1, sb.Min.Y+y1)
 			lerp := func(a, b, c, d uint32) uint8 {
 				top := float64(a)*(1-wx) + float64(b)*wx
 				bottom := float64(c)*(1-wx) + float64(d)*wx
@@ -1108,6 +1164,27 @@ func scaleClipImage(src image.Image, width, height int) image.Image {
 		}
 	}
 	return dst
+}
+
+// clipImageSampler 给标准图像类型（实际 PNG 解码产物 NRGBA/RGBA/Gray 及各自 16 位版）提供值类型取样函数：
+// NRGBAAt(x,y).RGBA() 等与对应的 At(x,y).RGBA() 是同一套标准库公式（含 NRGBA/NRGBA64 的透明预乘），
+// 只省掉 color.Color 接口装箱；其余类型（Paletted、YCbCr、自定义 image.Image）仍走通用 src.At(...).RGBA()。
+func clipImageSampler(src image.Image) func(x, y int) (r, g, b, a uint32) {
+	switch s := src.(type) {
+	case *image.NRGBA:
+		return func(x, y int) (r, g, b, a uint32) { return s.NRGBAAt(x, y).RGBA() }
+	case *image.RGBA:
+		return func(x, y int) (r, g, b, a uint32) { return s.RGBAAt(x, y).RGBA() }
+	case *image.Gray:
+		return func(x, y int) (r, g, b, a uint32) { return s.GrayAt(x, y).RGBA() }
+	case *image.NRGBA64:
+		return func(x, y int) (r, g, b, a uint32) { return s.NRGBA64At(x, y).RGBA() }
+	case *image.RGBA64:
+		return func(x, y int) (r, g, b, a uint32) { return s.RGBA64At(x, y).RGBA() }
+	case *image.Gray16:
+		return func(x, y int) (r, g, b, a uint32) { return s.Gray16At(x, y).RGBA() }
+	}
+	return func(x, y int) (r, g, b, a uint32) { return src.At(x, y).RGBA() }
 }
 
 // sourceBytes 取这条的原件：优先私有 blob，再按路径读图，最后用副本。

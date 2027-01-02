@@ -48,16 +48,61 @@ type RecordEntry struct {
 // RecordInput 是录制输入。
 //
 // Entries 为多格式输入；Bytes 是单条 CF_UNICODETEXT 快捷方式（与 Entries 二选一，
-// Entries 优先）。Source/SourcePath 原样保留。AssetHash 是可选图片原件指纹，
-// 空则按 PNG 字节计算。QuotaLimit 为存储配额，<=0 用 DefaultQuotaLimit。
+// Entries 优先）。Prepared 是已经过 PrepareRecord 校验归一的同一批负载，给了就不再
+// 重复归一与哈希（字段不导出，不能自制）。Source/SourcePath 原样保留。AssetHash 是
+// 可选图片原件指纹，空则按 PNG 字节计算。QuotaLimit 为存储配额，<=0 用 DefaultQuotaLimit。
 type RecordInput struct {
 	Entries    []RecordEntry
 	Bytes      []byte
+	Prepared   *PreparedRecord
 	Source     string
 	SourcePath string
 	AssetHash  string
 	QuotaLimit int64
 	Now        func() int64
+}
+
+// PreparedRecord 是按录制规则完整校验、归一好的负载。字段不导出，只能由 PrepareRecord
+// 生成；调用方拿不到也伪造不了内容键，落库时仍会拒绝零值。
+type PreparedRecord struct {
+	normalized []clipboard.Normalized
+	key        string
+	class      clipboard.Class
+}
+
+// Key 返回这次负载的内容去重键（与入库 content_key 相同）。
+func (p PreparedRecord) Key() string { return p.key }
+
+func (p PreparedRecord) valid() bool { return len(p.normalized) > 0 && p.key != "" }
+
+// PrepareRecord 用与 Record 完全相同的规则校验 entries。同一份剪贴板负载在落库前
+// 需要内容键（自复制过滤、一摞成员）时先调它，再把结果交给 Record 走 RecordInput.Prepared。
+func PrepareRecord(entries []RecordEntry) (PreparedRecord, error) {
+	if len(entries) == 0 {
+		return PreparedRecord{}, errors.New("store: 录制内容为空")
+	}
+	raw := make([]clipboard.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if !supportedRecordFormats[entry.Format] {
+			return PreparedRecord{}, fmt.Errorf("store: 本版本不支持格式 %q", entry.Format)
+		}
+		if entry.Format == "files" && (entry.Bytes != nil || entry.Paths == nil) {
+			return PreparedRecord{}, errors.New("store: files 仅支持路径")
+		}
+		if entry.Format != "files" && (entry.Paths != nil || entry.Bytes == nil) {
+			return PreparedRecord{}, fmt.Errorf("store: %s 仅支持字节负载", entry.Format)
+		}
+		raw = append(raw, clipboard.Entry{Key: entry.Format, Bytes: entry.Bytes, Paths: entry.Paths})
+	}
+	normalized, err := clipboard.NormalizeEntries(raw)
+	if err != nil {
+		return PreparedRecord{}, fmt.Errorf("store: 负载无效：%w", err)
+	}
+	return PreparedRecord{
+		normalized: normalized,
+		key:        clipboard.DedupeKey(normalized),
+		class:      clipboard.Classify(normalized),
+	}, nil
 }
 
 // RecordResult 是录制结果。
@@ -111,14 +156,16 @@ type Content struct {
 }
 
 // ListFilter 是只读列表的过滤条件，零值表示不过滤。
+// FavoriteGroup：0 不按分组筛，-1 只看默认分组（没挂任何自定义分组的收藏），正数是某个自定义分组。
 type ListFilter struct {
-	Query    string
-	Kind     string
-	Source   string
-	Tag      string
-	Favorite bool
-	Page     int
-	PageSize int
+	Query         string
+	Kind          string
+	Source        string
+	Tag           string
+	Favorite      bool
+	FavoriteGroup int64
+	Page          int
+	PageSize      int
 }
 
 // ListResult 与旧 list 的返回字段一致：pageSize 是实际使用的每页条数。
@@ -137,35 +184,28 @@ type ListResult struct {
 // 登记 content/content_part/blob/history。事务失败时文件留在盘上待以后显式对账，
 // 本刀不自动删、不扫真实数据。
 func (s *Store) Record(ctx context.Context, in RecordInput) (RecordResult, error) {
-	entries := in.Entries
-	if len(entries) == 0 && in.Bytes != nil {
-		entries = []RecordEntry{{Format: "text", Bytes: in.Bytes}}
-	}
-	if len(entries) == 0 {
-		return RecordResult{}, errors.New("store: 录制内容为空")
-	}
-	raw := make([]clipboard.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if !supportedRecordFormats[entry.Format] {
-			return RecordResult{}, fmt.Errorf("store: 本版本不支持格式 %q", entry.Format)
+	var prepared PreparedRecord
+	if in.Prepared != nil {
+		if !in.Prepared.valid() {
+			return RecordResult{}, errors.New("store: 录制负载未校验")
 		}
-		if entry.Format == "files" && (entry.Bytes != nil || entry.Paths == nil) {
-			return RecordResult{}, errors.New("store: files 仅支持路径")
+		prepared = *in.Prepared
+	} else {
+		entries := in.Entries
+		if len(entries) == 0 && in.Bytes != nil {
+			entries = []RecordEntry{{Format: "text", Bytes: in.Bytes}}
 		}
-		if entry.Format != "files" && (entry.Paths != nil || entry.Bytes == nil) {
-			return RecordResult{}, fmt.Errorf("store: %s 仅支持字节负载", entry.Format)
+		var err error
+		prepared, err = PrepareRecord(entries)
+		if err != nil {
+			return RecordResult{}, err
 		}
-		raw = append(raw, clipboard.Entry{Key: entry.Format, Bytes: entry.Bytes, Paths: entry.Paths})
 	}
-	normalized, err := clipboard.NormalizeEntries(raw)
-	if err != nil {
-		return RecordResult{}, fmt.Errorf("store: 负载无效：%w", err)
-	}
-	key := clipboard.DedupeKey(normalized)
-	class := clipboard.Classify(normalized)
+	normalized, key, class := prepared.normalized, prepared.key, prepared.class
 
 	var width, height int64
 	if png, ok := findFormat(normalized, "png"); ok {
+		var err error
 		width, height, err = pngSize(png.Bytes)
 		if err != nil {
 			return RecordResult{}, err
@@ -465,6 +505,13 @@ func (s *Store) ListTextHistory(ctx context.Context, filter ListFilter) (ListRes
 	}
 	if filter.Favorite {
 		where = append(where, "h.favorite = 1")
+	}
+	switch {
+	case filter.FavoriteGroup < 0:
+		where = append(where, "h.favorite = 1 AND NOT EXISTS (SELECT 1 FROM favorite_group_items fgi WHERE fgi.history_id = h.id)")
+	case filter.FavoriteGroup > 0:
+		where = append(where, "h.favorite = 1 AND EXISTS (SELECT 1 FROM favorite_group_items fgi WHERE fgi.history_id = h.id AND fgi.group_id = ?)")
+		args = append(args, filter.FavoriteGroup)
 	}
 	if tag := trimLegacy(filter.Tag); tag != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM history_tags ht JOIN tags t ON t.id = ht.tag_id WHERE ht.history_id = h.id AND t.name = ?)")

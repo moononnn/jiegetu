@@ -1595,3 +1595,111 @@ func TestClipboardReleaseHiddenKeepValidation(t *testing.T) {
 		t.Fatalf("应安排一次回收：%d", len(timers.callbacks))
 	}
 }
+
+// TestClipboardListStashDisabledAndEmptyPage 验证一摞关着或空页时列表照常返回，
+// 且不把一摞归属标到条目上。
+func TestClipboardListStashDisabledAndEmptyPage(t *testing.T) {
+	svc, st, _ := newTestClipboardService(t)
+	shell := &webShell{profile: &previewProfile{state: settings.Defaults()}}
+	svc.shell = shell
+	recordText(t, st, "第一条", "QQ")
+	if _, err := st.CreateStashGroup(context.Background(), []store.StashMember{{
+		Key: stashKeyOfText("第一条"), Kind: "text", Preview: "第一条",
+	}}, 1000); err != nil {
+		t.Fatal(err)
+	}
+
+	shell.profile.state.Clipboard.StashEnabled = false
+	res, err := svc.List(map[string]any{"page": float64(1), "pageSize": float64(10)})
+	if err != nil {
+		t.Fatalf("一摞关着的列表失败：%v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0].StashID != 0 || res.Rows[0].StashCount != 0 {
+		t.Fatalf("一摞关着不该标归属，也不该报错：%+v", res.Rows)
+	}
+	stashRes, err := svc.List(map[string]any{"kind": "stash"})
+	if err != nil || len(stashRes.Stashes) != 0 {
+		t.Fatalf("一摞关着时一摞页应为空：%+v err=%v", stashRes.Stashes, err)
+	}
+
+	shell.profile.state.Clipboard.StashEnabled = true
+	empty, err := svc.List(map[string]any{"query": "查无此条", "page": float64(1), "pageSize": float64(10)})
+	if err != nil {
+		t.Fatalf("空页列表失败：%v", err)
+	}
+	if len(empty.Rows) != 0 || empty.Total != 0 {
+		t.Fatalf("没有匹配项时应是空页：total=%d rows=%+v", empty.Total, empty.Rows)
+	}
+}
+
+// TestListStashesBatchKeepsOrderAssetPriorityAndMissing 验证一摞列表按组批查结果：
+// 成员顺序不变、指纹优先于内容键、缺失成员仍标已删除，且与逐项查一致。
+func TestListStashesBatchKeepsOrderAssetPriorityAndMissing(t *testing.T) {
+	svc, st, _ := newTestClipboardService(t)
+	ctx := context.Background()
+	textA := recordText(t, st, "角色甲", "QQ")
+	textB := recordText(t, st, "角色乙", "QQ")
+	imageID := recordPNG(t, st, "截图", 10, 10)
+	rows, err := st.ListTextHistory(ctx, store.ListFilter{PageSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := ""
+	for _, row := range rows.Rows {
+		if row.ID == imageID && row.AssetHash != nil {
+			asset = *row.AssetHash
+		}
+	}
+	if asset == "" {
+		t.Fatal("图片行应有原件指纹")
+	}
+	members := []store.StashMember{
+		{Asset: asset, Key: stashKeyOfText("角色乙"), Kind: "image"},
+		{Key: stashKeyOfText("角色甲"), Kind: "text", Preview: "角色甲"},
+		{Key: stashKeyOfText("不存在"), Kind: "text", Preview: "不存在"},
+		{Asset: "missing-asset", Key: stashKeyOfText("角色乙"), Kind: "image"},
+	}
+	if _, err := st.CreateStashGroup(ctx, members, 5000); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.listStashes(ctx, "", 1, 20)
+	if err != nil {
+		t.Fatalf("一摞列表失败：%v", err)
+	}
+	if len(result.Stashes) != 1 || len(result.Stashes[0].Members) != len(members) {
+		t.Fatalf("一摞列表形状不对：%+v", result.Stashes)
+	}
+	view := result.Stashes[0]
+	if view.Missing != 1 {
+		t.Fatalf("应恰好缺 1 个成员，实际 %d", view.Missing)
+	}
+	if view.Members[0].HistoryID != imageID || view.Members[0].Deleted {
+		t.Fatalf("首项应指纹优先命图片：%+v", view.Members[0])
+	}
+	if view.Members[1].HistoryID != textA || view.Members[1].Deleted {
+		t.Fatalf("次项应按内容键命中角色甲：%+v", view.Members[1])
+	}
+	if !view.Members[2].Deleted {
+		t.Fatalf("第三项不存在应标已删除：%+v", view.Members[2])
+	}
+	if view.Members[3].HistoryID != textB || view.Members[3].Deleted {
+		t.Fatalf("第四项指纹缺失后应按内容键命中角色乙：%+v", view.Members[3])
+	}
+	// 与逐项查结果对照（顺序与命中都要一致）。
+	for i, m := range members {
+		want, err := st.HistoryByAssetOrKey(ctx, m.Asset, m.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := view.Members[i]
+		if want == nil {
+			if !got.Deleted || got.HistoryID != 0 {
+				t.Fatalf("第 %d 项应缺失：%+v", i, got)
+			}
+			continue
+		}
+		if got.Deleted || got.HistoryID != want.ID || got.Kind != want.Kind {
+			t.Fatalf("第 %d 项与逐项查不一致：got=%+v want=%+v", i, got, want)
+		}
+	}
+}

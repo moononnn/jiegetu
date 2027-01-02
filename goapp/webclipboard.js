@@ -98,6 +98,12 @@
     activateStash: id => call('clipboard.ActivateStash', { id }),
     removeStash: id => call('clipboard.RemoveStash', { id }),
     favorite: (id, value) => call('clipboard.Favorite', { id, value: value === true }),
+    // 收藏分组：清单（带条数）、新建/改名/删组、整组替换一条挂的分组（进组即收藏）。
+    favoriteGroups: () => call('clipboard.FavoriteGroups'),
+    createFavoriteGroup: name => call('clipboard.CreateFavoriteGroup', { name: String(name ?? '') }),
+    renameFavoriteGroup: (id, name) => call('clipboard.RenameFavoriteGroup', { id, name: String(name ?? '') }),
+    deleteFavoriteGroup: id => call('clipboard.DeleteFavoriteGroup', { id }),
+    setFavoriteGroups: (id, groupIds) => call('clipboard.SetFavoriteGroups', { id, groupIds: Array.isArray(groupIds) ? groupIds : [] }),
     pinned: (id, value) => call('clipboard.Pinned', { id, value: value === true }),
     locked: (id, value) => call('clipboard.Locked', { id, value: value === true }),
     note: (id, text) => call('clipboard.Note', { id, text: String(text ?? '') }),

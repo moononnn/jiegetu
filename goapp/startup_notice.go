@@ -20,7 +20,7 @@ func (s *webShell) openSettingsFromNotice() {
 		if s.quitting {
 			return
 		}
-		_ = s.openSettingsWindow("settings")
+		s.trayNoticeClick()
 	})
 }
 

@@ -81,9 +81,12 @@ func cropImage(src *image.NRGBA, sel image.Rectangle) (*image.NRGBA, error) {
 	return dst, nil
 }
 
+// pngEncode 是实际编码入口；单测可替换它来统计编码次数，生产始终是 png.Encode。
+var pngEncode = png.Encode
+
 // encodePNG 写原始像素 PNG，不重采样。
 func encodePNG(w io.Writer, img image.Image) error {
-	return png.Encode(w, img)
+	return pngEncode(w, img)
 }
 
 // savePNGExclusive 用独占创建写 PNG：已存在直接报错，不覆盖；
@@ -94,6 +97,25 @@ func savePNGExclusive(path string, img image.Image) error {
 		return err
 	}
 	if err := encodePNG(f, img); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+// savePNGBytesExclusive 把已经编码好的 PNG 字节独占写入 path：已存在直接报错，不覆盖；
+// 写入或关闭失败时只清理本次创建的文件。
+func savePNGBytesExclusive(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return err

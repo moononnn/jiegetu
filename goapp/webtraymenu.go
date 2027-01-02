@@ -26,6 +26,8 @@ type trayMenuState struct {
 	ClipboardHotkey  string `json:"clipboardHotkey"`
 	ClipboardEnabled bool   `json:"clipboardEnabled"`
 	ClipboardPaused  bool   `json:"clipboardPaused"`
+	// Recording 为真时首项换成「停止录制」：此刻正有可停的视频（recording/paused）或 GIF（recording）录制。
+	Recording bool `json:"recording"`
 }
 
 var (
@@ -37,12 +39,27 @@ var (
 type trayMenuHost struct {
 	win   *mygo.Window
 	ready bool
+	// recording 是这扇菜单拿到的状态所绑定的录制会话；点「停止录制」只停这一场。
+	recording trayRecordingBinding
+}
+
+// trayRecordingBinding 是一次状态快照看见的录制会话。只记会话指针，动作前复核它仍是同一个、仍在可停相位。
+type trayRecordingBinding struct {
+	video *videoSession
+	gif   *webGIFSession
 }
 
 // trayMenuState 组装当前状态；读不到的部分给保守默认。
 func (s *webShell) trayMenuState() trayMenuState {
+	state, _ := s.trayMenuSnapshot()
+	return state
+}
+
+// trayMenuSnapshot 同时给出页面状态和它绑定的录制会话，两者出自同一次读取。
+func (s *webShell) trayMenuSnapshot() (trayMenuState, trayRecordingBinding) {
 	state := s.profile.state
 	clip := state.Clipboard
+	video, gif := s.trayRecordingSession()
 	return trayMenuState{
 		HotkeyLabel:      acceleratorLabel(state.Hotkey),
 		HotkeyRegistered: s.hk != nil && (s.lease == nil || s.lease.target != "shot"),
@@ -51,7 +68,33 @@ func (s *webShell) trayMenuState() trayMenuState {
 		ClipboardHotkey:  acceleratorLabel(clip.Hotkey),
 		ClipboardEnabled: clip.Enabled,
 		ClipboardPaused:  clip.Paused,
+		Recording:        video != nil || gif != nil,
+	}, trayRecordingBinding{video: video, gif: gif}
+}
+
+// trayRecordingSession 找此刻能「停止录制」的那场录制：视频只在 recording/paused，
+// GIF 只在 recording；准备、收尾、预览、出错都不给停，也不把会话交出去。
+func (s *webShell) trayRecordingSession() (video *videoSession, gif *webGIFSession) {
+	if v := s.video; v != nil {
+		v.mu.Lock()
+		closed, mode := v.closed, v.mode
+		v.mu.Unlock()
+		if !closed && (mode == "recording" || mode == "paused") {
+			video = v
+		}
 	}
+	if video != nil {
+		return video, nil
+	}
+	if g := s.gif; g != nil {
+		g.mu.Lock()
+		mode := g.mode
+		g.mu.Unlock()
+		if mode == "recording" {
+			gif = g
+		}
+	}
+	return nil, gif
 }
 
 // toggleTrayMenu 供托盘右键调用：开着就收起，没开就按当前状态弹出来。
@@ -125,13 +168,23 @@ func (s *webShell) closeTrayMenu() {
 	}
 }
 
+// trayMenuSettings 是菜单里「设置/帮助」的落地入口；测试替换掉，免得真建窗。
+var trayMenuSettings = func(shell *webShell, section string) { _ = shell.openSettingsWindow(section) }
+
 // trayMenuService 是快捷菜单页（原 window.trayMenu）对应的桥服务。
 type trayMenuService struct {
 	shell *webShell
 }
 
-// State 是页面打开时的第一条请求。
-func (svc *trayMenuService) State() trayMenuState { return svc.shell.trayMenuState() }
+// State 是页面打开时的第一条请求。顺手把这扇菜单的状态与录制会话绑在一起。
+func (svc *trayMenuService) State() trayMenuState {
+	shell := svc.shell
+	state, bound := shell.trayMenuSnapshot()
+	if host := shell.trayMenu; host != nil {
+		host.recording = bound
+	}
+	return state
+}
 
 // Ready 由页面在状态落到 DOM 后调用：这时才显示，避免先露一块白底。
 func (svc *trayMenuService) Ready() bool {
@@ -144,7 +197,9 @@ func (svc *trayMenuService) Ready() bool {
 		return true
 	}
 	host.ready = true
-	_ = trayMenuStateEvent.EmitPage(host.win.Page(), shell.trayMenuState())
+	state, bound := shell.trayMenuSnapshot()
+	host.recording = bound
+	_ = trayMenuStateEvent.EmitPage(host.win.Page(), state)
 	if host.win.IsDestroyed() {
 		return false
 	}
@@ -172,6 +227,10 @@ func (svc *trayMenuService) Action(action string) (map[string]any, error) {
 	switch action {
 	case "capture":
 		shell.triggerCapture()
+	case "stop-recording":
+		if err := shell.stopBoundRecording(host.recording); err != nil {
+			return nil, err
+		}
 	case "finish-scroll":
 		if shell.scroll == nil {
 			return nil, errors.New("当前没有可完成的长截图")
@@ -190,9 +249,11 @@ func (svc *trayMenuService) Action(action string) (map[string]any, error) {
 			return nil, err
 		}
 	case "settings":
-		shell.openSettingsWindow("settings")
+		diag.Record("tray-menu", map[string]any{"action": "settings"})
+		trayMenuSettings(shell, "settings")
 	case "help":
-		shell.openSettingsWindow("help")
+		diag.Record("tray-menu", map[string]any{"action": "help"})
+		trayMenuSettings(shell, "help")
 	case "quit":
 		shell.markQuitSource("tray-menu")
 		shell.quitApp()
@@ -200,6 +261,41 @@ func (svc *trayMenuService) Action(action string) (map[string]any, error) {
 		return nil, fmt.Errorf("未知的菜单动作")
 	}
 	return map[string]any{"ok": true, "action": action}, nil
+}
+
+// stopBoundRecording 停止菜单状态绑定的那一场录制。菜单摆着时录制可能已结束、
+// 换成新的一轮或进入收尾：先复核还是同一个会话、仍在可停相位，再复用原停止入口
+// （视频 videoService 的 stop，GIF gifService 的 stop）；只停，不取消、不退出。
+func (shell *webShell) stopBoundRecording(bound trayRecordingBinding) error {
+	if bound.video != nil {
+		session := bound.video
+		if shell.video != session {
+			return errors.New("录制已经结束")
+		}
+		session.mu.Lock()
+		closed, mode := session.closed, session.mode
+		session.mu.Unlock()
+		if closed || (mode != "recording" && mode != "paused") {
+			return errors.New("录制已经结束")
+		}
+		_, err := (&videoService{shell: shell}).Action("stop", nil)
+		return err
+	}
+	if bound.gif != nil {
+		session := bound.gif
+		if shell.gif != session {
+			return errors.New("录制已经结束")
+		}
+		session.mu.Lock()
+		mode := session.mode
+		session.mu.Unlock()
+		if mode != "recording" {
+			return errors.New("录制已经结束")
+		}
+		_, err := (&gifService{shell: shell}).Action("stop")
+		return err
+	}
+	return errors.New("当前没有可停止的录制")
 }
 
 // Dismiss 由页面在 Esc 或失焦时调用。

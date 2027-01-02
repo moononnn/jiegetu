@@ -1,13 +1,18 @@
-:root{--bg:#fbf8f2;--ink:#2f3a34;--muted:#6d7d73;--mint:#eaf2ec;--primary:#4f8f77;--primary-hover:#3f7561;--on-primary:#fffdf8;--accent:#d98aa0;--radius:8px}
+/* 长图浮条：按 AB14 定稿精修——奶白轻描边（内阴影不占几何）、墨绿字、线性小图标、幽灵次操作、
+   薄荷梯度主按钮，圆角按 14/10/8 层次取 10（按钮）/8（缩略框）。固定窗尺寸、点击区（min-height）、
+   紧凑降级与预览框算法都不动；深色镜像在 theme.css 的 body:has(> header > #height) 一组。 */
+:root{--bg:var(--ui-paper);--ink:var(--ui-ink);--muted:var(--ui-ink-soft);--mint:var(--ui-mint-soft);--primary:var(--ui-primary);--primary-hover:var(--ui-primary-hover);--on-primary:var(--ui-on-primary);--line:var(--ui-line);--line-soft:var(--ui-line-soft);--focus:var(--ui-focus);--accent:var(--ui-accent);--radius:var(--ui-r-2);--radius-sm:var(--ui-r-3)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;height:100vh;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--bg);color:var(--ink);font:13px/1.5 'Microsoft YaHei UI',system-ui,sans-serif}
+body{margin:0;height:100vh;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--bg);color:var(--ink);font:13px/1.5 var(--ui-font,'Microsoft YaHei UI',system-ui,sans-serif);box-shadow:inset 0 0 0 1px var(--line-soft)}
 .row{display:flex;flex:none;flex-direction:column;gap:8px;min-width:0}
-strong{min-width:0;font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+strong{min-width:0;font-size:16px;font-weight:var(--ui-fw-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.01em}
 .actions{display:flex;gap:8px;flex:none}
-button{flex:1.5;border:0;border-radius:var(--radius);min-height:36px;padding:6px 12px;cursor:pointer;background:var(--primary);color:var(--on-primary);font:inherit;white-space:nowrap}
-#cancel{flex:1;background:var(--mint);color:var(--ink)}
-button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+button{flex:1.5;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:var(--radius);min-height:36px;padding:6px 12px;cursor:pointer;background:var(--primary);color:var(--on-primary);font:inherit;font-weight:var(--ui-fw-3);letter-spacing:.01em;white-space:nowrap;box-shadow:inset 0 1px 0 var(--ui-sheen),var(--primary-glow,0 5px 14px -8px rgba(79,143,119,.55));transition:background var(--ui-fast) var(--ui-ease),box-shadow var(--ui-fast) var(--ui-ease)}
+.ic{flex:none;width:var(--ui-icon-sm);height:var(--ui-icon-sm);fill:none;stroke:currentColor;stroke-width:var(--ui-stroke);stroke-linecap:round;stroke-linejoin:round}
+#cancel{flex:1;background:transparent;border-color:var(--line);color:var(--muted);font-weight:var(--ui-fw-2);box-shadow:none}
+#cancel:not(:disabled):hover{background:var(--mint);color:var(--ink)}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 button:disabled{opacity:.5;cursor:default}
 button:not(:disabled):hover{filter:brightness(1.05)}
 button:not(:disabled):active{filter:brightness(.88);transform:scale(.97)}
@@ -19,7 +24,7 @@ p{margin:0;color:var(--muted);font-size:12px;line-height:18px;overflow-wrap:anyw
 #preview,#reference{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;pointer-events:none;user-select:none}
 .preview-heading{display:flex;justify-content:space-between;gap:4px;flex:none;font-size:12px;line-height:18px;margin-bottom:4px;color:var(--muted)}
 #position-status{color:var(--ink)}
-#preview-frame,.reference-frame{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--mint);border-radius:6px}
+#preview-frame,.reference-frame{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--mint);border-radius:var(--radius-sm)}
 #preview-image{display:block;width:100%;height:100%;object-fit:contain;object-position:center}
 #viewport{position:absolute;box-sizing:border-box;border:2px solid var(--ink);background:rgb(234 242 236 / .18);pointer-events:none}
 #viewport[data-matched="false"]{border-style:dashed;background:rgb(251 248 242 / .35)}
@@ -31,6 +36,6 @@ p{margin:0;color:var(--muted);font-size:12px;line-height:18px;overflow-wrap:anyw
 @media(min-width:360px){.row{flex-direction:row;align-items:center}strong{flex:1}.actions{width:148px}body{padding:8px 14px}}
 @media(max-height:360px) and (min-height:161px){body{padding:8px;gap:4px}.row{gap:4px}button{min-height:32px;padding:4px 8px}strong{font-size:14px}#message{-webkit-line-clamp:1}}
 /* Existing 240×104 / 440×96 windows keep both actions and an honest fallback. */
-@media(max-height:160px){body{padding:8px;gap:2px}.row{gap:2px}strong{font-size:14px;line-height:20px}.actions{gap:8px}button{min-height:28px;padding:3px 8px}.guidance{min-height:0}#instruction{white-space:nowrap;font-size:11px;line-height:16px}#message{-webkit-line-clamp:1;line-height:16px}#preview,#reference,#preview-note{display:none!important}#compact-note{display:block;font-size:11px;line-height:14px}body{--compact:1}}
+@media(max-height:160px){body{padding:8px;gap:2px}.row{gap:2px}strong{font-size:14px;line-height:20px}.actions{gap:8px}button{min-height:28px;padding:3px 8px}.guidance{min-height:0}#message{-webkit-line-clamp:1;line-height:16px}#preview,#reference,#preview-note{display:none!important}#compact-note{display:block;font-size:11px;line-height:14px}body{--compact:1}}
 @media(max-height:110px) and (max-width:359px){#message{display:none}}
 @media(prefers-reduced-motion:reduce){button:not(:disabled):active{transform:none}}

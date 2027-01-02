@@ -165,8 +165,8 @@ test('独立页面标题条占安全区并让出编辑区，保留 CSP 和共享
   const html = fs.readFileSync(RENDERER, 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../renderer/image-editor-window.css'), 'utf8');
   const shared = fs.readFileSync(path.join(__dirname, '../renderer/image-editor.css'), 'utf8');
-  assert.match(html, /Content-Security-Policy[^>]*default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'/);
-  assert.match(html, /<body><header class="window-titlebar"><div class="window-titlebar-drag"><span class="window-titlebar-text">截个图 · 图片编辑<\/span><\/div><\/header><section id="editor-root"/);
+  assert.match(html, /Content-Security-Policy[^>]*default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'/);
+  assert.match(html, /<body data-ui="image-editor"><header class="window-titlebar"><div class="window-titlebar-drag"><span class="window-titlebar-text">截个图 · 图片编辑<\/span><\/div><\/header><section id="editor-root"/);
   // 「编辑图片」不再住在标题条：它是带细边次级外形的独立按钮，由页面移进顶栏输出组。
   assert.match(html, /id="host-edit" class="ie-outline"[^>]*hidden>编辑图片<\/button>/);
   assert.match(html, /<\/section><button type="button" id="host-edit"/, '按钮在编辑器根之后定义，由页面移入输出组');
@@ -413,8 +413,9 @@ test('最多同时保留三层编辑：第四层明确拒绝，不挤掉已有�
 });
 
 // —— 编辑窗页面胶水：把浏览器编辑器接到受限 IPC ——
-function pageHarness({ openFails = false, closeFails = false, commitResult = { ok: true }, exportFails = null, refusePreview = false, segmentOptions = null } = {}) {
+function pageHarness({ openFails = false, closeFails = false, commitResult = { ok: true }, exportFails = null, refusePreview = false, segmentOptions = null, sourceFetch = null } = {}) {
   const opens = [], statuses = [], readies = [], failures = [], closed = [], commits = [], replies = [], exits = [], order = [], exportCalls = [];
+  const canvases = [], bitmaps = [];
   const segments = { started: [], begin: [], parts: [], done: [], abort: [] };
   const editButton = { hidden: true, addEventListener(type, fn) { this.click = fn; } };
   // 编辑器根与输出组的桩：页面建好编辑器后会把 #host-edit 插到输出组最前。
@@ -483,7 +484,19 @@ function pageHarness({ openFails = false, closeFails = false, commitResult = { o
     recognizeText: async payload => ({ text: 'x', payload })
   };
   const sandbox = {
-    document: { getElementById: id => (id === 'editor-root' ? rootStub : id === 'host-edit' ? editButton : null) },
+    document: { getElementById: id => (id === 'editor-root' ? rootStub : id === 'host-edit' ? editButton : null),
+      createElement: tag => {
+        const canvas = { tag, width: 0, height: 0, putSizes: [], getContext: () => ({ putImageData(image) { canvas.putSizes.push([image.width, image.height]); } }) };
+        canvases.push(canvas);
+        return canvas;
+      } },
+    fetch: sourceFetch ? (...args) => sourceFetch(...args) : undefined,
+    ImageData: sourceFetch ? class ImageDataShim { constructor(data, width, height) { this.data = data; this.width = width; this.height = height; } } : undefined,
+    createImageBitmap: sourceFetch ? async canvas => {
+      const bitmap = { width: canvas.width, height: canvas.height, closed: 0, close() { this.closed += 1; } };
+      bitmaps.push(bitmap);
+      return bitmap;
+    } : undefined,
     window: { editorHost: hostBridge, createImageEditor: options => { sandbox.options = options;
       // 真实引擎的 close() 会回调宿主的 onClose；桩也要一样，否则看不出“交回选区页”这一步。
       editorInstance.onCloseHook = () => options.onClose();
@@ -493,7 +506,7 @@ function pageHarness({ openFails = false, closeFails = false, commitResult = { o
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../core/segment-export.js'), 'utf8'), sandbox);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/image-editor-window.js'), 'utf8'), sandbox);
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  return { opens, statuses, readies, failures, closed, commits, replies, exits, order, exportCalls, segments, editorInstance, editButton, exportsGroup, actionButtons, options: () => sandbox.options,
+  return { opens, statuses, readies, failures, closed, commits, replies, exits, order, exportCalls, segments, editorInstance, editButton, exportsGroup, actionButtons, canvases, bitmaps, options: () => sandbox.options,
     open: async payload => { openCallback(payload); await tick(); },
     exportRequest: async request => { exportCallback(request); await tick(); },
     commit: async action => { sandbox.options.onCommit(action); await tick(); await tick(); },
@@ -542,7 +555,7 @@ test('一摞模式页面：保留圆角、另存和保存；只写文件的按�
   assert.match(buttons.save.title, /不复制到剪贴板/);
   assert.match(buttons['save-as'].title, /不复制到剪贴板/);
   assert.equal(buttons.copy.textContent, '存回一摞');
-  assert.equal(buttons.close.textContent, '‹ 取消');
+  assert.equal(buttons.close.hidden, true, '一摞编辑窗不再放页内取消，关闭交给窗口 X');
   assert.match(p.statuses.at(-1), /保存 \/ 另存.*只写文件/);
 
   await p.commit('copy');
@@ -757,6 +770,7 @@ test('普通编辑文档仍从编辑页开始，不出现「编辑图片」', as
   await p.open({ token: 'doc-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src' });
   assert.equal(p.editorInstance.previewMode, false);
   assert.equal(p.editButton.hidden, true);
+  assert.equal(p.actionButtons.close.hidden, true, '普通编辑窗不放页内关闭，交给窗口 X');
   assert.match(p.statuses.at(-1), /复制/);
 });
 
@@ -768,10 +782,12 @@ test('编辑态返回预览：长截图结果回同窗预览，普通文档改�
   assert.equal(long.editorInstance.previewMode, true, '回到同窗预览');
   assert.equal(long.closed.length, 0, '不把窗口交回旧桌面蒙版');
   assert.equal(long.editButton.hidden, false);
+  assert.equal(long.actionButtons.close.hidden, false, '长截图编辑态保留「返回预览」');
 
   const normal = pageHarness();
   await normal.open({ token: 'doc-1', width: 400, height: 300, dataUrl: 'data:image/png;base64,src' });
-  assert.equal(normal.actionButtons.close.textContent, '‹ 关闭', '普通编辑窗不再叫返回预览');
+  assert.equal(normal.actionButtons.close.hidden, true, '普通编辑窗不再显示页内「‹ 关闭」');
+  assert.equal(normal.actionButtons.close.textContent, '', '不再写页内关闭文案');
   await normal.previewRequest();
   assert.equal(normal.editorInstance.closeCalls, undefined, '普通编辑页不收起回选区');
   assert.equal(normal.closed.length, 0, '不再交回缩略图');
@@ -1077,4 +1093,36 @@ test('页面：编码期间换了文档，这一段不提交到旧批次', async
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(p.segments.parts.length, 0, '旧文档的分段不得写进新文档');
   assert.match(p.statuses.at(-1), /文档已经换了|分段导出未完成/);
+});
+
+test('页面收到受限原图地址：原样交给编辑器走原图 img 解码，不 fetch/不建画布', async () => {
+  const p = pageHarness();
+  const payload = { token: 'doc-r', width: 4, height: 3, sourceUrl: '/_capture/editor/doc-r/source.png' };
+  await p.open(payload);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.opens.length, 1);
+  assert.deepEqual({ ...p.opens[0] }, payload);
+  assert.equal('dataUrl' in p.opens[0], false, '新路径不靠整图 dataUrl');
+  assert.equal('bitmap' in p.opens[0], false, '本页不另建位图');
+  assert.deepEqual(p.readies, ['doc-r']);
+  assert.equal(p.failures.length, 0);
+  assert.equal(p.canvases.length, 0, '不在页面里建临时画布');
+  assert.equal(p.bitmaps.length, 0);
+});
+
+test('原图地址打不开：明确回报打开失败，换新文档可重试', async () => {
+  const p = pageHarness({ openFails: true });
+  await p.open({ token: 'doc-x', width: 4, height: 3, sourceUrl: '/_capture/editor/doc-x/source.png' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.readies.length, 0);
+  assert.equal(p.opens.length, 1);
+  assert.equal(p.failures.length, 1);
+  assert.equal(p.failures[0].token, 'doc-x');
+  assert.match(p.failures[0].message, /画布加载失败/);
+
+  const q = pageHarness();
+  await q.open({ token: 'doc-y', width: 4, height: 3, sourceUrl: '/_capture/editor/doc-y/source.png' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(q.readies, ['doc-y']);
+  assert.equal(q.failures.length, 0);
 });

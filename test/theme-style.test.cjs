@@ -38,12 +38,13 @@ test('theme.css 只在 dark media 里改样式，浅色只声明 color-scheme:li
   assert.match(rule(DARK, ':root'), /color-scheme:dark/);
 });
 
-test('深色核心色板落在 token 上，不是逐处硬写', () => {
-  const tokens = rule(DARK, 'body:has(> #titlebar)');
+test('深色核心色板落在 token 上：共享 --ui-* 一组镜像，其余每页仍各自落 token', () => {
+  const shared = rule(DARK, 'body[data-ui]');
   for (const [name, value] of Object.entries({
-    '--paper': '#17231f', '--ink': '#e0eee5', '--muted': '#acbfb4', '--line': '#405d4e',
-    '--surface': '#202f29', '--hover': '#30483d', '--focus': '#9ed3b6'
-  })) assert.ok(tokens.includes(`${name}:${value}`), `${name} 应为 ${value}`);
+    '--ui-paper': '#17231f', '--ui-card': '#202f29', '--ui-ink': '#e0eee5', '--ui-ink-soft': '#acbfb4', '--ui-ink-faint': '#7f9489',
+    '--ui-line': '#405d4e', '--ui-mint': '#7cc3a1', '--ui-selected': '#355747', '--ui-hover': '#30483d',
+    '--ui-focus': '#9ed3b6', '--ui-primary': '#b6dbc6', '--ui-on-primary': '#17231f', '--ui-warn': '#f4a8b9', '--ui-warn-soft': '#3b2730'
+  })) assert.ok(shared.includes(`${name}:${value}`), `${name} 应为 ${value}`);
   const editor = rule(DARK, '.image-editor');
   for (const [name, value] of Object.entries({
     '--ie-paper': '#17231f', '--ie-ink': '#e0eee5', '--ie-muted': '#acbfb4', '--ie-line': '#405d4e',
@@ -94,8 +95,8 @@ test('不给图片和画布加滤镜，也不碰绘图/导出路径', () => {
   }
 });
 
-test('六个页面都在最后引入 theme.css（index 由主作者挂）', () => {
-  const pages = ['index.html', 'selection.html', 'image-editor-window.html', 'gif-recorder.html', 'scroll-bar.html', 'scroll-mask.html'];
+test('接入主题的页面都在最后引入 theme.css（共享基础 ui.css 在前）', () => {
+  const pages = ['index.html', 'selection.html', 'image-editor-window.html', 'gif-recorder.html', 'scroll-bar.html', 'scroll-mask.html', 'welcome.html', 'tray-menu.html'];
   for (const page of pages) {
     const html = read(page);
     const links = [...html.matchAll(/<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g)].map(match => match[1]);
@@ -122,25 +123,37 @@ test('不改探针/边框页：gif-border、target、overlay 不引入 theme.css
 });
 
 test('每个有 UI 深色版的页面都覆盖到：一摞三窗、欢迎页、视频剪辑、托盘、剪贴板、工作台', () => {
-  for (const selector of ['body:has(> #stash-panel)', 'body:has(> #text-editor)', 'body:has(> #viewer)']) {
-    assert.match(DARK, new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{--bg:#17231f'), selector + ' 要有深色 token');
-  }
-  assert.match(DARK, /body:has\(> #stash-panel\)[^{]*\{[^}]*--primary:#b6dbc6/);
-  assert.match(DARK, /body:has\(> #text-editor\)[^{]*\{[^}]*--field:#202f29/);
-  assert.match(DARK, /#actions \.round-check\{background:#202f29;border-color:#486959\}/);
-  assert.match(DARK, /#actions #record-gif,#actions #record-video\{color:#e0eee5;border-color:#486959\}/);
-  assert.match(DARK, /#actions #record-gif:hover:not\(:disabled\),#actions #record-video:hover:not\(:disabled\)\{background:#30483d\}/);
-  assert.match(DARK, /#actions #copy-rounded\[aria-pressed="true"\] \.round-check\{background:#b6dbc6;border-color:#b6dbc6\}/);
-  assert.match(DARK, /#actions #copy-rounded:hover:not\(:disabled\),#actions #retake:hover:not\(:disabled\)\{background:#30483d\}/);
+  assert.match(DARK, /body:has\(> #stash-panel\) #stash-panel\{box-shadow:/, '一摞面板只留窗影，颜色走共享镜像');
+  assert.match(DARK, /body:has\(> #text-editor\) #text-editor\{box-shadow:/, '编辑文字窗只留窗影');
+  assert.match(DARK, /body:has\(> #viewer\) #viewer\{box-shadow:/, '看大图窗只留窗影');
+  assert.match(DARK, /\.clip-modal\{background:rgba\(0,0,0,\.4\)\}/, '剪贴板弹窗深色罩更沉');
+  assert.match(DARK, /#actions #copy-rounded\[aria-pressed="true"\]\{color:#e0eee5;background:#355747;box-shadow:inset 0 0 0 1px #486959\}/);
+  assert.match(DARK, /#actions #favorite\[aria-pressed="true"\]\{color:#b6dbc6\}/);
+  assert.doesNotMatch(DARK, /#actions #favorite\[aria-pressed="true"\]\{[^}]*background:/, '收藏亮起在深色也不铺底');
+  assert.match(DARK, /#actions #favorite-more\[aria-expanded="true"\]\{background:#30483d;color:#b6dbc6\}/);
+  assert.match(DARK, /#actions \.action-group > button:hover:not\(:disabled\),#actions \.bar-split > button:hover:not\(:disabled\)\{background:#30483d\}/, '工具条按钮悬停不掉回浅底');
+  assert.match(DARK, /#actions #retake:hover:not\(:disabled\)\{background:#30483d\}/);
+  assert.match(DARK, /#actions \.bar-sep\{background:#405d4e\}/, '分隔线跟深色细线');
+  assert.match(DARK, /#actions \.bar-ic,#actions \.bar-caret\{color:#acbfb4\}/, '图标在深色下看得见');
+  assert.match(DARK, /#actions \.bar-menu\{background:#202f29;border-color:#405d4e;box-shadow:/, '另存菜单有深色底');
+  assert.match(DARK, /#actions \.bar-note\{color:#acbfb4\}/, '菜单次要说明可读');
   assert.match(DARK, /#gif-editor \.ge-actions \[data-ge="remove"\]\{background:#3b2730;border-color:#6d4253;color:#f4a8b9\}/);
   assert.match(DARK, /#gif-editor \.ge-actions \[data-ge="remove"\]:hover:not\(:disabled\)\{background:#4a2f3a\}/);
   assert.match(DARK, /body:has\(> #record\) #gif-close-confirm\{border-color:#486959;box-shadow:/);
   assert.match(DARK, /body:has\(> #record\) #discard-gif\{background:#3b2730;border-color:#6d4253;color:#f4a8b9\}/);
-  for (const page of ['welcome.css', 'video-editor.css', 'tray-menu.css', 'clipboard-history.css', 'workspace.css']) {
+  for (const page of ['video-editor.css', 'workspace.css']) {
     const css = stripComments(read(page));
     assert.match(css, /@media \(prefers-color-scheme:\s*dark\)/, page + ' 要有自己的深色媒体查询');
   }
-  assert.match(stripComments(read('welcome.css')), /@media \(prefers-color-scheme:\s*dark\)[\s\S]*--paper: #17231f/);
+  // 设置/欢迎/托盘/剪贴板/一摞三窗已改由共享令牌 + theme.css 的 body[data-ui] 镜像，不再各自写一套深色值。
+  for (const page of ['style.css', 'welcome.css', 'tray-menu.css', 'clipboard-history.css', 'stash-bar.css', 'stash-preview.css', 'stash-text-edit.css']) {
+    assert.equal(/@media \(prefers-color-scheme:\s*dark\)/.test(stripComments(read(page))), false, page + ' 的深色不写在自己文件里');
+  }
+  for (const page of ['index.html', 'welcome.html', 'tray-menu.html', 'clipboard-history.html', 'stash-bar.html', 'stash-preview.html', 'stash-text-edit.html']) {
+    const html = read(page);
+    assert.match(html, /<body[^>]*data-ui="/, page + ' 要显式声明 data-ui 才接入共享视觉基础');
+    assert.ok(html.indexOf('href="ui.css"') > 0 && html.indexOf('href="ui.css"') < html.indexOf('href="theme.css"'), page + ' 先引 ui.css 再引 theme.css');
+  }
   assert.match(stripComments(read('video-editor.css')), /@media \(prefers-color-scheme:\s*dark\)[\s\S]*--bg: #17231f/);
   for (const page of ['tray-menu.html', 'workspace.html', 'clipboard-history.html', 'welcome.html', 'video-editor.html']) {
     assert.ok(read(page).length > 0, page + ' 存在');
@@ -148,12 +161,18 @@ test('每个有 UI 深色版的页面都覆盖到：一摞三窗、欢迎页、�
 });
 
 test('其他页深色悬停/选中也不掉回浅底浅字', () => {
+  // 剪贴板/一摞改用共享令牌后，浅深两套走同一对令牌：主按钮、提示条、危险按钮都从 --ui-* 取色。
   const clip = stripComments(read('clipboard-history.css'));
-  const clipDark = clip.slice(clip.indexOf('@media (prefers-color-scheme: dark)'));
-  assert.match(clipDark, /\.clip-toast \{ color: #14211c; \}/);
-  assert.match(clipDark, /\.clip-stale:hover \{ background: #30483d; \}/);
-  assert.match(clipDark, /button\.danger\.strong:hover:not\(:disabled\) \{ background: #4a2f3a; border-color: #6d4253; \}/);
-  const welcome = stripComments(read('welcome.css'));
-  const welcomeDark = welcome.slice(welcome.indexOf('@media (prefers-color-scheme: dark)'));
-  assert.match(welcomeDark, /\.primary:active \{ color: #e0eee5; \}/);
+  assert.equal(/@media \(prefers-color-scheme:\s*dark\)/.test(clip), false, '剪贴板自己的深色块已撤，统一进 theme.css');
+  assert.match(clip, /\.clip-toast \{[^}]*background: var\(--ui-ink\); color: var\(--ui-paper\)/, '提示条底色/字色走令牌');
+  assert.match(clip, /\.clip-toast\[data-tone="warn"\] \{ background: var\(--ui-warn\); color: var\(--ui-paper\); \}/);
+  assert.match(clip, /button\.danger\.strong \{[^}]*background: var\(--ui-warn-soft\); color: var\(--ui-warn\)/, '危险按钮亮色深色共用一对警示令牌');
+  assert.match(clip, /button\.danger\.strong:hover:not\(:disabled\) \{[^}]*background: var\(--ui-warn\); border-color: var\(--ui-warn\); color: var\(--ui-paper\)/);
+  for (const file of ['stash-bar.css', 'stash-preview.css', 'stash-text-edit.css']) {
+    assert.match(stripComments(read(file)), /var\(--ui-/, file + ' 用共享令牌取色');
+  }
+  // 欢迎页/托盘的深色镜像：主按钮梯度换浅绿底深绿字、开关钮跟纸面走、hero 阴影加深（都在共享镜像里）。
+  assert.match(DARK, /--ui-primary:#b6dbc6;--ui-primary-hover:#c9e6d6;--ui-primary-active:#a9d5bd;--ui-on-primary:#17231f/);
+  assert.match(DARK, /--ui-knob:#e0eee5/);
+  assert.match(DARK, /--ui-shadow-hero:0 6px 18px rgba\(0,0,0,\.35\)/);
 });

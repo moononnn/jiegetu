@@ -67,9 +67,16 @@ func (s *webShell) restartWall() error {
 	if err := s.wall.stopLocked(); err != nil {
 		return err
 	}
+	// 便签墙读的清单（quick-panel.json）跟着剪贴板历史目录走，不再固定是 <profile>\clipboard。
+	// 启动/重启前先把清单重写一遍：换过目录或清单丢了，便签墙才会退回 config.json 里那几条老话。
+	_, _ = s.clipboard().exportPanel()
+	clipDir, err := s.clipboardStoreDir()
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(path)
 	cmd.Dir = filepath.Dir(path)
-	cmd.Env = append(os.Environ(), "JIEGETU_HUAPAN_PROFILE="+root, "JIEGETU_HUAPAN_MANAGED=1")
+	cmd.Env = append(os.Environ(), "JIEGETU_HUAPAN_PROFILE="+root, "JIEGETU_HUAPAN_MANAGED=1", "JIEGETU_HUAPAN_CLIPBOARD="+clipDir)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err

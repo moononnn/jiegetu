@@ -122,10 +122,19 @@ test('真实Worker：只随已确认完整回包附检查点，尺寸正确且�
     const carries = sample.checkpoint !== undefined;
     assert.equal(carries, sample.added > 0 && sample.complete && sample.height === sample.capturedHeight, '检查点只在完整回包上出现');
     if (!carries) return;
-    const { width, height, data } = sample.checkpoint;
+    const { width, height, bodyRows, footerRows, body, footer } = sample.checkpoint;
     assert.equal(width, scene.width); assert.equal(height, sample.height);
-    assert.ok(ArrayBuffer.isView(data)); assert.equal(data.byteLength, width * height * 4);
-    assert.deepEqual(data, scene.expected.data.slice(0, data.byteLength), '检查点必须是同高度已确认原像素');
+    assert.equal(bodyRows + footerRows, height);
+    assert.ok(ArrayBuffer.isView(body)); assert.equal(body.byteLength, bodyRows * width * 4);
+    assert.equal(body.buffer.byteLength, body.byteLength, '正文段必须是精确大小缓冲');
+    if (footerRows > 0) {
+      assert.ok(ArrayBuffer.isView(footer)); assert.equal(footer.byteLength, footerRows * width * 4);
+      assert.equal(footer.buffer.byteLength, footer.byteLength, '页尾必须是精确大小缓冲');
+      assert.notEqual(footer.buffer, body.buffer, '正文与页尾不可共用底层缓冲');
+    } else assert.equal(footer, null);
+    const expected = scene.expected.data.slice(0, height * width * 4);
+    assert.deepEqual(body, expected.slice(0, bodyRows * width * 4), '正文段必须是同高度已确认原像素');
+    if (footerRows > 0) assert.deepEqual(footer, expected.slice(bodyRows * width * 4), '页尾必须是已确认原像素');
     seen.push(height);
   });
   assert.ok(seen.length > 0, '多次确认接长后必须至少带回一份检查点');
@@ -155,9 +164,13 @@ test('真实Worker：转移检查点不搬走会话或原帧，接受方改写�
     assert.ok(last, '向上接长确认后也应带回检查点');
     const span = 96 - (-24);
     assert.equal(last.height, doc.height + span);
-    assert.deepEqual(last.data, expectedRows(doc, -24, doc.height + span));
+    const received = new Uint8ClampedArray(last.width * last.height * 4);
+    received.set(last.body, 0);
+    if (last.footerRows > 0) received.set(last.footer, last.bodyRows * last.width * 4);
+    assert.deepEqual(received, expectedRows(doc, -24, doc.height + span));
     // 调用方立刻改写自己收到的副本：会话与被转移的原帧都不受影响。
-    last.data.fill(0);
+    last.body.fill(0);
+    if (last.footer) last.footer.fill(0);
     const done = await send({ type: 'finish' });
     assert.equal(done.type, 'done');
     assert.equal(done.output.height, doc.height + span);

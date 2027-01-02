@@ -450,3 +450,194 @@ func (s *Store) HistoryByAssetOrKey(ctx context.Context, asset, key string) (*Hi
 	}
 	return nil, nil
 }
+
+// stashHistoryLookupChunk 限制一次 IN/VALUES 查询的变量数，保持按组批查有界。
+const stashHistoryLookupChunk = 200
+
+// HistoryByAssetOrKeyBatch 给一批摞成员找对应历史行，语义与 HistoryByAssetOrKey 相同：
+// 先按原件指纹（同指纹取 last_used_at 最新、id 最大），找不到再按内容键（取 id 最大）；
+// 缺失给 nil。返回顺序与入参一致；只做按块查询，不建常驻索引。
+// 每个键先用参数化 VALUES + 关联索引子查询 ORDER BY ... LIMIT 1 只取唯一目标 ID，
+// 再按 ID 取详情，不会把同 asset 的全部历史行（含附带文本）拉回 Go。
+func (s *Store) HistoryByAssetOrKeyBatch(ctx context.Context, members []StashMember) ([]*HistoryRow, error) {
+	out := make([]*HistoryRow, len(members))
+	if len(members) == 0 {
+		return out, nil
+	}
+	assets := make([]string, 0, len(members))
+	seenAsset := make(map[string]bool, len(members))
+	for _, m := range members {
+		if m.Asset == "" || seenAsset[m.Asset] {
+			continue
+		}
+		seenAsset[m.Asset] = true
+		assets = append(assets, m.Asset)
+	}
+	byAsset := make(map[string]*HistoryRow, len(assets))
+	for start := 0; start < len(assets); start += stashHistoryLookupChunk {
+		end := min(start+stashHistoryLookupChunk, len(assets))
+		found, err := s.historyLatestRows(ctx, "asset_hash", assets[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for value, row := range found {
+			byAsset[value] = row
+		}
+	}
+	keys := make([]string, 0, len(members))
+	seenKey := make(map[string]bool, len(members))
+	needKey := make([]bool, len(members))
+	for i, m := range members {
+		if m.Asset != "" {
+			if _, ok := byAsset[m.Asset]; ok {
+				continue
+			}
+		}
+		needKey[i] = true
+		if m.Key == "" || seenKey[m.Key] {
+			continue
+		}
+		seenKey[m.Key] = true
+		keys = append(keys, m.Key)
+	}
+	byKey := make(map[string]*HistoryRow, len(keys))
+	for start := 0; start < len(keys); start += stashHistoryLookupChunk {
+		end := min(start+stashHistoryLookupChunk, len(keys))
+		found, err := s.historyLatestRows(ctx, "content_key", keys[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for value, row := range found {
+			byKey[value] = row
+		}
+	}
+	for i, m := range members {
+		if !needKey[i] {
+			out[i] = byAsset[m.Asset]
+			continue
+		}
+		if m.Key != "" {
+			out[i] = byKey[m.Key]
+		}
+	}
+	return out, nil
+}
+
+// historyLatestRows 按单个键列表取每键唯一最新历史行：先取目标 ID，再按 ID 取详情。
+func (s *Store) historyLatestRows(ctx context.Context, column string, values []string) (map[string]*HistoryRow, error) {
+	rows := make(map[string]*HistoryRow, len(values))
+	if len(values) == 0 {
+		return rows, nil
+	}
+	ids, err := s.historyLatestIDs(ctx, column, values)
+	if err != nil {
+		return nil, err
+	}
+	unique := make([]int64, 0, len(ids))
+	seen := make(map[int64]bool, len(ids))
+	for _, value := range values {
+		id, ok := ids[value]
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	details, err := s.historyRowsByIDs(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	for _, value := range values {
+		id, ok := ids[value]
+		if !ok {
+			continue
+		}
+		if row := details[id]; row != nil {
+			rows[value] = row
+		}
+	}
+	return rows, nil
+}
+
+// historyLatestIDs 用参数化 VALUES + 关联索引子查询为每个键取唯一目标 ID；
+// 未命中时目标 ID 为 NULL（不返回该键）。column 只用内部常量。
+func (s *Store) historyLatestIDs(ctx context.Context, column string, values []string) (map[string]int64, error) {
+	if len(values) == 0 {
+		return map[string]int64{}, nil
+	}
+	order := ""
+	switch column {
+	case "asset_hash":
+		order = "h.last_used_at DESC, h.id DESC"
+	case "content_key":
+		order = "h.id DESC"
+	default:
+		return nil, errors.New("store: 批量查询列无效")
+	}
+	var b strings.Builder
+	b.WriteString("WITH wanted(value) AS (VALUES ")
+	for i := range values {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString("(?)")
+	}
+	b.WriteString(") SELECT wanted.value, (SELECT h.id FROM history h WHERE h.")
+	b.WriteString(column)
+	b.WriteString(" = wanted.value ORDER BY ")
+	b.WriteString(order)
+	b.WriteString(" LIMIT 1) FROM wanted")
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	rows, err := s.db.QueryContext(ctx, b.String(), args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: 批量查历史目标失败：%w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int64, len(values))
+	for rows.Next() {
+		var value string
+		var id sql.NullInt64
+		if err := rows.Scan(&value, &id); err != nil {
+			return nil, fmt.Errorf("store: 解析历史目标失败：%w", err)
+		}
+		if id.Valid {
+			out[value] = id.Int64
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 遍历历史目标失败：%w", err)
+	}
+	return out, nil
+}
+
+// historyRowsByIDs 只按已确定的目标 ID 取详情，调用方保证 ids 不超过分块上限。
+func (s *Store) historyRowsByIDs(ctx context.Context, ids []int64) (map[int64]*HistoryRow, error) {
+	out := make(map[int64]*HistoryRow, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, historyMemberColumns+"WHERE h.id IN ("+placeholders+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: 批量查历史详情失败：%w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		row, err := scanHistoryMember(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: 解析历史详情失败：%w", err)
+		}
+		out[row.ID] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 遍历历史详情失败：%w", err)
+	}
+	return out, nil
+}

@@ -1,12 +1,19 @@
-:root{--bg:#fbf8f2;--surface:#fffdf8;--ink:#2f3a34;--muted:#6d7d73;--mint:#eaf2ec;--primary:#4f8f77;--primary-hover:#3f7561;--on-primary:#fffdf8;--line:#e3dccd;--line-soft:#b5d9c4;--accent:#d98aa0;--radius:8px}
+/* 录制 / 预览浮条：按 AB14 定稿精修——奶白轻描边（内阴影不占几何）、墨绿字、线性小图标、成组次操作去堆框、
+   薄荷梯度主按钮，圆角层次 14（预览面板/确认框）/10（主按钮、确认框按钮）/8（小控件与幽灵按钮）。
+   录制条窗 420×44、点击区（min-height）、透明根、录制信号色（圆点/主按钮）与危险确认色都原样；
+   深色镜像在 theme.css 的 body:has(> #record) 一组。GIF 编辑器自己的观感仍由 gif-editor.css 负责。 */
+:root{--bg:var(--ui-paper);--surface:var(--ui-card);--ink:var(--ui-ink);--muted:var(--ui-ink-soft);--mint:var(--ui-mint-soft);--primary:var(--ui-primary);--primary-hover:var(--ui-primary-hover);--primary-active:var(--ui-primary-active);--on-primary:var(--ui-on-primary);--line:var(--ui-line);--line-soft:#b5d9c4;--edge:var(--ui-line-soft);--sheen:rgba(255,255,255,.85);--hover:var(--ui-hover);--focus:var(--ui-focus);--accent:var(--ui-accent);--radius:var(--ui-r-3);--radius-lg:var(--ui-r-2);--panel:var(--ui-r-1)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;width:100%;height:100%;overflow:hidden}
 /* 根节点保持透明：圆角由卡片自己画，窗口不开 thickFrame，DWM 就不会再加那圈强调色边框。 */
 body{display:flex;flex-direction:column;background:transparent;color:var(--ink);font:13px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;cursor:default;user-select:none}
 section{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1}
-/* 录制条 / 预览 / GIF 编辑共用一张卡片：透明窗 + 10px 圆角，四角外是真透明。 */
-#record,#preview,#gif-editor{background:var(--bg);border-radius:10px;overflow:hidden}
+/* 录制条 / GIF 编辑共用原样卡片；成片预览是 14px 面板。 */
+#record,#gif-editor{background:var(--bg);border-radius:10px;overflow:hidden}
+#preview{background:var(--bg);border-radius:var(--panel);overflow:hidden}
+/* 奶白轻描边：内阴影画边，不占窗几何与点击区。 */
+#record,#preview{box-shadow:inset 0 1px 0 var(--sheen),inset 0 0 0 1px var(--edge)}
 /* 仅成片预览、编辑顶栏允许拖动，录制浮条和时间轴不参与。 */
 #preview > .row,#gif-editor .ie-header{--app-region:drag}
 #preview .actions,#gif-editor .ie-header :is(button,input,select,textarea,[role="button"]){--app-region:no-drag}
@@ -23,38 +30,49 @@ section{display:flex;flex-direction:column;gap:6px;min-height:0;flex:1}
 #preview,#gif-editor{padding:10px 12px}
 .row{display:flex;align-items:center;gap:8px;flex:none;min-width:0;flex-wrap:wrap}
 strong{flex:1;min-width:0;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#timer{flex:none;padding:2px 8px;border:1px solid var(--line-soft);border-radius:6px;color:var(--ink);font-variant-numeric:tabular-nums;font-size:13px}
+#timer{flex:none;padding:2px 8px;border:1px solid var(--line-soft);border-radius:var(--radius);color:var(--ink);font-variant-numeric:tabular-nums;font-size:13px}
 .actions{display:flex;gap:6px;flex:none;flex-wrap:wrap}
-/* 预览与录制条都分两组：后续动作 | 输出/退出；分组只用分隔线，不靠 order 重排，Tab 顺序即视觉顺序。 */
-.action-group{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
-.action-group + .action-group{padding-left:6px;border-left:1px solid var(--line)}
+/* 预览与录制条都分两组：后续动作 | 输出/退出；分组只用细线与间距，不靠 order 重排，Tab 顺序即视觉顺序。 */
+.action-group{display:flex;gap:4px;align-items:center;flex-wrap:wrap;min-width:0;position:relative}
+.action-group + .action-group{padding-left:9px;border-left:0}
+.action-group + .action-group::before{content:"";position:absolute;left:1px;top:50%;width:1px;height:18px;margin-top:-9px;background:var(--line);border-radius:1px}
 /* 只有组内全部按钮都 hidden（或没有直接按钮）才收起整组；单个 hidden 由 [hidden] 自己处理，
    否则录制条默认隐藏的 record-retry 会把可用的取消一起带走。 */
 .action-group:not(:has(>button:not([hidden]))){display:none}
-button{flex:0 0 auto;min-height:30px;border:1px solid var(--line);border-radius:var(--radius);padding:5px 12px;background:transparent;color:var(--ink);font:inherit;cursor:pointer;white-space:nowrap}
-button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+/* 次操作是不堆框的幽灵按钮：8px 圆角，只靠浅底悬停与分组细线成组。 */
+button{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;border:1px solid transparent;border-radius:var(--radius);padding:5px 12px;background:transparent;color:var(--ink);font:inherit;letter-spacing:.01em;cursor:pointer;white-space:nowrap;transition:background var(--ui-fast) var(--ui-ease),color var(--ui-fast) var(--ui-ease),box-shadow var(--ui-fast) var(--ui-ease)}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 button:disabled{opacity:.5;cursor:default}
 button:not(:disabled):hover{background:var(--mint)}
-#gif-close-confirm{width:min(360px,calc(100% - 32px));padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--ink);box-shadow:0 10px 28px rgba(47,58,52,.16)}
+button:not(:disabled):active{background:var(--hover)}
+#preview .ic{flex:none;width:var(--ui-icon-sm);height:var(--ui-icon-sm);fill:none;stroke:currentColor;stroke-width:var(--ui-stroke);stroke-linecap:round;stroke-linejoin:round;color:inherit}
+#gif-close-confirm{width:min(360px,calc(100% - 32px));padding:20px;border:1px solid var(--line);border-radius:var(--panel);background:var(--surface);color:var(--ink);box-shadow:var(--ui-shadow-2)}
 #gif-close-confirm::backdrop{background:rgba(47,58,52,.3)}
 #gif-close-confirm h2{margin:0 0 6px;font-size:17px}
 #gif-close-confirm p{margin:0;color:var(--muted)}
 #gif-close-confirm .confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+#keep-gif{background:var(--primary);border-color:transparent;border-radius:var(--radius-lg);color:var(--on-primary);font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.24)}
+#keep-gif:not(:disabled):hover{background:var(--primary-hover)}
+#keep-gif:not(:disabled):active{background:var(--primary-active)}
 #discard-gif{background:#f8e7eb;border-color:#ebc9d4;color:#85465c}
 #discard-gif:hover:not(:disabled){background:#f2d7df}
-/* 复制是把图交出去的主路径；保存/另存同一层，退出组用浅绿底保证看得见。 */
-#copy,#start,#stop{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+/* 复制/开始/停止唯一的主行动：薄荷梯度 + 10px 圆角；深色在 theme.css 镜成浅绿底深绿字。 */
+#copy,#start,#stop{background:var(--primary);color:var(--on-primary);border-color:transparent;border-radius:var(--radius-lg);font-weight:600;letter-spacing:.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.24)}
 #copy:not(:disabled):hover,#start:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--primary-hover)}
-#copy:not(:disabled):active,#start:not(:disabled):active,#stop:not(:disabled):active{background:#35654f;border-color:#35654f}
-#cancel,#record-retry{background:var(--mint);color:var(--ink);border-color:var(--line)}
+#copy:not(:disabled):active,#start:not(:disabled):active,#stop:not(:disabled):active{background:var(--primary-active)}
+#copy{margin-left:2px;padding:0 13px 0 14px}
+#cancel,#record-retry{background:var(--mint);color:var(--ink);border-color:transparent}
 .preview-close{display:grid;place-items:center;width:32px;height:32px;padding:0;border-color:transparent;color:var(--muted)}
-.preview-close svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.preview-close:not(:disabled):hover{background:var(--ui-warn-soft);color:var(--ui-warn)}
+.preview-close svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ui-stroke);stroke-linecap:round;stroke-linejoin:round}
 .meta{display:flex;align-items:center;gap:6px;margin:0;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .dot{opacity:.6}
 #message{margin:0;min-height:18px;color:var(--muted);font-size:12px;line-height:18px;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
-#frame{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--mint);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+#frame{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:var(--mint);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
 #image{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;image-rendering:auto}
 #preview-status{margin:0;flex:none;min-height:18px;color:var(--muted);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 /* 窄窗时按钮折行，不把文字挤出可见区；420×100 的录制条高度太小，不参与折行。 */
 @media(max-width:520px) and (min-height:200px){.row{align-items:flex-start}strong{flex:1 1 100%}.actions{flex:1 1 100%;justify-content:flex-end}}
-@media(prefers-reduced-motion:reduce){#copy:not(:disabled):hover,#stop:not(:disabled):hover{background:var(--primary)}}
+/* 极窄兜底（真实录制条固定 420 宽）：只收紧间距与计时内边距，不缩按钮点击区、不藏状态与错误。 */
+@media(max-width:380px){#record{padding:0 10px}#record .row{gap:4px}#record .actions{gap:4px}#record .action-group{gap:3px}#record .action-group + .action-group{padding-left:5px}#timer{padding:2px 6px}}
+@media(prefers-reduced-motion:reduce){#copy:not(:disabled):hover,#start:not(:disabled):hover,#stop:not(:disabled):hover,#keep-gif:not(:disabled):hover{background:var(--primary)}}

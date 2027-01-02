@@ -46,6 +46,9 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM history_tags WHERE history_id = ?", id); err != nil {
 		return fmt.Errorf("store: 删除标签关联失败：%w", err)
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM favorite_group_items WHERE history_id = ?", id); err != nil {
+		return fmt.Errorf("store: 删除收藏分组关联失败：%w", err)
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM history WHERE id = ?", id); err != nil {
 		return fmt.Errorf("store: 删除历史失败：%w", err)
 	}
@@ -296,6 +299,9 @@ func (s *Store) Cleanup(ctx context.Context, limits CleanupLimits) (CleanupResul
 	for _, item := range unique {
 		if _, err := s.db.ExecContext(ctx, "DELETE FROM history_tags WHERE history_id = ?", item.id); err != nil {
 			return out, fmt.Errorf("store: 删除标签关联失败：%w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM favorite_group_items WHERE history_id = ?", item.id); err != nil {
+			return out, fmt.Errorf("store: 删除收藏分组关联失败：%w", err)
 		}
 		if _, err := s.db.ExecContext(ctx, "DELETE FROM history WHERE id = ?", item.id); err != nil {
 			return out, fmt.Errorf("store: 删除历史失败：%w", err)

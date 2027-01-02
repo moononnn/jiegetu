@@ -1,71 +1,115 @@
-/* Scoped to the opt-in editor root; does not restyle the selection page. */
-.image-editor{--ie-paper:#fbf8f2;--ie-ink:#2f3a34;--ie-muted:#6d7d73;--ie-mint:#eaf2ec;--ie-edge:#d6cbb8;--ie-focus:#d98aa0;--ie-line:#e3dccd;--ie-white:#fffdf8;position:fixed;inset:0;z-index:20;display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;background:var(--ie-paper);color:var(--ie-ink);font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;cursor:default;user-select:none;touch-action:none;isolation:isolate}
-.image-editor[hidden],.image-editor [hidden]{display:none!important}.image-editor .ie-warning{grid-row:3;margin:0;padding:8px 16px;border-bottom:1px solid var(--ie-focus);background:#f8e9ed;color:var(--ie-ink);font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap;max-height:20vh;overflow:auto;user-select:text}.image-editor *{box-sizing:border-box}
-/* —— 顶栏：返回预览 / 名称与尺寸 / 另存·保存·复制 —— */
-.image-editor .ie-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;padding:8px 16px;border-bottom:1px solid var(--ie-line)}
+/* Scoped to the opt-in editor root; does not restyle the selection page.
+   视觉口径统一到 ui.css 的层次：14 面板/卡片 → 10 按钮/输入/弹层 → 8 分段/行/选中块。
+   工具条按组分隔、不堆框；历史与缩放等次操作一律幽灵；选中 = 薄荷选中底 + 深薄荷字 + 细内环；
+   实心薄荷梯度只留给 ie-primary。深色走 theme.css 与 body[data-ui] 的 --ui-* 镜像，本文件末尾只把
+   theme.css 里两条旧的固定选中字色让回共享镜像口径。 */
+.image-editor{--ie-paper:var(--ui-paper);--ie-ink:var(--ui-ink);--ie-muted:var(--ui-ink-soft);--ie-mint:var(--ui-mint-soft);--ie-edge:var(--ui-line-strong);--ie-focus:var(--ui-accent);--ie-line:var(--ui-line);--ie-white:var(--ui-card);--ie-line-soft:var(--ui-line-soft);--ie-hover:var(--ui-hover);--ie-selected:var(--ui-selected);--ie-selected-hover:var(--ui-selected-hover);--ie-selected-ink:var(--ui-selected-ink);--ie-selected-ring:var(--ui-selected-ring);--ie-mint-strong:var(--ui-mint);--ie-warn:var(--ui-warn);--ie-warn-soft:var(--ui-warn-soft);position:fixed;inset:0;z-index:20;display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;background:var(--ie-paper);color:var(--ie-ink);font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;cursor:default;user-select:none;touch-action:none;isolation:isolate}
+.image-editor[hidden],.image-editor [hidden]{display:none!important}
+.image-editor *{box-sizing:border-box}
+.image-editor .ie-warning{grid-row:3;margin:0;padding:8px 16px;border-bottom:1px solid var(--ie-focus);background:var(--ie-warn-soft);color:var(--ie-ink);font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap;max-height:20vh;overflow:auto;user-select:text}
+/* —— 顶栏：返回预览 / 名称与尺寸 / 另存·保存·复制（次操作幽灵，唯一主按钮是 ie-primary）—— */
+.image-editor .ie-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;padding:8px 14px;border-bottom:1px solid var(--ie-line)}
 .image-editor .ie-document{display:flex;align-items:center;gap:10px;min-width:0}
-.image-editor .ie-back{flex:none;padding:4px 8px 4px 0;color:var(--ie-muted);font-size:12px}
+.image-editor .ie-back{flex:none;padding:4px 8px 4px 2px;border-radius:var(--ui-r-3);color:var(--ie-muted);font-size:12px}
+.image-editor .ie-back:hover:not(:disabled){color:var(--ie-ink)}
 .image-editor .ie-doc-title{font-size:14px;white-space:nowrap}
-.image-editor .ie-doc-size{font-size:11px;color:#6d7d73;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.image-editor .ie-minimize{flex:none;margin-left:2px;padding:3px 6px;min-height:26px;color:var(--ie-muted)}.image-editor .ie-minimize .ie-icon{width:15px;height:15px}
-.image-editor .ie-exports{display:flex;gap:6px;align-items:center;flex:none}
-.image-editor .ie-outline{border-color:var(--ie-edge);background:var(--ie-white)}
-.image-editor .ie-outline:hover:not(:disabled){background:var(--ie-mint)}
-/* 圆角勾选：按钮本身不变色，只让小方框打勾，跟选区页的「输出带圆角」长得一样。 */
-.image-editor .ie-rounded{display:inline-flex;align-items:center;gap:6px;padding-inline:7px}
-.image-editor .ie-rounded[aria-pressed=true]{background:var(--ie-white);color:var(--ie-ink)}
-.image-editor .ie-round-check{display:grid;place-items:center;inline-size:13px;block-size:13px;flex:none;border:1px solid var(--ie-edge);border-radius:3px;background:var(--ie-white)}
-.image-editor .ie-rounded[aria-pressed=true] .ie-round-check{background:var(--ie-ink);border-color:var(--ie-ink)}
-.image-editor .ie-rounded[aria-pressed=true] .ie-round-check::after{content:"";width:6px;height:4px;border-left:2px solid var(--ie-paper);border-bottom:2px solid var(--ie-paper);transform:translateY(-1px) rotate(-45deg)}
-.image-editor button{min-height:30px;padding:4px 9px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ie-ink);font:12px/20px 'Microsoft YaHei UI',system-ui,sans-serif;white-space:nowrap;cursor:pointer}
-.image-editor button:hover:not(:disabled){background:#f4efe4}.image-editor button:active:not(:disabled){background:#eaf2ec}.image-editor button.ie-primary{background:#4f8f77;border-color:#4f8f77;color:#fffdf8}.image-editor button.ie-primary:hover:not(:disabled){background:#3f7561;border-color:#3f7561}.image-editor button.ie-primary:active:not(:disabled){background:#35654f;border-color:#35654f;color:#fffdf8}.image-editor button[aria-pressed=true]{background:var(--ie-ink);color:var(--ie-paper)}.image-editor button[aria-pressed=true]:hover:not(:disabled),.image-editor button[aria-pressed=true]:active:not(:disabled){background:var(--ie-mint);color:var(--ie-ink)}.image-editor :is(button,input,textarea):focus-visible{outline:3px solid var(--ie-focus);outline-offset:2px}.image-editor :disabled{opacity:.5;cursor:default}
-/* —— 横排分组工具：查看/裁切、绘图遮盖、批注、编辑历史 —— */
-.image-editor .ie-toolbar{grid-row:2;display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px;min-width:0;padding:6px 12px 8px;border-bottom:1px solid var(--ie-line);background:var(--ie-paper);max-height:min(30vh,260px);overflow:auto}
-.image-editor .ie-tool-group{position:relative;display:flex;flex-direction:column;gap:3px;flex:none}
-.image-editor .ie-tool-group+.ie-tool-group{padding-left:12px;border-left:1px solid var(--ie-line)}
-.image-editor .ie-group-label{font-size:10px;letter-spacing:.06em;color:#6d7d73;padding-left:2px}
-.image-editor .ie-tools{display:flex;flex-wrap:wrap;gap:3px;align-items:center;min-width:0}
-.image-editor .ie-tool{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;min-height:30px}
-.image-editor .ie-tool[aria-pressed=true]{background:var(--ie-mint);color:var(--ie-ink);box-shadow:inset 0 0 0 1px var(--ie-edge);font-weight:600}
-.image-editor .ie-tool-quiet{color:var(--ie-muted);border-color:var(--ie-line);background:var(--ie-white)}
+.image-editor .ie-doc-size{font-size:11px;color:var(--ie-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.image-editor .ie-minimize{flex:none;margin-left:2px;padding:3px 6px;min-height:26px;border-radius:var(--ui-r-3);color:var(--ie-muted)}
+.image-editor .ie-minimize .ie-icon{width:15px;height:15px}
+.image-editor .ie-exports{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;align-items:center;flex:0 1 auto;min-width:0}
+.image-editor .ie-outline{border-color:transparent;background:transparent;color:var(--ie-muted)}
+.image-editor .ie-outline:hover:not(:disabled){color:var(--ie-ink)}
+/* 圆角勾选：像选区页的「输出带圆角」——勾上就是薄荷选中底 + 深薄荷字 + 细内环，小方框自己填薄荷打勾。 */
+.image-editor .ie-rounded{display:inline-flex;align-items:center;gap:6px;padding-inline:8px;border-radius:var(--ui-r-3)}
+.image-editor .ie-round-check{display:grid;place-items:center;inline-size:13px;block-size:13px;flex:none;border:1px solid var(--ie-mint-strong);border-radius:3px;background:var(--ie-white)}
+.image-editor .ie-rounded[aria-pressed=true] .ie-round-check{background:var(--ie-mint-strong);border-color:var(--ie-mint-strong)}
+.image-editor .ie-rounded[aria-pressed=true] .ie-round-check::after{content:"";width:6px;height:4px;border-left:2px solid var(--ie-white);border-bottom:2px solid var(--ie-white);transform:translateY(-1px) rotate(-45deg)}
+/* 按钮家族：默认幽灵（透明 + 透明细边），悬停浅底、按下薄荷浅底；主按钮只有 ie-primary 一颗，走共享薄荷梯度。 */
+.image-editor button{min-height:30px;padding:4px 10px;border:1px solid transparent;border-radius:var(--ui-r-2);background:transparent;color:var(--ie-ink);font:12px/20px 'Microsoft YaHei UI',system-ui,sans-serif;white-space:nowrap;cursor:pointer;transition:background 140ms var(--ui-ease),color 140ms var(--ui-ease)}
+.image-editor button:hover:not(:disabled){background:var(--ie-hover)}
+.image-editor button:active:not(:disabled){background:var(--ie-mint)}
+.image-editor button.ie-primary{background:var(--ui-primary);border-color:transparent;color:var(--ui-on-primary)}
+.image-editor button.ie-primary:hover:not(:disabled){background:var(--ui-primary-hover);border-color:transparent}
+.image-editor button.ie-primary:active:not(:disabled){background:var(--ui-primary-active);border-color:transparent;color:var(--ui-on-primary)}
+.image-editor button.ie-primary{border-radius:var(--ui-r-2);font-weight:var(--ui-fw-3);letter-spacing:.01em;box-shadow:inset 0 1px 0 var(--ui-sheen),0 5px 14px -8px rgba(79,143,119,.55)}
+.image-editor button[aria-pressed=true]{background:var(--ie-selected);color:var(--ie-selected-ink);box-shadow:inset 0 0 0 1px var(--ie-selected-ring)}
+.image-editor button[aria-pressed=true]:hover:not(:disabled),.image-editor button[aria-pressed=true]:active:not(:disabled){background:var(--ie-selected-hover);color:var(--ie-selected-ink)}
+.image-editor :is(button,input,textarea):focus-visible{outline:3px solid var(--ie-focus);outline-offset:2px}
+.image-editor :disabled{opacity:.5;cursor:default}
+/* —— 横排分组工具：查看/裁切、绘图遮盖、批注、处理图片；分组只用轻分隔线，不再给按钮套框 —— */
+.image-editor .ie-toolbar{grid-row:2;display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 16px;min-width:0;padding:8px 14px 10px;border-bottom:1px solid var(--ie-line);background:var(--ie-paper);max-height:min(30vh,260px);overflow:auto}
+.image-editor .ie-tool-group{position:relative;display:flex;flex-direction:column;gap:4px;flex:none;min-width:0}
+/* 整组工具都不适用（GIF 编辑没有批注工具，JS 把按钮 hidden）时连组名一起收起，不留空标签。 */
+.image-editor .ie-tool-group:not(:has(.ie-tools button:not([hidden]))){display:none}
+.image-editor .ie-tool-group+.ie-tool-group{padding-left:16px;border-left:1px solid var(--ie-line-soft)}
+.image-editor .ie-group-label{font-size:10px;letter-spacing:.06em;color:var(--ie-muted);padding-left:4px}
+.image-editor .ie-tools{display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-width:0}
+.image-editor .ie-tool{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;min-height:30px;border-radius:var(--ui-r-3);color:var(--ie-ink)}
+.image-editor .ie-tool[aria-pressed=true]{font-weight:var(--ui-fw-3)}
+.image-editor .ie-tool-quiet{color:var(--ie-muted);border-color:transparent;background:transparent}
+.image-editor .ie-tool-quiet:hover:not(:disabled){color:var(--ie-ink)}
 .image-editor .ie-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-/* 编辑历史只有一套，放在不滚动的顶栏：工具区再窄也不用滚才能点到撤销/重做。 */
-.image-editor .ie-header .ie-history{display:flex;align-items:center;gap:4px;flex:none}
-.image-editor .ie-header .ie-history .ie-tool{background:var(--ie-mint);padding:4px 7px}
-.image-editor .ie-help-toggle{margin-left:8px;align-self:flex-end;color:var(--ie-muted);border-color:var(--ie-line);background:var(--ie-white)}
-.image-editor .ie-help{position:absolute;left:12px;right:12px;bottom:52px;z-index:9;padding:10px 14px;border:1px solid var(--ie-edge);border-radius:8px;background:var(--ie-paper);box-shadow:0 8px 24px #244e4326;font-size:12px;color:var(--ie-muted);line-height:1.6}
+/* 编辑历史只有一套，放在不滚动的顶栏：工具区再窄也不用滚才能点到撤销/重做；它是次操作，保持幽灵。 */
+.image-editor .ie-header .ie-history{display:flex;align-items:center;gap:2px;flex:none}
+.image-editor .ie-header .ie-history .ie-tool{padding:4px 8px;border-radius:var(--ui-r-3);color:var(--ie-muted)}
+.image-editor .ie-header .ie-history .ie-tool:hover:not(:disabled){color:var(--ie-ink)}
+.image-editor .ie-help-toggle{margin-left:8px;align-self:flex-end;border-color:transparent;background:transparent;color:var(--ie-muted)}
+.image-editor .ie-help-toggle:hover:not(:disabled){color:var(--ie-ink)}
+.image-editor .ie-help{position:absolute;left:12px;right:12px;bottom:52px;z-index:9;padding:10px 14px;border:1px solid var(--ie-line);border-radius:var(--ui-r-1);background:var(--ie-paper);box-shadow:var(--ui-shadow-2);font-size:12px;color:var(--ie-muted);line-height:1.6}
 .image-editor .ie-help strong{color:var(--ie-ink);font-size:12px}
 .image-editor .ie-help ul{margin:6px 0 0;padding-left:18px}
 .image-editor .ie-help li{margin:2px 0}
 /* —— 当前工具的属性行：只显示跟当前工具有关的设置 —— */
-.image-editor .ie-options{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;gap:6px 16px;min-height:34px;padding:5px 4px 0;border-top:1px solid var(--ie-line);background:transparent;font-size:12px}
-.image-editor .ie-tool-name{font-size:12px;font-weight:600}.image-editor .ie-colors{display:flex;align-items:center;gap:5px}.image-editor .ie-swatches{display:flex;gap:2px}.image-editor .ie-swatch{display:grid;place-items:center;flex:none;width:24px;height:24px;min-height:24px;padding:2px;border:1px solid transparent;border-radius:50%;background:transparent}.image-editor .ie-swatch>span{display:block;width:16px;height:16px;border:1px solid #244e4333;border-radius:50%}.image-editor .ie-swatch[aria-pressed=true]{background:transparent;border-color:var(--ie-ink);box-shadow:0 0 0 1px var(--ie-paper) inset}.image-editor .ie-swatch:hover:not(:disabled){background:var(--ie-mint)}.image-editor .ie-options>span{color:var(--ie-muted)}.image-editor .ie-shapes{display:flex;align-items:center;gap:4px}.image-editor .ie-shape{display:inline-flex;align-items:center;padding:4px 10px;min-height:26px;border:1px solid var(--ie-edge);border-radius:7px;background:var(--ie-paper);color:var(--ie-muted);font:inherit;font-size:12px;cursor:pointer}.image-editor .ie-shape:hover:not(:disabled){background:var(--ie-mint)}.image-editor .ie-shape[aria-pressed=true]{background:var(--ie-mint);color:var(--ie-ink);box-shadow:inset 0 0 0 1px var(--ie-edge);font-weight:600}.image-editor input[type=range]{width:140px;height:24px;margin:0;cursor:pointer}.image-editor label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--ie-muted)}.image-editor input{font:inherit;color:var(--ie-ink);accent-color:var(--ie-ink)}.image-editor input[type=number]{width:56px;height:28px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-paper);padding:4px 6px;user-select:text}.image-editor input[type=color]{width:32px;height:28px;padding:3px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-paper)}.image-editor input[type=checkbox]{width:16px;height:16px}.image-editor .ie-zoom{min-width:48px;font-variant-numeric:tabular-nums;color:var(--ie-muted)}.image-editor .ie-crop-size{font-variant-numeric:tabular-nums;color:var(--ie-muted)}
+.image-editor .ie-options{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;gap:6px 16px;min-height:34px;padding:8px 2px 0;border-top:1px solid var(--ie-line-soft);background:transparent;font-size:12px}
+.image-editor .ie-tool-name{font-size:12px;font-weight:var(--ui-fw-3)}
+.image-editor .ie-colors{display:flex;align-items:center;gap:6px}
+.image-editor :is(.ie-colors,.ie-shapes)>span{color:var(--ie-muted)}
+.image-editor .ie-swatches{display:flex;gap:2px}
+.image-editor .ie-swatch{display:grid;place-items:center;flex:none;width:24px;height:24px;min-height:24px;padding:2px;border:1px solid transparent;border-radius:50%;background:transparent}
+.image-editor .ie-swatch>span{display:block;width:16px;height:16px;border:1px solid #244e4333;border-radius:50%}
+.image-editor .ie-swatch[aria-pressed=true],.image-editor .ie-swatch[aria-pressed=true]:hover:not(:disabled),.image-editor .ie-swatch[aria-pressed=true]:active:not(:disabled){background:transparent;border-color:var(--ie-selected-ink);box-shadow:inset 0 0 0 1px var(--ie-paper);color:var(--ie-ink)}
+.image-editor .ie-swatch:hover:not(:disabled):not([aria-pressed=true]){background:var(--ie-hover)}
+.image-editor .ie-shapes{display:flex;align-items:center;gap:4px}
+.image-editor .ie-shape{display:inline-flex;align-items:center;padding:4px 10px;min-height:26px;border:1px solid var(--ie-line);border-radius:var(--ui-r-3);background:var(--ie-white);color:var(--ie-muted);font:inherit;font-size:12px;cursor:pointer}
+.image-editor .ie-shape:hover:not(:disabled):not([aria-pressed=true]){border-color:var(--ie-edge);background:var(--ie-hover);color:var(--ie-ink)}
+.image-editor .ie-shape[aria-pressed=true]{border-color:transparent;font-weight:var(--ui-fw-3)}
+.image-editor input[type=range]{width:140px;height:24px;margin:0;cursor:pointer}
+.image-editor label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--ie-muted)}
+.image-editor input{font:inherit;color:var(--ie-ink);accent-color:var(--ie-ink)}
+.image-editor input[type=number]{width:56px;height:28px;border:1px solid var(--ie-line);border-radius:var(--ui-r-2);background:var(--ie-white);padding:4px 8px;user-select:text}
+.image-editor input[type=color]{width:32px;height:28px;padding:3px;border:1px solid var(--ie-line);border-radius:var(--ui-r-2);background:var(--ie-white)}
+.image-editor input[type=checkbox]{width:16px;height:16px}
+.image-editor .ie-zoom{min-width:48px;font-variant-numeric:tabular-nums;color:var(--ie-muted)}
+.image-editor .ie-crop-size{font-variant-numeric:tabular-nums;color:var(--ie-muted)}
 /* —— 画布：整块区域还给图；批注说明是贴在批注旁边的紧凑便签（绝对定位，不占列、不推画布） —— */
 .image-editor .ie-main{grid-row:4;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0}
 .image-editor .ie-workspace{position:relative;min-width:0;min-height:0;background:#f1efe6;overflow:hidden}
-.image-editor .ie-note-card.ie-ocr-panel{right:12px;top:12px;width:min(280px,calc(100% - 24px));max-height:calc(100% - 24px);padding:7px 8px 8px;border:1px solid var(--ie-edge);border-radius:8px;background:var(--ie-paper);box-shadow:0 4px 12px #244e431f;z-index:10}
+.image-editor .ie-note-card.ie-ocr-panel{right:12px;top:12px;width:min(280px,calc(100% - 24px));max-height:calc(100% - 24px);padding:7px 8px 8px;border:1px solid var(--ie-edge);border-radius:var(--ui-r-1);background:var(--ie-paper);box-shadow:0 4px 12px #244e431f;z-index:10}
 .image-editor .ie-ocr-panel textarea{min-height:80px;flex:1 1 auto;resize:none;overflow:auto}
 .image-editor .ie-ocr-status{margin:0;font-size:12px;overflow-wrap:anywhere;user-select:text}
 .image-editor .ie-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:auto;scrollbar-color:#b5c8b8 #efe9dd;touch-action:none}.image-editor .ie-scroll::-webkit-scrollbar{width:14px;height:14px}.image-editor .ie-scroll::-webkit-scrollbar-track{background:#efe9dd;border-radius:7px}.image-editor .ie-scroll::-webkit-scrollbar-thumb{background:#b5c8b8;border:3px solid #efe9dd;border-radius:7px}.image-editor .ie-scroll::-webkit-scrollbar-thumb:hover{background:#8fae9b}.image-editor .ie-scroll::-webkit-scrollbar-corner{background:#efe9dd}.image-editor .ie-scroll:focus-visible{outline:none}.image-editor .ie-spacer{pointer-events:none;min-width:100%;min-height:100%}.image-editor .ie-display{position:absolute;left:0;top:0;pointer-events:none}.image-editor .ie-brush-cursor{position:absolute;left:0;top:0;z-index:3;pointer-events:none;border:1.5px solid white;border-radius:4px;box-shadow:0 0 0 1.5px #244e43,inset 0 0 0 1.5px #244e43}.image-editor .ie-brush-cursor::before,.image-editor .ie-brush-cursor::after{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#244e43;border-radius:1px;box-shadow:0 0 0 1px white}.image-editor .ie-brush-cursor::before{width:22%;height:6%;min-width:1px;min-height:1px}.image-editor .ie-brush-cursor::after{width:6%;height:22%;min-width:1px;min-height:1px}
-.image-editor .ie-note-bubble,.image-editor .ie-comment-bubble,.image-editor .ie-relation-bubble{display:flex;flex-direction:column;gap:6px;min-height:0;padding:7px 8px 8px;border:1px solid var(--ie-edge);border-radius:8px;background:var(--ie-paper);box-shadow:0 4px 12px #244e431f}
+.image-editor .ie-note-bubble,.image-editor .ie-comment-bubble,.image-editor .ie-relation-bubble{display:flex;flex-direction:column;gap:6px;min-height:0;padding:8px 9px 9px;border:1px solid var(--ie-edge);border-radius:var(--ui-r-1);background:var(--ie-paper);box-shadow:0 4px 12px #244e431f}
 .image-editor .ie-note-card:focus-within{border-color:var(--ie-focus)}
 .image-editor .ie-card-head{display:flex;align-items:center;gap:6px;min-width:0}
 .image-editor .ie-card-actions{display:flex;gap:2px;margin-left:auto;flex:none}
 .image-editor .ie-card-actions .ie-quiet{min-height:22px;padding:1px 6px;font-size:11px}
-.image-editor .ie-quiet{color:var(--ie-muted);padding:2px 7px;min-height:26px;font-size:12px}
-.image-editor .ie-quiet:hover:not(:disabled){background:var(--ie-mint)}
-.image-editor .ie-bubble-title{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.image-editor .ie-bubble-delete{flex:none;background:var(--ie-mint)}
+.image-editor .ie-quiet{color:var(--ie-muted);padding:2px 8px;min-height:26px;border-radius:var(--ui-r-3);font-size:12px}
+.image-editor .ie-quiet:hover:not(:disabled){background:var(--ie-hover);color:var(--ie-ink)}
+.image-editor .ie-bubble-delete{flex:none}
+.image-editor .ie-bubble-delete:hover:not(:disabled){background:var(--ie-warn-soft);color:var(--ie-warn)}
+.image-editor .ie-bubble-title{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:var(--ui-fw-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .image-editor .ie-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.image-editor .ie-field-label{font-size:11px;font-weight:600;color:var(--ie-ink)}
+.image-editor .ie-field-label{font-size:11px;font-weight:var(--ui-fw-3);color:var(--ie-ink)}
 .image-editor .ie-more-toggle{font-size:11px}
-/* —— 底栏：短状态 + 缩放；长说明在帮助里 —— */
-.image-editor .ie-footer{grid-row:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px;min-height:42px;padding:4px 12px;color:var(--ie-muted);border-top:1px solid var(--ie-line);font-size:12px}.image-editor .ie-footer-info{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;flex:1 1 240px;min-width:0}.image-editor .ie-status{min-width:0;overflow-wrap:anywhere;max-height:56px;overflow:auto;color:var(--ie-ink);font-size:11px}
+/* —— 底栏：短状态 + 缩放；缩放是次操作，保持幽灵；长说明在帮助里 —— */
+.image-editor .ie-footer{grid-row:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px;min-height:42px;padding:4px 14px;color:var(--ie-muted);border-top:1px solid var(--ie-line);font-size:12px}.image-editor .ie-footer-info{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;flex:1 1 240px;min-width:0}.image-editor .ie-status{min-width:0;overflow-wrap:anywhere;max-height:56px;overflow:auto;color:var(--ie-ink);font-size:11px}
 .image-editor .ie-view-actions{display:flex;flex-wrap:wrap;gap:2px;align-items:center;padding-left:8px;border-left:1px solid var(--ie-line)}
-.image-editor .ie-view-actions button{font-size:11px;min-height:28px;padding:3px 8px}
-.image-editor .ie-view-actions button[aria-pressed=true]{background:var(--ie-mint);color:var(--ie-ink);box-shadow:inset 0 0 0 1px var(--ie-edge)}
+.image-editor .ie-view-actions button{font-size:11px;min-height:28px;padding:3px 8px;border-radius:var(--ui-r-3)}
+.image-editor .ie-view-actions button:not([aria-pressed=true]){color:var(--ie-muted)}
+.image-editor .ie-view-actions button:not([aria-pressed=true]):hover:not(:disabled){color:var(--ie-ink)}
+.image-editor .ie-view-actions button[aria-pressed=true]{font-weight:var(--ui-fw-3)}
 @media(max-height:480px){.image-editor .ie-toolbar{max-height:20vh}.image-editor .ie-warning{max-height:10vh}}
-@media(max-width:760px){.image-editor .ie-header{padding:8px 10px;gap:6px}.image-editor .ie-toolbar{padding:6px 8px;gap:6px 10px}.image-editor .ie-tool-group+.ie-tool-group{padding-left:8px}.image-editor .ie-options{padding:5px 4px 0;gap:6px 10px}.image-editor input[type=range]{width:96px}.image-editor button{padding:4px 8px}.image-editor .ie-doc-size{display:none}.image-editor .ie-footer{padding:4px 8px}.image-editor .ie-view-actions{padding-left:0;border-left:0}}
+@media(max-width:760px){.image-editor .ie-header{padding:8px 10px;gap:6px}.image-editor .ie-toolbar{padding:6px 8px;gap:6px 10px}.image-editor .ie-tool-group+.ie-tool-group{padding-left:10px}.image-editor .ie-options{padding:8px 2px 0;gap:6px 10px}.image-editor input[type=range]{width:96px}.image-editor button{padding:4px 8px}.image-editor .ie-doc-size{display:none}.image-editor .ie-footer{padding:4px 8px}.image-editor .ie-view-actions{padding-left:0;border-left:0}}
 /* 批注标记层：标记是真实 button（可点、键盘可达），自己画一个最少 22 CSS px 的可读编号；
    编号/引线/空心圈只活在编辑器预览里，任何导出图片都不带这些标记（DOM 不进导出）。 */
 .image-editor .ie-marker-layer{position:absolute;inset:0 14px 14px 0;z-index:5;pointer-events:none}
@@ -79,7 +123,7 @@
 .image-editor .ie-workspace.ie-markers-live .ie-marker{pointer-events:auto;cursor:pointer}
 .image-editor .ie-workspace.ie-markers-live .ie-marker:hover:not(:disabled){outline:3px solid #e89bb0aa;outline-offset:2px}
 .image-editor .ie-marker:focus-visible{outline:3px solid var(--ie-focus);outline-offset:2px}
-.image-editor textarea{width:100%;min-height:54px;resize:vertical;padding:6px 8px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-white);color:var(--ie-ink);font:13px/1.6 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text;white-space:pre-wrap}
+.image-editor textarea{width:100%;min-height:54px;resize:vertical;padding:6px 8px;border:1px solid var(--ie-line);border-radius:var(--ui-r-2);background:var(--ie-white);color:var(--ie-ink);font:13px/1.6 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text;white-space:pre-wrap}
 .image-editor textarea:focus-visible{outline:3px solid var(--ie-focus);outline-offset:2px}
 .image-editor .ie-bubble-text{min-height:48px}
 .image-editor .ie-comment{min-height:64px}
@@ -88,23 +132,22 @@
 /* 关联目标与可选字段：右栏里的目标清单、关系选择、目标文字/局部放大/操作-当前-期望。
    目标清单用字母 A..H 对应预览里的 1A/1B 编号；单目标仍显示原编号。 */
 .image-editor .ie-bubble-targets{display:flex;flex-direction:column;gap:6px}
-.image-editor .ie-target-chip{display:flex;align-items:center;gap:6px;max-width:100%;padding:6px 8px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-white);font-size:12px;line-height:1.5}
+.image-editor .ie-target-chip{display:flex;align-items:center;gap:6px;max-width:100%;padding:6px 8px;border:1px solid var(--ie-line);border-radius:var(--ui-r-3);background:var(--ie-white);font-size:12px;line-height:1.5}
 .image-editor .ie-target-chip b{flex:none;display:grid;place-items:center;min-width:18px;height:18px;border-radius:50%;background:var(--ie-ink);color:var(--ie-paper);font-size:10px;font-weight:600}
 .image-editor .ie-target-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ie-muted)}
-.image-editor .ie-target-chip button{min-height:24px;padding:1px 7px;font-size:11px;background:var(--ie-mint)}
-.image-editor .ie-target-chip .ie-target-frame{flex:none;background:var(--ie-paper);border-color:var(--ie-edge);color:var(--ie-ink)}
-.image-editor .ie-target-chip .ie-target-frame[aria-pressed=true]{background:var(--ie-ink);border-color:var(--ie-ink);color:var(--ie-paper)}
+.image-editor .ie-target-chip button,.image-editor .ie-bubble-links button,.image-editor .ie-bubble-more button{min-height:24px;padding:1px 8px;border-radius:var(--ui-r-3);font-size:11px}
+.image-editor .ie-target-chip .ie-target-frame{flex:none}
+.image-editor .ie-target-chip .ie-target-frame:not([aria-pressed=true]){color:var(--ie-muted)}
 .image-editor .ie-bubble-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
-.image-editor .ie-bubble-links button{background:var(--ie-mint)}
 .image-editor .ie-bubble-relation{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--ie-muted)}
-.image-editor select{height:26px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-paper);color:var(--ie-ink);font:12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text}
-/* 关系下拉只换外观，不重建 listbox：纸白/浅绿、细绿边、小圆角，高度 26→30。
+.image-editor select{height:26px;border:1px solid var(--ie-line);border-radius:var(--ui-r-2);background:var(--ie-white);color:var(--ie-ink);font:12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text}
+/* 关系下拉只换外观，不重建 listbox：纸白/浅绿、细绿边、10px 小圆角，高度 26→30。
    下面 @supports 里用 base-select（Electron 44 的 Chromium 已支持）：select 与 ::picker(select)
    同时声明 appearance:base-select 才接管弹层；弹层自己在 top layer 并自动避让视口，不由面板算坐标。
    不支持的浏览器保留上面的原生 select，不隐藏、不降级功能。 */
-.image-editor select[data-setting="relation"]{height:30px;padding:0 7px;border-radius:7px;background:var(--ie-paper);color:var(--ie-ink)}
-.image-editor select[data-setting="relation"]:hover:not(:disabled){background:var(--ie-mint);border-color:var(--ie-edge)}
-.image-editor select[data-setting="relation"]:focus-visible{outline:2px solid var(--ie-focus);outline-offset:2px;background:var(--ie-mint)}
+.image-editor select[data-setting="relation"]{height:30px;padding:0 7px;border-radius:var(--ui-r-2);background:var(--ie-white);color:var(--ie-ink)}
+.image-editor select[data-setting="relation"]:hover:not(:disabled){background:var(--ie-hover);border-color:var(--ie-edge)}
+.image-editor select[data-setting="relation"]:focus-visible{outline:2px solid var(--ie-focus);outline-offset:2px;background:var(--ie-white)}
 @supports (appearance:base-select){
 .image-editor select[data-setting="relation"]{appearance:base-select;display:flex;align-items:center;gap:4px;padding:0 6px}
 .image-editor select[data-setting="relation"]::picker-icon{color:var(--ie-muted);font-size:10px}
@@ -117,22 +160,22 @@
 }
 .image-editor .ie-bubble-more{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--ie-line);font-size:11px;min-height:0;max-height:min(38vh,190px);overflow:auto;overscroll-behavior:contain}
 .image-editor .ie-bubble-more label{white-space:normal}
-.image-editor .ie-bubble-more input[type=text]{flex:1 1 8em;min-width:0;height:26px;padding:2px 6px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-white);color:var(--ie-ink);font:12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text}
-.image-editor .ie-bubble-more button{background:var(--ie-mint)}
+.image-editor .ie-bubble-more input[type=text]{flex:1 1 8em;min-width:0;height:26px;padding:2px 6px;border:1px solid var(--ie-line);border-radius:var(--ui-r-2);background:var(--ie-white);color:var(--ie-ink);font:12px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text}
 /* —— 便签层：绝对定位在画布上，卡子自己接指针，其余区域不拦画布 —— */
 .image-editor .ie-note-layer{position:absolute;inset:0;z-index:8;pointer-events:none}
 .image-editor .ie-note-card{position:absolute;display:flex;flex-direction:column;gap:5px;width:min(232px,calc(100% - 16px));max-height:calc(100% - 16px);pointer-events:auto;font-size:11.5px}
-.image-editor .ie-panel-title{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.image-editor .ie-panel-title{flex:1 1 auto;min-width:0;font-size:12.5px;font-weight:var(--ui-fw-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 便签底部操作行：固定在自己卡片里（flex:none），长文/更多/报错都只能自己滚，不能把它挤走。
    只放按钮，不放可变长文字；窄窗也只占一行，不会横向溢出。 */
 .image-editor .ie-card-foot{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:6px;padding-top:6px;border-top:1px solid var(--ie-line)}
-.image-editor .ie-card-foot .ie-done{flex:none;min-height:26px;padding:3px 14px;border:1px solid var(--ie-edge);border-radius:6px;background:var(--ie-mint);font-weight:600}
+.image-editor .ie-card-foot .ie-done{flex:none;min-height:26px;padding:3px 14px;border:1px solid transparent;border-radius:var(--ui-r-2);background:var(--ie-selected);color:var(--ie-selected-ink);font-weight:var(--ui-fw-3);box-shadow:inset 0 0 0 1px var(--ie-selected-ring)}
+.image-editor .ie-card-foot .ie-done:hover:not(:disabled),.image-editor .ie-card-foot .ie-done:active:not(:disabled){background:var(--ie-selected-hover);color:var(--ie-selected-ink)}
 .image-editor .ie-relation-ends{margin:0;font-size:11px;line-height:1.5;color:var(--ie-muted);overflow-wrap:anywhere;max-height:3.2em;overflow:auto}
 /* 这条批注牵着的连线：缺端的也在这里有入口（写明另一端不在当前画面），不靠隐藏快捷键 */
 .image-editor .ie-bubble-relations{display:flex;flex-direction:column;gap:3px}
-.image-editor .ie-bubble-relation-item{width:100%;min-height:24px;padding:2px 6px;border:1px solid var(--ie-line);border-radius:5px;background:var(--ie-white);color:var(--ie-ink);font-size:11px;line-height:1.45;text-align:left;white-space:normal;overflow-wrap:anywhere}
-.image-editor .ie-bubble-relation-item:hover:not(:disabled){background:var(--ie-mint)}
-.image-editor .ie-bubble-relation-item[aria-pressed=true]{background:var(--ie-mint);box-shadow:inset 0 0 0 1px var(--ie-edge);color:var(--ie-ink);font-weight:600}
+.image-editor .ie-bubble-relation-item{width:100%;min-height:24px;padding:2px 8px;border:1px solid transparent;border-radius:var(--ui-r-3);background:transparent;color:var(--ie-ink);font-size:11px;line-height:1.45;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.image-editor .ie-bubble-relation-item:hover:not(:disabled):not([aria-pressed=true]){background:var(--ie-hover)}
+.image-editor .ie-bubble-relation-item[aria-pressed=true]{font-weight:var(--ui-fw-3)}
 
 /* —— 只读预览：长截图结果默认在同窗浏览，只留输出、提示、成图与缩放条 —— */
 .image-editor.ie-preview .ie-toolbar,
@@ -144,6 +187,11 @@
 .image-editor.ie-preview .ie-main{grid-template-columns:minmax(0,1fr)}
 /* —— 连线共同说明用同一套便签，不再有画布浮条 —— */
 .image-editor .ie-relation-text{min-height:44px}
-.image-editor .ie-relation-bubble .ie-quiet{background:var(--ie-mint)}
 /* 图上简短文字预览：贴编号下方，单行省略；全文在便签里，这里只帮定位。 */
 .image-editor .ie-marker-note{position:absolute;transform:translateX(-50%);padding:1px 6px;border-radius:6px;background:rgba(247,250,246,.94);box-shadow:0 1px 3px rgba(32,56,46,.2);color:#20382e;font:11px/1.45 'Microsoft YaHei UI',system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+/* —— 深色只补必要的两条：编辑窗 body[data-ui="image-editor"] 的 --ui-* 由 theme.css 镜像，新令牌自动跟着变；
+   theme.css 把旧选中字色固定成 #e0eee5，这里让回共享镜像的深薄荷字（--ui-selected-ink），其余深色仍以 theme.css 为准。 —— */
+@media (prefers-color-scheme: dark){
+  body[data-ui] .image-editor button[aria-pressed=true],
+  body[data-ui] .image-editor button[aria-pressed=true]:active:not(:disabled){color:var(--ui-selected-ink)}
+}

@@ -302,3 +302,48 @@ func (b *selectionBridge) PreviewImage(ctx context.Context, token string) (previ
 	defer b.shell().endSelectionCall()
 	return b.service.PreviewImage(token)
 }
+
+// FavoriteGroups 取收藏分组清单（选区页收藏菜单用）。
+func (b *selectionBridge) FavoriteGroups(ctx context.Context) (clipFavoriteGroupList, error) {
+	if err := b.begin(ctx); err != nil {
+		return clipFavoriteGroupList{}, err
+	}
+	defer b.shell().endSelectionCall()
+	return b.service.FavoriteGroups()
+}
+
+// FavoriteCreateGroup 在选区页新建一个收藏分组。
+func (b *selectionBridge) FavoriteCreateGroup(ctx context.Context, name string) (clipFavoriteGroup, error) {
+	if err := b.begin(ctx); err != nil {
+		return clipFavoriteGroup{}, err
+	}
+	defer b.shell().endSelectionCall()
+	return b.service.FavoriteCreateGroup(name)
+}
+
+// FavoriteCapture 把本轮成图记进历史并标收藏。
+func (b *selectionBridge) FavoriteCapture(ctx context.Context, rect frameRect, longToken string, rounded bool, innerW, innerH float64) (selectionFavoriteState, error) {
+	if err := b.begin(ctx); err != nil {
+		return selectionFavoriteState{}, err
+	}
+	defer b.shell().endSelectionCall()
+	return b.service.FavoriteCapture(rect, longToken, rounded, innerW, innerH)
+}
+
+// FavoriteSet 收藏或取消收藏这张图（按历史 id）。
+func (b *selectionBridge) FavoriteSet(ctx context.Context, id int64, value bool) (selectionFavoriteState, error) {
+	if err := b.begin(ctx); err != nil {
+		return selectionFavoriteState{}, err
+	}
+	defer b.shell().endSelectionCall()
+	return b.service.FavoriteSet(id, value)
+}
+
+// FavoriteSetGroups 整组替换这张图挂的自定义分组。
+func (b *selectionBridge) FavoriteSetGroups(ctx context.Context, id int64, groupIDs any) (selectionFavoriteState, error) {
+	if err := b.begin(ctx); err != nil {
+		return selectionFavoriteState{}, err
+	}
+	defer b.shell().endSelectionCall()
+	return b.service.FavoriteSetGroups(id, groupIDs)
+}

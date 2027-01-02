@@ -770,7 +770,7 @@ export function initVideoEditor(doc, bridge, opts = {}) {
     try {
       range = createRange(Math.round(video.duration * 1000));
       history = []; draft = null; cutsKey = '';
-      status('拖动轨道定位；点「裁剪」在播放头处裁出一段，再调两端');
+      status('');
     } catch { range = null; status('无法读取视频时长，仍可保存原视频'); }
     render();
   });

@@ -6,6 +6,10 @@
   if (!api || typeof api.state !== 'function') return;
 
   const doc = document;
+  const capture = doc.getElementById('capture');
+  const captureLabel = doc.getElementById('capture-label');
+  const captureIcon = doc.getElementById('capture-icon');
+  const stopIcon = doc.getElementById('stop-icon');
   const hotkey = doc.getElementById('hotkey');
   const finishScroll = doc.getElementById('finish-scroll');
   const openLast = doc.getElementById('open-last');
@@ -18,7 +22,16 @@
 
   function applyState(state) {
     if (!state || typeof state !== 'object') return;
+    // 录制中首项原位变成「停止录制」：同一个按钮、同样高度，只换图标与文案，不显示截图键。
+    const recording = state.recording === true;
+    if (capture) capture.dataset.action = recording ? 'stop-recording' : 'capture';
+    if (captureLabel) captureLabel.textContent = recording ? '停止录制' : '开始截图';
+    // SVG 元素没有 HTML 的 hidden 属性反射，直接赋 .hidden 不会落到属性上；
+    // 显隐靠 tray-menu.css 的 [hidden]，所以两个图标必须用 toggleAttribute。
+    if (captureIcon) captureIcon.toggleAttribute('hidden', recording);
+    if (stopIcon) stopIcon.toggleAttribute('hidden', !recording);
     if (hotkey) {
+      hotkey.hidden = recording;
       hotkey.textContent = typeof state.hotkeyLabel === 'string' && state.hotkeyLabel ? state.hotkeyLabel : '—';
       const registered = state.hotkeyRegistered !== false;
       hotkey.classList.toggle('unregistered', !registered);

@@ -455,18 +455,61 @@ func (svc *selectionService) NativeFrame(token string) (nativeFramePayload, erro
 		shell.abortScrollSession(session, "bar-overlap")
 		return nativeFramePayload{}, fmt.Errorf("%v，未接收这帧", err)
 	}
-	bounds := img.Bounds()
-	raw := make([]byte, 0, bounds.Dx()*bounds.Dy()*4)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		start := img.PixOffset(bounds.Min.X, y)
-		raw = append(raw, img.Pix[start:start+bounds.Dx()*4]...)
+	raw, _, err := scrollFrameExactRGBA(img)
+	if err != nil {
+		return nativeFramePayload{}, fmt.Errorf("采样帧像素无效：%w", err)
 	}
+	bounds := img.Bounds()
 	return nativeFramePayload{
 		Fresh:  true,
 		Width:  bounds.Dx(),
 		Height: bounds.Dy(),
 		Data:   base64.StdEncoding.EncodeToString(raw),
 	}, nil
+}
+
+// scrollFrameExactRGBA 把一帧原生像素按可见范围交出紧凑排列的 RGBA（每像素 4 字节、逐行首尾相接）：
+// 可见范围在内存里本来就连续（步幅恰好等于 宽×4、且像素覆盖可见范围）时直接返回 img.Pix 的精确切片，
+// 不另拷一整帧；带行间填充、子图切片或其它不连续情况保留逐行复制到新分配的精确大小数组。
+// 返回的切片只覆盖可见范围，不带出可见范围以外的行间填充或尾部字节；越界（像素不够可见范围用）一律报错，不静默截短。
+//
+// direct 为真时切片借用 img.Pix，仅可在本次同步编码期间使用。编码期间像素稳定可证：
+// 长截图的帧只来自 ScrollSource.Next，它每帧新分配 payload（scroll_capture_windows.go:174）并包成新的 NRGBA（:186），
+// 去重另存一份 lastPixels 副本（:185）不共用底层，单飞锁（:123-138）保证不并发复用同一帧；
+// 返回的 img 只被 NativeFrame 本次调用同步读取、编码完即丢，没有其他持有者会改写像素。
+func scrollFrameExactRGBA(img *image.NRGBA) (pix []byte, direct bool, err error) {
+	if img == nil {
+		return nil, false, errors.New("采样帧为空")
+	}
+	bounds := img.Rect
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return []byte{}, false, nil
+	}
+	rowBytes := int64(w) * 4
+	need := rowBytes * int64(h)
+	if need <= 0 || need > int64(len(img.Pix)) {
+		return nil, false, errors.New("采样帧像素不足可见范围")
+	}
+	stride := int64(img.Stride)
+	// 可见范围连续：Pix[0] 就是 Rect.Min 处像素，行距恰好 宽×4，可见范围就是 Pix 开头的 need 字节；
+	// 用全切片表达式卡住容量，后续对返回值的 append 不可能碰到尾部填充或越界。
+	if stride == rowBytes {
+		return img.Pix[:int(need):int(need)], true, nil
+	}
+	if h > 1 && stride <= 0 {
+		return nil, false, errors.New("采样帧步幅无效")
+	}
+	raw := make([]byte, 0, int(need))
+	for row := int64(0); row < int64(h); row++ {
+		start := row * stride
+		end := start + rowBytes
+		if start < 0 || end > int64(len(img.Pix)) {
+			return nil, false, errors.New("采样帧像素越界")
+		}
+		raw = append(raw, img.Pix[int(start):int(end)]...)
+	}
+	return raw, false, nil
 }
 
 // ScrollReady 在遮罩显示并自检通过后回执，页面才真正开采样。

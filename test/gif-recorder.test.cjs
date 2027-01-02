@@ -287,7 +287,8 @@ test('录制页只用 blob 图片与 textContent：源码无 innerHTML/fetch，C
   const css = fs.readFileSync(path.join(__dirname, '../renderer/gif-recorder.css'), 'utf8');
   assert.match(css, /\[hidden\]\{display:none!important\}/);
   assert.match(css, /#image\{[^}]*object-fit:contain/);
-  assert.match(css, /:root\{[^}]*--surface:#fffdf8/);
+  assert.match(css, /:root\{[^}]*--surface:var\(--ui-card\)/, '卡片/底色取共享令牌');
+  assert.match(css, /:root\{[^}]*--primary:var\(--ui-primary\)/, '主按钮仍为薄荷（浅色走共享梯度令牌）');
   assert.match(css, /#gif-close-confirm\{[^}]*background:var\(--surface\)/);
 });
 
@@ -449,6 +450,25 @@ test('录制条与预览的基础按钮不再挂悬停说明，只留复制那�
   }
   assert.match(html.match(/<button id="copy"[^>]*>/)[0], /title="接收软件需支持文件粘贴"/);
   assert.doesNotMatch(html, /<section id="record"[^>]*title=/, '浮条上也不挂整条说明');
+});
+
+test('准备/录制状态不堆操作教学：按钮自己说动作，Esc 与错误仍保留', async () => {
+  const ready = recorderHarness({ status: { mode: 'ready' } });
+  await tick();
+  assert.equal(ready.nodes.mode.textContent, '准备就绪');
+  assert.equal(ready.nodes.message.textContent, '', '不再写「点开始开录」');
+  assert.equal(ready.nodes.stop.hidden, true, '准备态不露停止');
+  assert.equal(ready.nodes.cancel.hidden, false, '取消仍可用');
+  const recording = recorderHarness({ status: { mode: 'recording' } });
+  await tick();
+  assert.equal(recording.nodes.mode.textContent, '录制中');
+  assert.match(recording.nodes.message.textContent, /Esc 停止/);
+  assert.doesNotMatch(recording.nodes.message.textContent, /点「停止」/);
+  const failing = recorderHarness({ status: { mode: 'error', message: '录制预检失败' } });
+  await tick();
+  assert.equal(failing.nodes.mode.textContent, '录制未完成');
+  assert.equal(failing.nodes.message.textContent, '录制预检失败', '失败原因仍如实显示');
+  assert.equal(failing.nodes['record-retry'].hidden, false, '仍可重录');
 });
 
 test('边框页是纯静态色条：无脚本、无 IPC、无网络、不再整屏铺一层', () => {

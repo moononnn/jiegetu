@@ -72,6 +72,10 @@ func (s *webShell) videoFrontend(files http.Handler) http.Handler {
 			s.serveSelectionFrame(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/_capture/editor/") {
+			s.serveEditorSource(w, r)
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, "/_capture/") {
 			files.ServeHTTP(w, r)
 			return

@@ -10,10 +10,10 @@ const { HTMLElement } = require('./fixtures/editor-dom.cjs');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../renderer/tray-menu.html'), 'utf8');
 const SCRIPT = fs.readFileSync(path.join(__dirname, '../renderer/tray-menu.js'), 'utf8');
-const BODY = /<body>([\s\S]*)<\/body>/.exec(HTML)[1];
+const BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(HTML)[1];
 
 function bridge(initial = {}) {
-  const state = { hotkeyLabel: 'F1', hotkeyRegistered: true, canFinishScroll: false, hasLastFile: false, ...initial };
+  const state = { hotkeyLabel: 'F1', hotkeyRegistered: true, canFinishScroll: false, hasLastFile: false, recording: false, ...initial };
   const calls = { actions: [], ready: 0, dismissed: 0, states: 0 };
   let emitState;
   let emitReopen;
@@ -213,10 +213,35 @@ test('窗口收起后被复用：reopen 解开点击锁与禁用项，Esc 也能
   assert.equal(ui.calls.dismissed, 2, '复用后 Esc 重新有效');
 });
 
+test('录制中首项原位换成停止录制：换图标与文案、不显示截图键，点它派发 stop-recording', async () => {
+  assert.equal((HTML.match(/class="item primary"/g) || []).length, 1, '停止录制复用首项，不另加一行');
+  const ui = await createUi({ initial: { recording: true } });
+  const capture = ui.get('capture');
+  assert.equal(ui.get('capture-label').textContent, '停止录制');
+  assert.equal(capture.getAttribute('data-action'), 'stop-recording');
+  assert.equal(ui.get('hotkey').hidden, true, '录制中不显示截图键');
+  assert.equal(ui.get('stop-icon').getAttribute('hidden'), null, '换成停止图标（SVG 看 hidden 属性）');
+  assert.equal(ui.get('capture-icon').getAttribute('hidden'), '', '截图图标挂上 hidden 属性');
+  assert.equal(ui.document.querySelectorAll('.item').length, 8, '菜单项数量与高度结构不变');
+  ui.click(capture);
+  assert.deepEqual(ui.calls.actions, ['stop-recording']);
+});
+
+test('停止录制后回到非录制状态：恢复开始截图、截图键与截图图标', async () => {
+  const ui = await createUi({ initial: { recording: true } });
+  ui.push({ recording: false, hotkeyLabel: 'F1' });
+  assert.equal(ui.get('capture-label').textContent, '开始截图');
+  assert.equal(ui.get('capture').getAttribute('data-action'), 'capture');
+  assert.equal(ui.get('hotkey').hidden, false);
+  assert.equal(ui.get('hotkey').textContent, 'F1');
+  assert.equal(ui.get('stop-icon').getAttribute('hidden'), '', '停止图标挂回 hidden 属性');
+  assert.equal(ui.get('capture-icon').getAttribute('hidden'), null, '截图图标去掉 hidden 属性');
+});
+
 test('动作返回失败时按最新状态恢复，而不是留下整扇禁用菜单', async () => {
   let rejectOnce = true;
   const api = {
-    state: async () => ({ hotkeyLabel: 'F1', hotkeyRegistered: true, canFinishScroll: false, hasLastFile: false }),
+    state: async () => ({ hotkeyLabel: 'F1', hotkeyRegistered: true, canFinishScroll: false, hasLastFile: false, recording: false }),
     ready: async () => true,
     action: () => {
       if (rejectOnce) { rejectOnce = false; return Promise.reject(new Error('expired')); }

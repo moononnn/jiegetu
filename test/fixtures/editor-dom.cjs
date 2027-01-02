@@ -114,7 +114,12 @@ class HTMLElement {
   get className() { return [...this._classes].join(' '); }
   set className(value) { this._classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
   get hidden() { return this._hidden; }
-  set hidden(value) { this._hidden = Boolean(value); if (this._hidden) this.attributes.set('hidden', ''); else this.attributes.delete('hidden'); }
+  set hidden(value) {
+    this._hidden = Boolean(value);
+    // SVG 元素（如 <svg>）没有 HTML 的 hidden 属性反射：直接赋 .hidden 只是普通字段，不改 hidden 属性。
+    if (this.tagName === 'SVG') return;
+    if (this._hidden) this.attributes.set('hidden', ''); else this.attributes.delete('hidden');
+  }
   get id() { return this.getAttribute('id') || ''; }
   set id(value) { this.setAttribute('id', value); }
   get type() { return this.getAttribute('type') || ''; }
@@ -135,6 +140,16 @@ class HTMLElement {
     if (name === 'hidden') this._hidden = true;
   }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  toggleAttribute(name, force) {
+    const on = force === undefined ? !this.attributes.has(name) : Boolean(force);
+    if (on) {
+      this.setAttribute(name, '');
+    } else {
+      this.attributes.delete(name);
+      if (name === 'hidden') this._hidden = false;
+    }
+    return on;
+  }
   removeAttribute(name) { this.attributes.delete(name); if (name === 'value') this.value = ''; }
 
   get children() { return this.childNodes.filter(node => node.nodeType === 1); }

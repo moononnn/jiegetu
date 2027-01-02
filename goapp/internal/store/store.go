@@ -102,6 +102,18 @@ CREATE TABLE IF NOT EXISTS stash_groups (
   summary TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS stash_groups_updated ON stash_groups (updated_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS favorite_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS favorite_group_items (
+  group_id INTEGER NOT NULL,
+  history_id INTEGER NOT NULL,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (group_id, history_id)
+);
+CREATE INDEX IF NOT EXISTS favorite_group_items_history ON favorite_group_items (history_id);
 `
 
 // Store 是一个已打开的剪贴板库。

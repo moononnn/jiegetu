@@ -15,6 +15,7 @@
   let mode = '';
   let exiting = false;
   let busy = false;
+  let openSeq = 0;
 
   const editor = window.createImageEditor({
     root,
@@ -45,24 +46,19 @@
     try { editor.setStatus(message); } catch { /* 状态栏不可用不影响保留数据。 */ }
   }
 
-  // 右上角的「编辑图片」只在同窗预览时出现；进入编辑就收起，返回预览再出现。
+  // 顶栏动作：「编辑图片」只在长截图同窗预览时出现；「‹ 返回预览」只在长截图编辑态出现（同窗切回预览）。
+  // 普通截图和一摞编辑窗有窗口自带的 X，页内不再重复一个「‹ 关闭 / ‹ 取消」。
   function syncChrome() {
     const preview = isLongResult() && editor.previewMode === true;
     if (editButton) editButton.hidden = !preview;
+    const backButton = root.querySelector('[data-action="close"]');
+    if (backButton) backButton.hidden = !isLongResult();
   }
 
   // 从「一摞」图片卡进来的编辑窗：保留圆角勾选与「保存 / 另存…」（只写文件，不复制到剪贴板），
   // 不叫「保存并复制 / 另存并复制」，也不改这一摞；主按钮「复制」改成「存回一摞」。
   function applyStashChrome() {
-    const backButton = root.querySelector('[data-action="close"]');
-    if (!isStash()) {
-      // 普通截图编辑窗就是这轮截图的唯一页面：返回/关闭即申请退出，不再回到带「重新框选」的框选页。
-      if (!isLongResult() && backButton) {
-        backButton.textContent = '‹ 关闭';
-        backButton.title = '关闭编辑并结束这轮截图；未保存的改动会先确认';
-      }
-      return;
-    }
+    if (!isStash()) return;
     const segmentsButton = root.querySelector('[data-action="segments"]');
     if (segmentsButton) { segmentsButton.hidden = true; segmentsButton.style.display = 'none'; }
     const roundedButton = root.querySelector('[data-action="rounded"]');
@@ -86,10 +82,6 @@
     if (copyButton) {
       copyButton.textContent = '存回一摞';
       copyButton.title = '把编辑好的这一张存回这一摞，回到面板后可和其他内容一起粘贴';
-    }
-    if (backButton) {
-      backButton.textContent = '‹ 取消';
-      backButton.title = '放弃这次编辑，回到这一摞；这一项原样不变';
     }
   }
 
@@ -241,14 +233,17 @@
 
   // 打开指令：同 token 时编辑器只重新显示（不重解码、不丢草稿与操作历史），新 token 才加载新图。
   // 先切好展示形态再回 ready：主进程收到 ready 时窗口还没上屏，第一帧就是预览（不会先闪一下工具栏）。
+  // 原图由受限路由的 PNG URL 交给编辑器里原来的 img 解码路径，不在本页 fetch/ArrayBuffer/建临时画布。
   async function handleOpen(payload) {
     if (!payload || typeof payload.token !== 'string') return;
+    const seq = ++openSeq;
     const reopening = token === payload.token;
     token = payload.token;
     presentation = typeof payload.presentation === 'string' ? payload.presentation : '';
     mode = typeof payload.mode === 'string' ? payload.mode : '';
     try {
       await editor.open(payload);
+      if (seq !== openSeq) return;
       // 同一份文档重开/唤回不覆盖宿主本地模式；只有新文档才按 presentation 决定进不进预览。
       if (!reopening && payload.presentation === 'long-result' && editor.setPreviewMode(true) !== true) {
         throw new Error('结果页没能进入预览');
@@ -258,11 +253,12 @@
       await host.ready(token);
       // 报送出口只有「复制」：批注会连同坐标和全文画在图片下方，粘到哪里由用户自己决定。
       setStatus(isStash()
-        ? '改好后点「存回一摞」更新这一摞；「保存 / 另存」只写文件、不改这一摞；点「取消」不改这一张。'
+        ? '「保存 / 另存」只写文件；「存回一摞」才更新这一摞。'
         : editor.previewMode === true
-          ? '长截图预览 · 滚轮查看、Ctrl＋滚轮缩放；要标注就点右上角的「编辑图片」。'
-          : '保存各条批注后点「复制」：批注附在图片下方，复制后可粘贴到其他应用。');
+          ? '长截图预览 · 点右上角「编辑图片」标注。'
+          : '改好后点「复制」或「保存并复制」；批注会附在图片下方。');
     } catch (error) {
+      if (seq !== openSeq) return;
       setStatus(`编辑页打开失败：${error?.message || error}`);
       await host.openFailed(token, error?.message || String(error)).catch(() => {});
     }

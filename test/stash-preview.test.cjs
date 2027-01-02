@@ -139,11 +139,14 @@ test('看大图页：DOM 与样式是纸色小窗，只有右上角叉叉、尺�
   assert.match(html, /src="stash-preview\.js" defer/);
   assert.match(html, /href="theme\.css"/);
   const css = fs.readFileSync(path.join(__dirname, '../renderer/stash-preview.css'), 'utf8');
-  assert.match(css, /--bg:#fbf8f2/);
-  assert.match(css, /#viewer\{[^}]*border-radius:14px/);
+  assert.match(html, /<link rel="stylesheet" href="ui\.css">/, '先引共享视觉基础');
+  assert.match(html, /<body data-ui="stash-preview">/, '显式声明接入');
+  assert.match(css, /#viewer\{[^}]*background:var\(--ui-paper\)[^}]*border-radius:var\(--ui-r-1\)/, '窗面走纸色令牌与 14px 面板圆角');
   assert.match(css, /\.viewer-head\{[^}]*height:44px[^}]*justify-content:flex-end[^}]*--app-region:drag/);
   assert.match(css, /#close\{[^}]*width:30px;height:30px/);
+  assert.match(html, /id="close"[^>]*>\s*<svg[^>]*><path d="M5\.5 5\.5l9 9M14\.5 5\.5l-9 9"\/><\/svg>/, '关闭按钮用线性叉图标');
   assert.match(css, /\.viewer-bar\{[^}]*height:40px/);
   assert.match(css, /\.image\.loading\{visibility:hidden\}/);
   assert.match(css, /\.stage\.pannable\{cursor:grab\}/);
+  assert.match(css, /\.tools button\{[^}]*border:0;border-radius:var\(--ui-r-3\)/, '缩放三颗合成一组幽灵按钮，不各画边框');
 });

@@ -599,7 +599,7 @@ func (svc *selectionService) Commit(rect frameRect, action string, longToken str
 		svc.shell.closeSelectionIf(live, "copied")
 		return commitResult{OK: true, Copied: true, Message: "已复制"}, nil
 	}
-	path, canceled, err := svc.shell.saveImage(img, action == "save")
+	path, canceled, copyErr, err := svc.shell.saveImageAndCopy(img, action == "save")
 	if err != nil {
 		return commitResult{OK: false, Message: "保存失败：" + err.Error()}, nil
 	}
@@ -607,7 +607,6 @@ func (svc *selectionService) Commit(rect frameRect, action string, longToken str
 		return commitResult{Canceled: true, Message: "已取消保存，没有写文件也没有复制"}, nil
 	}
 	svc.shell.lastFile = path
-	copyErr := svc.shell.copyImageToClipboard(img)
 	svc.shell.closeSelectionIf(live, "saved")
 	diag.Record("capture-commit", map[string]any{"action": action, "width": img.Bounds().Dx(), "height": img.Bounds().Dy(), "copied": copyErr == nil})
 	message := "已保存到 " + path
@@ -695,22 +694,21 @@ func (svc *selectionService) RequestExit(token, source string) (bool, error) {
 }
 
 // finishLongOutput 保存或复制拼好的长图；成功后结束本轮。
+// 圆角不复制整张长图：由只读四角视图编码器按需在行缓冲上改 alpha，原长图保持不变。
 func (s *webShell) finishLongOutput(long *image.NRGBA, action string, rounded bool) (commitResult, error) {
 	live := s.sel
-	img := long
-	if rounded {
-		copyOf := nrgbaOf(long)
-		applyScreenshotCorners(copyOf)
-		img = copyOf
-	}
 	if action == "copy" {
-		if err := s.copyImageToClipboard(img); err != nil {
+		data, err := encodeLongOutputPNG(long, rounded)
+		if err != nil {
+			return commitResult{OK: false, Message: "复制失败：" + err.Error()}, nil
+		}
+		if err := s.copyPNGBytesToClipboard(data); err != nil {
 			return commitResult{OK: false, Message: "复制失败：" + err.Error()}, nil
 		}
 		s.closeSelectionIf(live, "long-copied")
 		return commitResult{OK: true, Copied: true, Message: "已复制长图"}, nil
 	}
-	path, canceled, err := s.saveImage(img, action == "save")
+	path, canceled, copyErr, err := s.saveLongOutputAndCopy(long, rounded, action == "save")
 	if err != nil {
 		return commitResult{OK: false, Message: "保存失败：" + err.Error()}, nil
 	}
@@ -718,7 +716,6 @@ func (s *webShell) finishLongOutput(long *image.NRGBA, action string, rounded bo
 		return commitResult{Canceled: true, Message: "已取消保存，长图保留，可重新保存或复制"}, nil
 	}
 	s.lastFile = path
-	copyErr := s.copyImageToClipboard(img)
 	s.closeSelectionIf(live, "long-saved")
 	message := "已保存到 " + path
 	if copyErr != nil {
@@ -773,20 +770,34 @@ func selectionToPixels(rect frameRect, innerW, innerH float64, frame *desktopFra
 	return sel, nil
 }
 
-// copyImageToClipboard 把成图编码成 PNG 交给系统剪贴板。
-func (s *webShell) copyImageToClipboard(img *image.NRGBA) error {
+// encodeImagePNG 把成图按规范 PNG 编码一次；保存并复制的路径共用同一份字节。
+func encodeImagePNG(img *image.NRGBA) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := encodePNG(&buf, img); err != nil {
-		return err
+		return nil, err
 	}
-	data := transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes())))
-	if err := clipboardWrite(data); err != nil {
+	return buf.Bytes(), nil
+}
+
+// copyPNGBytesToClipboard 把已经编码好的 PNG 字节交给系统剪贴板；字节只在本次调用内借用。
+func (s *webShell) copyPNGBytesToClipboard(data []byte) error {
+	payload := transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, data)))
+	if err := clipboardWrite(payload); err != nil {
 		return err
 	}
 	if s.stash != nil {
-		s.stash.observeOwnCopy(buf.Bytes())
+		s.stash.observeOwnCopy(data)
 	}
 	return nil
+}
+
+// copyImageToClipboard 把成图编码成 PNG 交给系统剪贴板。
+func (s *webShell) copyImageToClipboard(img *image.NRGBA) error {
+	data, err := encodeImagePNG(img)
+	if err != nil {
+		return err
+	}
+	return s.copyPNGBytesToClipboard(data)
 }
 
 // clipboardWrite 生产走系统剪贴板；测试里换成假的。
@@ -797,42 +808,86 @@ var saveDialogFunc = func(opts mygo.SaveDialogOptions) (string, error) {
 	return mygo.Dialog.Save(opts)
 }
 
-// saveImage 落地一张 PNG：askPath=true 直接写设置里的文件夹，否则弹另存框。
-// 返回的 canceled 表示用户在对话框里取消。
-func (s *webShell) saveImage(img *image.NRGBA, askPath bool) (string, bool, error) {
-	owner := s.sel
-	return s.saveImageTo(img, askPath, owner.window(), func() bool { return s.sel == owner })
+// saveImageTo 与 saveImageAndCopy 同一套命名、目录与独占写入，但只存文件、不走剪贴板；
+// 可由调用方指定对话框父窗口与失效校验：一摞编辑窗没有选会话，也要能弹自己的「另存」框。
+func (s *webShell) saveImageTo(img *image.NRGBA, askPath bool, parent *mygo.Window, stillValid func() bool) (string, bool, error) {
+	target, canceled, err := s.resolveSaveTarget(img, askPath, parent, stillValid)
+	if err != nil || canceled {
+		return "", canceled, err
+	}
+	if err := savePNGExclusive(target, img); err != nil {
+		return "", false, err
+	}
+	return target, false, nil
 }
 
-// saveImageTo 与 saveImage 同一套命名、目录与独占写入，但可由调用方指定对话框父窗口与失效校验；
-// 一摞编辑窗没有选会话，也要能弹自己的「另存」框（只存文件，不走剪贴板）。
-func (s *webShell) saveImageTo(img *image.NRGBA, askPath bool, parent *mygo.Window, stillValid func() bool) (string, bool, error) {
+// saveImageAndCopy 保存并复制成图：只编码一次，同一份 PNG 字节既独占写文件又交剪贴板。
+// 取消时零编码零写入；保存成功但复制失败时 copyErr 单独返回，文件已落盘。
+func (s *webShell) saveImageAndCopy(img *image.NRGBA, askPath bool) (path string, canceled bool, copyErr error, saveErr error) {
+	owner := s.sel
+	return s.saveImageAndCopyTo(img, askPath, owner.window(), func() bool { return s.sel == owner })
+}
+
+// saveImageAndCopyTo 与 saveImageAndCopy 相同，可由调用方指定对话框父窗口与失效校验。
+func (s *webShell) saveImageAndCopyTo(img *image.NRGBA, askPath bool, parent *mygo.Window, stillValid func() bool) (path string, canceled bool, copyErr error, saveErr error) {
+	target, canceled, err := s.resolveSaveTarget(img, askPath, parent, stillValid)
+	if err != nil || canceled {
+		return "", canceled, nil, err
+	}
+	data, err := encodeImagePNG(img)
+	if err != nil {
+		return "", false, nil, err
+	}
+	if err := savePNGBytesExclusive(target, data); err != nil {
+		return "", false, nil, err
+	}
+	return target, false, s.copyPNGBytesToClipboard(data), nil
+}
+
+// saveLongOutputAndCopy 长图保存并复制：圆角由只读四角视图编码处理，不复制整张长图；
+// 取消另存时零编码零写入；文件与剪贴板共用同一份字节。
+func (s *webShell) saveLongOutputAndCopy(long *image.NRGBA, rounded, askPath bool) (path string, canceled bool, copyErr error, saveErr error) {
+	owner := s.sel
+	target, canceled, err := s.resolveSaveTarget(long, askPath, owner.window(), func() bool { return s.sel == owner })
+	if err != nil || canceled {
+		return "", canceled, nil, err
+	}
+	data, err := encodeLongOutputPNG(long, rounded)
+	if err != nil {
+		return "", false, nil, err
+	}
+	if err := savePNGBytesExclusive(target, data); err != nil {
+		return "", false, nil, err
+	}
+	return target, false, s.copyPNGBytesToClipboard(data), nil
+}
+
+// resolveSaveTarget 决定这张图写到哪里：askPath=true 弹另存框，否则直接写设置里的文件夹。
+// canceled 表示用户在对话框里取消（或会话已失效），此时不该编码或写文件。
+func (s *webShell) resolveSaveTarget(img *image.NRGBA, askPath bool, parent *mygo.Window, stillValid func() bool) (string, bool, error) {
 	folder := s.resolveSaveFolder()
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return "", false, err
 	}
 	name := screenshotFileName(time.Now(), img.Bounds().Dx(), img.Bounds().Dy())
 	target := filepath.Join(folder, name)
-	if askPath {
-		chosen, err := saveDialogFunc(mygo.SaveDialogOptions{
-			Parent:      parent,
-			Title:       "保存截图",
-			ButtonLabel: "保存",
-			DefaultPath: target,
-			Filters:     []mygo.FileFilter{{Name: "PNG 图片", Extensions: []string{"png"}}},
-		})
-		if err != nil {
-			return "", false, err
-		}
-		if chosen == "" || (stillValid != nil && !stillValid()) {
-			return "", true, nil
-		}
-		target = chosen
+	if !askPath {
+		return target, false, nil
 	}
-	if err := savePNGExclusive(target, img); err != nil {
+	chosen, err := saveDialogFunc(mygo.SaveDialogOptions{
+		Parent:      parent,
+		Title:       "保存截图",
+		ButtonLabel: "保存",
+		DefaultPath: target,
+		Filters:     []mygo.FileFilter{{Name: "PNG 图片", Extensions: []string{"png"}}},
+	})
+	if err != nil {
 		return "", false, err
 	}
-	return target, false, nil
+	if chosen == "" || (stillValid != nil && !stillValid()) {
+		return "", true, nil
+	}
+	return chosen, false, nil
 }
 
 // screenshotFileName 对齐旧版命名：时间戳 + 输出尺寸 + 8 位随机后缀。

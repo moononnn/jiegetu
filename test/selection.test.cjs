@@ -72,34 +72,46 @@ function boundedSample(rgba, width, height, longEdge = 768) {
 const overlapArea = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-async function harness({ viewport, failOnce = false, cancelOnce = false, commitResult = null, diagnostic = false, pixelsFrame, sharpGate, decodeFails = false, previewGate, previewDecodeFails = false, scrollFails = false, scrollCanceled = false, fullPreviewFails = false, fullPreviewGate, editSourceFails = false, editSourceGate, editStateFails = null, editStateGate = null, openFails = false, exportFails = false, clipboardFails = false, commitGate, mode = 'single', frame, screens, windowFrame, windowRegions, windowRegionsPending = false, windowRegionsBase, windowRegionsDetailed, visualDetector, controlDetector, withControlWorker = false, visualTimers, withRecognizeText = false, recordFails = false, recordCanceled = false, recordGate, videoError = null, exitKept = false, exitFails = false, exitGate } = {}) {
+async function harness({ viewport, failOnce = false, cancelOnce = false, commitResult = null, diagnostic = false, pixelsFrame, sharpGate, decodeFails = false, previewGate, previewDecodeFails = false, scrollFails = false, scrollCanceled = false, fullPreviewFails = false, fullPreviewGate, editSourceFails = false, editSourceGate, editStateFails = null, editStateGate = null, openFails = false, exportFails = false, clipboardFails = false, commitGate, mode = 'single', frame, screens, windowFrame, windowRegions, windowRegionsPending = false, windowRegionsBase, windowRegionsDetailed, visualDetector, controlDetector, withControlWorker = false, visualTimers, withRecognizeText = false, recordFails = false, recordCanceled = false, recordGate, videoError = null, exitKept = false, exitFails = false, exitGate, frameResponse, favoriteCaptureResult, favoriteCaptureFails = null, favoriteCaptureGate, favoriteSetResult, favoriteSetFails = null, favoriteSetGate, favoriteGroupsList = [] } = {}) {
   const listeners = new Map(), windowListeners = new Map();
+  const realSetTimeout = globalThis.setTimeout;
+  const localStorageValues = new Map();
+  const localStorage = { getItem: key => localStorageValues.get(String(key)) ?? null, setItem: (key, value) => localStorageValues.set(String(key), String(value)) };
   const captures = new Set();
   const canvases = [];
   const commits = [];
   let cancels = 0;
   let completeScroll;
   const recognizePayloads = [];
-  const scrolls = [], traces = [], cancelReasons = [], editSources = [], editStates = [], records = [], videos = [], exits = [], previews = [];
+  const scrolls = [], traces = [], cancelReasons = [], editSources = [], editStates = [], records = [], videos = [], exits = [], previews = [], favorites = [];
   let emitEditorPreview = () => {}, detailPulls = 0;
-  const nodes = Object.fromEntries(['desktop-canvas', 'desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'copy', 'copy-rounded', 'stash', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
-    hidden: ['box', 'actions', 'image-viewer', 'retake', 'copy-rounded'].includes(id), style: {}, textContent: '', disabled: false,
+  const nodes = Object.fromEntries(['desktop-canvas', 'desktop', 'box', 'veil', 'hint', 'actions', 'save', 'save-as', 'save-more', 'save-menu', 'copy', 'copy-rounded', 'favorite', 'favorite-more', 'favorite-label', 'favorite-panel', 'rebox-confirm', 'rebox-confirm-keep', 'rebox-confirm-discard', 'stash', 'edit', 'record-gif', 'record-video', 'audio-system', 'audio-mic', 'long-preview', 'retake', 'image-editor', 'image-viewer', 'viewer-scroll', 'viewer-image', 'viewer-close', 'zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original', 'zoom-label', 'viewer-status'].map(id => [id, {
+    hidden: ['box', 'actions', 'image-viewer', 'retake', 'copy-rounded', 'rebox-confirm', 'save-menu'].includes(id), style: {}, textContent: '', disabled: false,
     clientWidth: 900, clientHeight: 600, scrollLeft: 0, scrollTop: 0, focus() { this.focused = true; },
     offsetWidth: 236, offsetHeight: 54, naturalWidth: 2000, naturalHeight: 1600,
     setPointerCapture: id => captures.add(id), hasPointerCapture: id => captures.has(id), releasePointerCapture: id => captures.delete(id),
     setAttribute(key,value) { this[key] = value; }, getAttribute(key) { return this[key]; }, classList: { toggle() {} },
-    decode: async () => {}, addEventListener(type, fn) { this[type] = fn; }
+    decode: async () => {}, addEventListener(type, fn) { this[type] = fn; }, children: [], append(...items) { this.children.push(...items); }
   }]));
+  nodes['favorite-panel'].querySelector = selector => selector === '.fav-quick-tip' ? nodes['favorite-panel'].children.find(node => node.className === 'fav-quick-tip') : null;
+  nodes['favorite-panel'].classList = { classes: new Set(), toggle(name, force) { if (force) this.classes.add(name); else this.classes.delete(name); }, contains(name) { return this.classes.has(name); } };
   nodes['long-preview'].decode = async () => { if (previewGate) await previewGate; if (previewDecodeFails) throw new Error('SECRET_PREVIEW_ERROR'); };
+  // 选框几何写入计数：拖动优化后几何没变时不应再写 style。
+  const boxStyleWrites = [];
+  nodes.box.style = new Proxy({}, { set(target, prop, value) { boxStyleWrites.push([prop, value]); target[prop] = value; return true; } });
   const previewTokens = [], fullRequests = [];
   if (decodeFails) nodes.desktop.decode = async () => { throw new Error('SECRET_IMAGE_ERROR'); };
-  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes.copy, nodes['copy-rounded'], nodes.stash, nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video']].includes(target);
+  nodes.actions.contains = target => [nodes.actions, nodes.save, nodes['save-as'], nodes['save-more'], nodes['save-menu'], nodes.copy, nodes['copy-rounded'], nodes.stash, nodes.edit, nodes.retake, nodes['record-gif'], nodes['record-video'], nodes.favorite, nodes['favorite-more'], nodes['favorite-panel']].includes(target);
   nodes['image-viewer'].contains = target => ['image-viewer','viewer-scroll','viewer-image','viewer-close','zoom-in','zoom-out','zoom-fit','zoom-original'].some(id => target === nodes[id]);
   const canvasPutSizes = [];
-  nodes['desktop-canvas'].getContext = () => ({ putImageData(image) { canvasPutSizes.push([image.width, image.height]); } });
+  const canvasPuts = [];
+  nodes['desktop-canvas'].getContext = () => ({ putImageData(image) { canvasPutSizes.push([image.width, image.height]); canvasPuts.push({ width: image.width, height: image.height, data: image.data, buffer: image.data.buffer }); } });
   const document = { querySelector: selector => nodes[selector.slice(1)], title: '截个图 · 框选截图',
     addEventListener(type, fn) { listeners.set(type, fn); },
-    createElement: () => {
+    createElement: tag => {
+      if (tag !== 'canvas') return { tagName: String(tag || '').toUpperCase(), children: [], className: '', textContent: '', hidden: false, offsetHeight: 50,
+        classList: { toggle() {} }, setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; },
+        addEventListener(type, fn) { this[type] = fn; }, append(...items) { this.children.push(...items); }, focus() { this.focused = true; } };
       const canvas = { width: 0, height: 0 };
       canvas.getContext = () => ({ drawImage() {},
         getImageData() { return { data: new Uint8ClampedArray(Math.max(4, canvas.width * canvas.height * 4)) }; } });
@@ -118,6 +130,26 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     beginRecord: async rect => { records.push({ ...rect }); if (recordGate) await recordGate; if (recordFails) throw new Error('录制预检失败'); return recordCanceled?{started:false,canceled:true}:{ started: true }; },
     beginVideo: async payload => { videos.push(payload); if (videoError) throw new Error(videoError); return { started: true }; },
     onScrollComplete: fn => { completeScroll = fn; },
+    favoriteGroups: async () => ({ groups: favoriteGroupsList, total: favoriteGroupsList.length, default: 0 }),
+    favoriteCreateGroup: async name => ({ id: 9, name: String(name || '') }),
+    favoriteCapture: async (rect, longToken, rounded) => {
+      favorites.push({ kind: 'capture', rect: JSON.parse(JSON.stringify(rect)), longToken, rounded });
+      if (favoriteCaptureGate) await favoriteCaptureGate;
+      if (favoriteCaptureFails) throw new Error(favoriteCaptureFails === true ? '收藏写入失败' : favoriteCaptureFails);
+      if (favoriteCaptureResult !== undefined) return typeof favoriteCaptureResult === 'function' ? favoriteCaptureResult({ rect, longToken, rounded }) : favoriteCaptureResult;
+      return { id: 7, favorite: true, groups: [] };
+    },
+    favoriteSet: async (id, value) => {
+      favorites.push({ kind: 'set', id, value });
+      if (favoriteSetGate) await favoriteSetGate;
+      if (favoriteSetFails) throw new Error('收藏状态写入失败');
+      if (favoriteSetResult !== undefined) return typeof favoriteSetResult === 'function' ? favoriteSetResult(id, value) : favoriteSetResult;
+      return { id, favorite: value === true, groups: [] };
+    },
+    favoriteSetGroups: async (id, groups) => {
+      favorites.push({ kind: 'groups', id, groups: [...groups] });
+      return { id, favorite: true, groups: groups.map(groupId => ({ id: groupId, name: '组' + groupId })) };
+    },
     previewReady: async token => { previewTokens.push(token); return true; },
     previewImage: async token => { fullRequests.push(token); if (fullPreviewGate) await fullPreviewGate; if (fullPreviewFails) throw new Error('原图读取失败'); return { dataUrl: 'full-resolution', width: 751, height: 6766 }; },
     editSource: async (rect, longToken, warning) => { editSources.push({rect:{...rect},longToken,warning}); if(editSourceGate)await editSourceGate; if(editSourceFails)throw new Error('编辑来源不可用'); return {token:'edit-owned',width:longToken?751:Math.round(rect.width*2),height:longToken?6766:Math.round(rect.height*2)}; },
@@ -152,9 +184,10 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     postMessage(data, transfer) { this.messages.push({ data, transfer }); }
     terminate() { this.terminated = true; }
   }
-  const windowShim = { selection, requestAnimationFrame: fn => queueMicrotask(fn), addEventListener: (type, fn) => windowListeners.set(type, fn) };
+  const windowShim = { selection, localStorage, requestAnimationFrame: fn => queueMicrotask(fn), addEventListener: (type, fn) => windowListeners.set(type, fn) };
   const fetchStub = async url => {
     const isPreview = url.endsWith('/preview.rgba');
+    if (frameResponse) return frameResponse(url, isPreview);
     if (!isPreview && sharpGate) await sharpGate;
     const w = isPreview ? Math.floor(pixelsFrame.width / 2) : pixelsFrame.width;
     const h = isPreview ? Math.floor(pixelsFrame.height / 2) : pixelsFrame.height;
@@ -168,7 +201,7 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
       detectPanelRegions: visualDetector,
       detectControlRegions: (...args) => { controlDetectorCalls += 1; return typeof controlDetector === 'function' ? controlDetector(...args) : []; },
       Worker: (controlDetector || withControlWorker) ? FakeWorker : undefined,
-      setTimeout: fn => visualTimers?.push(fn),
+      setTimeout: (fn, delay = 0) => visualTimers ? (visualTimers.push(fn), 0) : realSetTimeout(fn, delay),
       get innerWidth() { return view.width; }, get innerHeight() { return view.height; } });
   await tick();
   const emit = (type, values = {}) => listeners.get(type)({ button: 0, pointerId: 1, clientX: 0, clientY: 0,
@@ -180,8 +213,8 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
   };
   const emitViewport = (type, values = {}) => nodes['viewer-scroll'][type]?.({ button: 0, buttons: 1, pointerId: 8, clientX: 100, clientY: 200,
     target: nodes['viewer-image'], preventDefault() {}, ...values });
-  return { nodes, commits, scrolls, traces, cancelReasons, editSources, editStates, records, videos, exits, previews, title: () => document.title, editorOptions: () => undefined, recognizePayloads, previewTokens, fullRequests, emitViewport, blur: () => windowListeners.get('blur')?.(), cursor: () => document.body.style.cursor, completeScroll: result => completeScroll(result), cancels: () => cancels, emit, drag, detailPulls: () => detailPulls,
-    workers, canvases, canvasPutSizes, controlDetectorCalls: () => controlDetectorCalls,
+  return { nodes, boxStyleWrites, commits, scrolls, traces, cancelReasons, editSources, editStates, records, videos, exits, previews, favorites, title: () => document.title, editorOptions: () => undefined, recognizePayloads, previewTokens, fullRequests, emitViewport, blur: () => windowListeners.get('blur')?.(), cursor: () => document.body.style.cursor, completeScroll: result => completeScroll(result), cancels: () => cancels, emit, drag, detailPulls: () => detailPulls,
+    workers, canvases, canvasPutSizes, canvasPuts, controlDetectorCalls: () => controlDetectorCalls,
     // 主进程从编辑窗交回预览时推给本页的缩略图/输出尺寸（真实通道是 shot:editor-preview）。
     editorPreview: payload => { previews.push(payload); emitEditorPreview(payload); },
     resizeTo: (width, height) => { view.width = width; view.height = height; windowListeners.get('resize')?.(); },
@@ -190,11 +223,20 @@ async function harness({ viewport, failOnce = false, cancelOnce = false, commitR
     bodyClasses: () => [...document.body.classList.classes] };
 }
 
+function chunkedResponse(chunks) {
+  return { ok: true, body: { getReader: () => { let i = 0; return { read: async () => (i < chunks.length ? { done: false, value: chunks[i++] } : { done: true }) }; } } };
+}
+function arrayBufferResponse(buffer) { return { ok: true, arrayBuffer: async () => buffer }; }
+async function settle(n = 8) { for (let i = 0; i < n; i += 1) await tick(); }
+
 test('选区录制入口样式一致且只提交矩形，不含音频选择', async () => {
   const html = fs.readFileSync(path.resolve(__dirname, '../renderer/selection.html'), 'utf8');
   const css = fs.readFileSync(path.resolve(__dirname, '../renderer/selection.css'), 'utf8');
   assert.doesNotMatch(html, /id="audio-(system|mic)"/);
-  assert.match(css, /#actions #record-gif,#actions #record-video\{[^}]*border:1px solid/);
+  // 录制入口与其它工具条按钮同一套胶囊样式（图标 + 短字），不再单独一层边框色。
+  assert.match(html, /<button id="record-gif"[^>]*><svg class="bar-ic"[^>]*><use href="#i-gif"\/><\/svg><span class="bar-lbl">GIF<\/span><\/button>/);
+  assert.match(html, /<button id="record-video"[^>]*><svg class="bar-ic"[^>]*><use href="#i-video"\/><\/svg><span class="bar-lbl">视频<\/span><\/button>/);
+  assert.doesNotMatch(css, /#actions #record-gif,#actions #record-video\{/, '录制按钮不另开一层边框色');
   const h = await harness(); h.drag(10, 20, 210, 220);
   await h.nodes['record-video'].click({preventDefault(){}});
   assert.deepEqual(Object.keys(h.videos[0]), ['rect']);
@@ -867,20 +909,24 @@ test('长图原图预览里复制：提交一开始就把“正在复制…”�
   assert.equal(h.commits.length, 1);
   assert.equal(h.commits[0].action, 'copy');
 });
-test('完成图只接受明确重新框选，失焦或右键不清图不复制，诊断区分是否执行',async()=>{
- for(const source of ['retake','context-menu']){
-  const h=await harness({diagnostic:true,exitKept:source==='context-menu'});h.drag(10,20,300,200);
-  await h.completeScroll({ok:true,token:'long-token',width:580,height:1800,preview:'data:test'});
-  h.blur();assert.equal(h.nodes['long-preview'].hidden,false);assert.equal(h.cancels(),0);assert.equal(h.commits.length,0);
-  if(source==='retake')h.nodes.retake.click();else h.emit('contextmenu');
-  const row=h.traces.find(x=>x.event==='selection-dismiss');assert.equal(row.fields.dismissSource,source);assert.equal(row.fields.hasLongImage,true);
-  assert.equal(row.fields.accepted,source==='retake');assert.equal(h.nodes['long-preview'].hidden,source==='retake');assert.equal(h.cancels(),0);
-  if(source==='context-menu'){
-    assert.deepEqual(h.exits,[{token:'long-token',source:'context-menu'}],'右键改成申请一次确认，不再被忽略');
-    await tick();assert.equal(h.nodes.copy.disabled,false,'保留后按钮解锁');
-    await h.nodes.copy.click();assert.equal(h.commits[0].longToken,'long-token','右键之后仍能复制原长图');
-  }
- }
+test('未编辑长图隐藏重新框选，右键走前端确认并保留，失焦不清图不复制', async () => {
+  const h = await harness({ diagnostic: true, exitKept: true });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'data:test' });
+  assert.equal(h.nodes.retake.hidden, true, '未编辑长图不再露出重新框选');
+  assert.match(h.nodes.hint.textContent, /点击放大 · 右键重框/);
+  h.blur(); assert.equal(h.nodes['long-preview'].hidden, false); assert.equal(h.cancels(), 0); assert.equal(h.commits.length, 0);
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes['long-preview'] });
+  assert.equal(h.nodes['rebox-confirm'].hidden, false, '长图右键先弹前端确认');
+  assert.equal(h.nodes['rebox-confirm-keep'].focused, true, '默认聚焦保留长图');
+  assert.equal(h.exits.length, 0, '右键不再申请退出确认'); assert.equal(h.cancels(), 0);
+  assert.equal(h.nodes['long-preview'].hidden, false, '确认期间不丢长图');
+  h.nodes['rebox-confirm-discard'].click();
+  assert.equal(h.nodes['rebox-confirm'].hidden, true);
+  assert.equal(h.nodes['long-preview'].hidden, true, '确认放弃后才重框');
+  const row = h.traces.find(x => x.event === 'selection-dismiss');
+  assert.equal(row.fields.dismissSource, 'retake'); assert.equal(row.fields.hasLongImage, true); assert.equal(row.fields.accepted, true);
+  assert.equal(h.cancels(), 0);
 });
 test('缩略图 Esc 走同一退出确认，不再直接取消也不触发复制',async()=>{
  const h=await harness({exitKept:true});h.drag(10,20,300,200);await h.completeScroll({ok:true,token:'long-token',width:580,height:1800,preview:'data:test'});
@@ -891,10 +937,10 @@ test('缩略图 Esc 走同一退出确认，不再直接取消也不触发复制
 });
 
 // —— 成图退出：右键 / Esc 都先申请一次带确认的退出，保留时什么都不丢 ——
-test('成图右键申请超时或失败只报错，成图与批注仍保留且可继续输出',async()=>{
+test('成图退出确认失败只报错，成图保留且可继续输出',async()=>{
  const h=await harness({exitFails:true});h.drag(10,20,300,200);
  await h.completeScroll({ok:true,token:'long-token',width:580,height:1800,preview:'data:test'});
- h.emit('contextmenu');await tick();
+ h.emit('keydown',{key:'Escape'});await tick();
  assert.equal(h.exits.length,1);assert.equal(h.cancels(),0);assert.equal(h.commits.length,0);
  assert.match(h.nodes.hint.textContent,/退出没能确认/);assert.match(h.nodes.hint.textContent,/仍保留/);
  assert.equal(h.nodes.copy.disabled,false,'失败也解锁');
@@ -914,17 +960,18 @@ test('退出确认期间锁住按钮与手势：不重弹、不重框、不提�
  let release;const gate=new Promise(resolve=>{release=resolve;});
  const h=await harness({exitKept:true,exitGate:gate});h.drag(10,20,300,200);
  await h.completeScroll({ok:true,token:'long-token',width:580,height:1800,preview:'data:test'});
- h.emit('contextmenu');
+ h.emit('keydown',{key:'Escape'});
  const hint=h.nodes.hint.textContent;
  assert.equal(h.nodes.copy.disabled,true);assert.equal(h.nodes.save.disabled,true);assert.equal(h.nodes.edit.disabled,true);
  h.emit('contextmenu');h.emit('keydown',{key:'Escape'});
  assert.equal(h.exits.length,1,'确认中的右键/Esc 不重复申请');
+ assert.equal(h.nodes['rebox-confirm'].hidden,true,'退出确认中右键不弹重框确认');
  h.drag(30,40,200,300);assert.equal(h.nodes.box.hidden,true,'确认中不能重新框选');
  await h.nodes.copy.click();await h.nodes.edit.click();assert.equal(h.commits.length,0);assert.equal(h.editSources.length,0);
  release();await tick();await tick();
  assert.equal(h.nodes.copy.disabled,false,'结果回来解锁');assert.equal(h.nodes.edit.disabled,false);
  assert.notEqual(h.nodes.hint.textContent,hint,'保留后会给一句保留提示');
- assert.match(h.nodes.hint.textContent,/已保留成图与批注/);
+ assert.match(h.nodes.hint.textContent,/已保留长图/);
  await h.nodes.copy.click();assert.equal(h.commits.length,1);assert.equal(h.commits[0].rect.width,290);
 });
 test('原图预览里的 Esc 仍只关预览，关掉后再次 Esc 才申请退出',async()=>{
@@ -1003,11 +1050,13 @@ test('缩略图解码失败只降级显示，保留完整长图与原图预览�
   await h.nodes.copy.click(); assert.equal(h.commits[0].longToken, 'long-token');
 });
 
-test('明确点重新框选后不带旧长图 token，仍能生成普通截图', async () => {
+test('右键确认放弃后不带旧长图 token，仍能生成普通截图', async () => {
   const h = await harness();
   h.drag(10, 20, 300, 200);
   await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'data:test' });
-  await h.nodes.retake.click();
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  assert.equal(h.nodes['rebox-confirm'].hidden, false);
+  h.nodes['rebox-confirm-discard'].click();
   h.drag(30, 40, 100, 100);
   await h.nodes.copy.click();
   assert.equal(h.commits[0].longToken, undefined);
@@ -1109,9 +1158,10 @@ test('P0按钮说明明确复制保存后果、重新框选丢弃和预览缩放
   assert.match(tag('retake'), /title="[^"]*丢弃当前成图及编辑[^"]*尚未保存的内容将不再保留"/);
   for (const id of ['zoom-in', 'zoom-out', 'zoom-fit', 'zoom-original']) assert.match(tag(id), /title="[^"]*图片尺寸不变"/);
   assert.match(tag('viewer-close'), /title="[^"]*图片保留[^"]*Esc"/);
-  // 保存与另存现在都复制：按钮名与说明都要写明「并复制」。
-  assert.match(html, /id="save"[^>]*>保存并复制</, '保存按钮写明并复制');
-  assert.match(html, /id="save-as"[^>]*>另存并复制</, '另存按钮写明并复制');
+  // 图标 + 短字（定稿样板）：保存主按钮写「保存」，旁边箭头菜单里的另存写「另存并复制」+「选择位置」；两者说明都写明并复制。
+  assert.match(html, /id="save"[^>]*>[\s\S]*?<span class="bar-lbl">保存<\/span><\/button>/, '保存主按钮用短字「保存」');
+  assert.match(html, /<div class="bar-menu" id="save-menu" role="menu"[^>]*><button id="save-as" type="button" role="menuitem"[^>]*><span>另存并复制<\/span><span class="bar-note">选择位置<\/span><\/button><\/div>/, '另存并复制收在保存旁的箭头菜单里');
+  assert.match(html, /<button id="save-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="save-menu"/, '箭头声明菜单开关关系');
   assert.match(tag('save'), /title="[^"]*复制到剪贴板[^"]*"/, '保存标题写明也复制到剪贴板');
   assert.match(tag('save-as'), /title="[^"]*复制到剪贴板[^"]*"/, '另存标题写明也复制到剪贴板');
 });
@@ -1121,8 +1171,9 @@ test('圆角开关：普通 raw 默认关，只切换不提交，开启态明显
   const tag = id => html.match(new RegExp(`<button\\b[^>]*\\bid="${id}"[^>]*>`))[0];
   assert.match(tag('copy-rounded'), /aria-pressed="false"/);
   assert.match(tag('copy-rounded'), /title="勾选后，保存或复制的图片和录的 GIF 四角都透明（视频录制不带圆角）"/);
-  assert.match(html, /aria-label="输出"><button id="copy-rounded"[^>]*><span class="round-check" aria-hidden="true"><\/span>输出带圆角<\/button><button id="save-as"/, '勾选在输出组最前，说明不靠悬停');
-  assert.match(css, /#actions #copy-rounded\[aria-pressed="true"\] \.round-check::after\{[^}]*rotate\(-45deg\)/);
+  assert.match(html, /aria-label="输出"><button id="copy-rounded"[^>]*>[\s\S]*?<span class="bar-lbl">圆角<\/span><\/button>/, '圆角开关在输出组最前，图标+短字');
+  assert.match(css, /#actions #copy-rounded\[aria-pressed="true"\]\{color:#2f6f58;background:linear-gradient\(180deg,#eaf5ef 0%,#ddeee5 100%\);box-shadow:inset 0 0 0 1px rgba\(79,143,119,\.18\)\}/, '开启态薄荷底 + 8px 圆角');
+  assert.match(css, /#actions #copy-rounded\{border-radius:8px;color:#56665d\}/, '圆角开关圆角 8');
 
   const h = await harness();
   h.drag(10, 20, 300, 200);
@@ -1237,9 +1288,10 @@ test('P0阶段提示对应原有操作，不额外提交或改变重框行为', 
   assert.equal(h.commits.length, 0);
   await h.completeScroll({ ok: true, token: 'long-token', width: 751, height: 6766, preview: 'thumbnail' });
   await h.emit('wheel', { deltaY: 100, clientX: 100, clientY: 100 });
-  assert.match(h.nodes.hint.textContent, /重来请点「重新框选」/);
+  assert.match(h.nodes.hint.textContent, /右键重框/);
   assert.equal(h.scrolls.length, 0); assert.equal(h.commits.length, 0);
-  h.nodes.retake.click();
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  h.nodes['rebox-confirm-discard'].click();
   assert.equal(h.nodes['long-preview'].hidden, true); assert.equal(h.cancels(), 0);
 });
 for(const long of [false,true])test(`普通/长图预览共用独立编辑窗：本页只交元数据（long=${long}）`,async()=>{
@@ -1602,11 +1654,12 @@ test('跨屏模式：单屏选框完成长图后滚轮提示与重新框选不�
   h.drag(700, 250, 900, 500);
   await h.completeScroll({ ok: true, token: 'long-token', width: 751, height: 6766, preview: 'thumbnail' });
   await h.emit('wheel', { deltaY: 100, clientX: 800, clientY: 350 });
-  assert.match(h.nodes.hint.textContent, /本次长图已完成/);
+  assert.match(h.nodes.hint.textContent, /右键重框/);
   assert.equal(h.nodes.hint.textContent.includes('跨屏选区仅支持普通截图'), false);
   assert.equal(h.scrolls.length, 0);
   assert.equal(h.cancelReasons.length, 0);
-  h.nodes.retake.click();
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  h.nodes['rebox-confirm-discard'].click();
   assert.deepEqual(h.bodyClasses(), ['desktop-mode']);
   assert.equal(h.nodes.hint.textContent, '拖动框选，可跨屏；选区内滚动接长图 · Esc 退出');
 });
@@ -1762,9 +1815,10 @@ test('录制入口：保存/复制进行中一律禁用，取消保存后恢复'
 });
 test('录制按钮文案写明单屏与 30 秒限制，不堆基础说明，且不进 PNG 动作枚举', () => {
   const html = fs.readFileSync(path.join(__dirname, '../renderer/selection.html'), 'utf8');
-  const button = html.match(/<button id="record-gif"[^>]*>([^<]*)<\/button>/);
+  const button = html.match(/<button id="record-gif"[^>]*>([\s\S]*?)<\/button>/);
   assert.ok(button, '工具栏里要有录制按钮');
-  assert.equal(button[1].trim(), '录制 GIF');
+  assert.match(button[1], /<span class="bar-lbl">GIF<\/span>/, '按钮短字是 GIF，图标另给');
+  assert.equal((button[1].match(/<span class="bar-lbl">([^<]*)<\/span>/) || [])[1], 'GIF');
   assert.match(button[0], /title="[^"]*单屏内/);
   assert.match(button[0], /30 秒/);
   assert.doesNotMatch(button[0], /点这里才开始采屏|按 Esc 结束/, '基础操作不再写进气泡');
@@ -1783,4 +1837,928 @@ test('一摞已改成自动攒、按 Ctrl+V 弹面板：选区工具栏不再有
   assert.equal(css.includes('#stash'), false, '选区样式不该再留旧按钮规则');
   assert.equal(/stash|摞/.test(script), false, '选区脚本不该再管旧摞图流程');
   assert.ok(html.indexOf('id="save"') < html.indexOf('id="copy"'), '保存与复制仍在输出组里');
+});
+
+test('拖动几何没变时跳过重复 DOM 写入，松手按最后位置落框', async () => {
+  const h = await harness();
+  h.emit('pointerdown', { clientX: 100, clientY: 100 });
+  h.emit('pointermove', { clientX: 200, clientY: 150 });
+  const afterMove = h.boxStyleWrites.length;
+  assert.ok(afterMove > 0, '首次拖动应写入选框几何');
+  // 连续停在同一点：坐标没变，不应再写 left/top/width/height。
+  h.emit('pointermove', { clientX: 200, clientY: 150 });
+  h.emit('pointermove', { clientX: 200, clientY: 150 });
+  h.emit('pointermove', { clientX: 200, clientY: 150 });
+  assert.equal(h.boxStyleWrites.length, afterMove, '几何没变时不应重复写选框样式');
+  // 松手位置和上次 move 不同：必须按最后位置落框。
+  h.emit('pointerup', { clientX: 260, clientY: 180 });
+  assert.equal(h.nodes.box.style.left, '100px');
+  assert.equal(h.nodes.box.style.top, '100px');
+  assert.equal(h.nodes.box.style.width, '160px');
+  assert.equal(h.nodes.box.style.height, '80px');
+  assert.equal(h.boxStyleWrites.length, afterMove + 4, '松手只需按最后位置写一次几何');
+});
+
+// 读冻结帧响应体：分块直填定长数组、零拷贝首块、长短错拒绝、取消/读失败与无 reader 回退。
+test('冻结帧分块直填定长数组：非零 offset 视图按内容复制，计时保留', async () => {
+  const preview = Uint8Array.from({ length: 8 }, (_, i) => i + 11);
+  const sharp = Uint8Array.from({ length: 32 }, (_, i) => (i * 3 + 1) & 255);
+  const backing = new Uint8Array(80).fill(0xAA);
+  backing.set(preview.subarray(0, 3), 1);
+  backing.set(preview.subarray(3, 6), 9);
+  backing.set(preview.subarray(6, 8), 20);
+  backing.set(sharp.subarray(0, 10), 33);
+  backing.set(sharp.subarray(10), 45);
+  const previewChunks = [backing.subarray(1, 4), new Uint8Array(0), backing.subarray(9, 12), backing.subarray(20, 22)];
+  const sharpChunks = [backing.subarray(33, 43), backing.subarray(45, 67)];
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: (_url, isPreview) => chunkedResponse(isPreview ? previewChunks : sharpChunks) });
+  await settle();
+  // 显示顺序照旧：先预览后高清，各画自己的像素尺寸。
+  assert.deepEqual(h.canvasPutSizes, [[2, 1], [4, 2]]);
+  assert.deepEqual([...h.canvasPuts[0].data], [...preview]);
+  assert.deepEqual([...h.canvasPuts[1].data], [...sharp]);
+  // 非零 offset 视图要按内容拷进新分配的定长数组，不能别名到共享底层。
+  assert.notEqual(h.canvasPuts[0].buffer, backing.buffer);
+  assert.notEqual(h.canvasPuts[1].buffer, backing.buffer);
+  const sharpTrace = h.traces.find(row => row.event === 'selection-sharp');
+  assert.ok(sharpTrace);
+  assert.equal(sharpTrace.fields.chunks, 2);
+  assert.equal(typeof sharpTrace.fields.firstChunkMs, 'number');
+  assert.equal(typeof sharpTrace.fields.lastChunkMs, 'number');
+  assert.ok(sharpTrace.fields.firstChunkMs <= sharpTrace.fields.lastChunkMs);
+  assert.equal(h.traces.find(row => row.event === 'selection-timing').fields.chunks, 4);
+});
+
+test('冻结帧首块整帧且底层精确时直接用原 ArrayBuffer，不复制', async () => {
+  const preview = Uint8Array.from({ length: 8 }, (_, i) => i + 21);
+  const sharp = Uint8Array.from({ length: 32 }, (_, i) => (i * 7) & 255);
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: (_url, isPreview) => chunkedResponse([isPreview ? preview : sharp]) });
+  await settle();
+  assert.deepEqual(h.canvasPutSizes, [[2, 1], [4, 2]]);
+  assert.equal(h.canvasPuts[0].buffer, preview.buffer, '预览整块直取原 buffer');
+  assert.equal(h.canvasPuts[1].buffer, sharp.buffer, '高清整块直取原 buffer');
+  assert.deepEqual([...h.canvasPuts[1].data], [...sharp]);
+});
+
+test('首块整帧后仍有余流按长短错拒绝，不画图并走取消', async () => {
+  const preview = new Uint8Array(8).fill(5);
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: () => chunkedResponse([preview, new Uint8Array([1, 2, 3])]) });
+  await settle();
+  assert.equal(h.canvasPuts.length, 0);
+  assert.deepEqual(h.cancelReasons, ['failed']);
+  assert.equal(h.traces.find(row => row.event === 'renderer-error').fields.errorCode, 'image-decode');
+});
+
+test('分块总长不足或首块超长按长短错拒绝', async () => {
+  for (const chunks of [[new Uint8Array(5), new Uint8Array(2)], [new Uint8Array(9)]]) {
+    const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+      frameResponse: () => chunkedResponse(chunks) });
+    await settle();
+    assert.equal(h.canvasPuts.length, 0, '长度不对不画图');
+    assert.deepEqual(h.cancelReasons, ['failed']);
+  }
+});
+
+test('整帧长度但视图带 offset 或底层更大时按内容复制，不交底层 buffer', async () => {
+  const preview = Uint8Array.from({ length: 8 }, (_, i) => i + 40);
+  const shifted = new Uint8Array(16).fill(0xEE);
+  shifted.set(preview, 4);
+  const wide = new Uint8Array(16).fill(0xDD);
+  wide.set(preview, 0);
+  for (const view of [shifted.subarray(4, 12), wide.subarray(0, 8)]) {
+    const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+      frameResponse: (_url, isPreview) => chunkedResponse(isPreview ? [view] : [new Uint8Array(32)]) });
+    await settle();
+    assert.deepEqual(h.canvasPutSizes, [[2, 1], [4, 2]]);
+    assert.deepEqual([...h.canvasPuts[0].data], [...preview]);
+    assert.notEqual(h.canvasPuts[0].buffer, view.buffer);
+  }
+});
+
+test('读流失败与取消报错原样透出，不改写成尺寸错误', async () => {
+  const failures = [Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }), new Error('stream broken')];
+  for (const failure of failures) {
+    const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+      frameResponse: () => ({ ok: true, body: { getReader: () => ({ read: async () => { throw failure; } }) } }) });
+    await settle();
+    assert.equal(h.canvasPuts.length, 0);
+    assert.deepEqual(h.cancelReasons, ['failed']);
+    assert.equal(h.traces.find(row => row.event === 'renderer-error').fields.errorName, failure.name);
+  }
+});
+
+test('无分块能力时仍退回整块 arrayBuffer，不记分块计时', async () => {
+  const preview = Uint8Array.from({ length: 8 }, (_, i) => 200 - i);
+  const sharp = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: (_url, isPreview) => arrayBufferResponse((isPreview ? preview : sharp).buffer.slice(0)) });
+  await settle();
+  assert.deepEqual(h.canvasPutSizes, [[2, 1], [4, 2]]);
+  assert.deepEqual([...h.canvasPuts[0].data], [...preview]);
+  assert.deepEqual([...h.canvasPuts[1].data], [...sharp]);
+  const timing = h.traces.find(row => row.event === 'selection-timing');
+  assert.equal(timing.fields.chunks, undefined);
+  assert.equal(timing.fields.firstChunkMs, undefined);
+  const bad = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: (_url, isPreview) => arrayBufferResponse(isPreview ? new Uint8Array(7).buffer : sharp.buffer.slice(0)) });
+  await settle();
+  assert.equal(bad.canvasPuts.length, 0, '回退路径长度不对仍拒绝');
+  assert.deepEqual(bad.cancelReasons, ['failed']);
+});
+
+test('预期字节数严格校验：超项目像素上限先拒绝且不建 reader，非整数整帧同样拒绝', async () => {
+  let readers = 0;
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 12002, height: 12002 },
+    frameResponse: () => ({ ok: true, body: { getReader: () => { readers += 1; throw new Error('不应建 reader'); } } }) });
+  await settle();
+  assert.equal(readers, 0);
+  assert.equal(h.canvasPuts.length, 0);
+  assert.deepEqual(h.cancelReasons, ['failed']);
+  assert.equal(h.traces.find(row => row.event === 'renderer-error').fields.errorCode, 'image-decode');
+  // 整数预览照画，非整数整帧被拒，不覆盖预览。
+  const fractional = await harness({ diagnostic: true, pixelsFrame: { width: 4.5, height: 2 },
+    frameResponse: (_url, isPreview) => chunkedResponse([isPreview ? new Uint8Array(8).fill(3) : new Uint8Array(36)]) });
+  await settle();
+  assert.deepEqual(fractional.canvasPutSizes, [[2, 1]]);
+  assert.equal(fractional.traces.find(row => row.event === 'selection-sharp'), undefined);
+});
+
+test('奇数尺寸预览与整帧各按自己尺寸校验，高清长度不对保留预览', async () => {
+  const preview = Uint8Array.from([1, 2, 3, 255]);
+  const sharp = Uint8Array.from({ length: 36 }, (_, i) => i);
+  const h = await harness({ diagnostic: true, pixelsFrame: { width: 3, height: 3 },
+    frameResponse: (_url, isPreview) => chunkedResponse([isPreview ? preview : sharp]) });
+  await settle();
+  assert.deepEqual(h.canvasPutSizes, [[1, 1], [3, 3]]);
+  assert.deepEqual([...h.canvasPuts[0].data], [...preview]);
+  assert.deepEqual([...h.canvasPuts[1].data], [...sharp]);
+  const broken = await harness({ diagnostic: true, pixelsFrame: { width: 4, height: 2 },
+    frameResponse: (_url, isPreview) => chunkedResponse(isPreview ? [new Uint8Array(8).fill(9)] : [new Uint8Array(31)]) });
+  await settle();
+  assert.deepEqual(broken.canvasPutSizes, [[2, 1]]);
+  assert.equal(broken.traces.find(row => row.event === 'selection-sharp'), undefined);
+  assert.equal(broken.nodes['desktop-canvas'].width, 2);
+});
+
+test('收藏：没选区禁用；点星把成图收进历史不退出，再点取消，重新框选归零', async () => {
+  const idle = await harness();
+  assert.equal(idle.nodes.favorite.disabled, true, '没框选不能收藏');
+  assert.equal(idle.nodes['favorite-more'].disabled, true);
+
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  assert.equal(h.nodes.favorite.disabled, false, '固定好选区后能收藏');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+
+  await h.nodes.favorite.click();
+  assert.equal(h.favorites[0].kind, 'capture');
+  assert.equal(h.favorites[0].rect.width, 290);
+  assert.equal(h.favorites[0].longToken, '');
+  assert.equal(h.favorites[0].rounded, false);
+  assert.equal(h.commits.length, 0, '收藏不退出、不提交复制保存');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.nodes['favorite-label'].textContent, '已收藏');
+  assert.match(h.nodes.hint.textContent, /已收藏 · 默认分组/);
+
+  await h.nodes.favorite.click();
+  assert.deepEqual(h.favorites[1], { kind: 'set', id: 7, value: false });
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+  assert.match(h.nodes.hint.textContent, /已取消收藏/);
+
+  await h.nodes.favorite.click();
+  assert.deepEqual(h.favorites[2], { kind: 'set', id: 7, value: true });
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.nodes['favorite-label'].textContent, '已收藏');
+  for (const id of ['edit', 'record-gif', 'record-video', 'copy-rounded', 'save-as', 'save', 'copy', 'retake']) {
+    assert.equal(h.nodes[id].textContent, '', `${id} 文案不应随收藏切换改变`);
+  }
+
+  h.drag(40, 50, 260, 220);
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+  await h.nodes.favorite.click();
+  assert.equal(h.favorites.at(-1).kind, 'capture');
+});
+
+// —— 右键收藏主按钮：确保收藏成功再退出不复制；已收藏右键空白直接退出保留 ——
+test('右键收藏主按钮（按钮/星星 svg/path/文字）：未收藏先收藏再退出，不复制不保存，只退出一次', async () => {
+  for (const kind of ['button', 'svg', 'path', 'label']) {
+    const h = await harness();
+    h.drag(10, 20, 300, 200);
+    const svg = { tag: 'svg' }, path = { tag: 'path' };
+    h.nodes.favorite.contains = target => [h.nodes['favorite-label'], svg, path].includes(target);
+    const target = kind === 'button' ? h.nodes.favorite : kind === 'label' ? h.nodes['favorite-label'] : kind === 'svg' ? svg : path;
+    h.emit('contextmenu', { button: 2, detail: 1, target });
+    await settle();
+    assert.equal(h.favorites.length, 1, `${kind}：右键只写一次收藏`);
+    assert.equal(h.favorites[0].kind, 'capture');
+    assert.equal(h.favorites[0].rect.width, 290);
+    assert.equal(h.commits.length, 0, `${kind}：不复制不保存`);
+    assert.deepEqual(h.cancelReasons, ['context-menu'], `${kind}：收藏成功后退出一次`);
+    assert.equal(h.nodes['favorite-label'].textContent, '已收藏');
+  }
+});
+
+test('右键已收藏主按钮：不取消不重复写，直接退出保留', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  assert.equal(h.favorites.length, 1);
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await settle();
+  assert.equal(h.favorites.length, 1, '已有收藏绝不取消也不重复写');
+  assert.deepEqual(h.favorites, [{ kind: 'capture', rect: { x: 10, y: 20, width: 290, height: 180 }, longToken: '', rounded: false }]);
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.commits.length, 0);
+  assert.deepEqual(h.cancelReasons, ['context-menu']);
+});
+
+test('取消收藏后仍有历史 id：右键主按钮按 id 重新收藏（favoriteSet true）再退出，不重新取图', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  await h.nodes.favorite.click();
+  assert.deepEqual(h.favorites[1], { kind: 'set', id: 7, value: false });
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await settle();
+  assert.equal(h.favorites.length, 3);
+  assert.deepEqual(h.favorites[2], { kind: 'set', id: 7, value: true }, '取消后有 id 用 favoriteSet true，不新开 capture');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.nodes['favorite-label'].textContent, '已收藏');
+  assert.deepEqual(h.cancelReasons, ['context-menu']);
+  assert.equal(h.commits.length, 0);
+});
+
+test('已收藏普通选区右键空白处直接退出保留；未收藏右键仍是先清框再退出', async () => {
+  const fav = await harness();
+  fav.drag(10, 20, 300, 200);
+  await fav.nodes.favorite.click();
+  fav.emit('contextmenu', { button: 2, detail: 1 });
+  await settle();
+  assert.deepEqual(fav.cancelReasons, ['context-menu'], '已收藏右键空白直接退出');
+  assert.equal(fav.favorites.length, 1, '不额外写收藏');
+  assert.equal(fav.commits.length, 0);
+
+  const plain = await harness();
+  plain.drag(10, 20, 300, 200);
+  plain.emit('contextmenu', { button: 2, detail: 1 });
+  await settle();
+  assert.equal(plain.cancelReasons.length, 0, '未收藏第一次右键仍是原逻辑清框');
+  assert.equal(plain.nodes.box.hidden, true);
+  assert.equal(plain.nodes.hint.textContent, '拖动框选 · Esc 退出');
+  plain.emit('contextmenu', { button: 2, detail: 1 });
+  await settle();
+  assert.deepEqual(plain.cancelReasons, ['context-menu'], '没框后第二次右键退出');
+  assert.equal(plain.favorites.length, 0);
+});
+
+test('右键收藏失败、回包无效或未确认已收藏：留框不退出，可重试', async () => {
+  const cases = [
+    { name: '抛错', options: { favoriteCaptureFails: true }, hint: /收藏没成/ },
+    { name: '空回包', options: { favoriteCaptureResult: null }, hint: /收藏没成/ },
+    { name: '回包 favorite=false', options: { favoriteCaptureResult: { id: 7, favorite: false, groups: [] } }, hint: /收藏没成/ },
+  ];
+  for (const item of cases) {
+    const h = await harness(item.options);
+    h.drag(10, 20, 300, 200);
+    h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+    await settle();
+    assert.equal(h.cancelReasons.length, 0, `${item.name}：失败不退出`);
+    assert.equal(h.nodes.box.hidden, false, `${item.name}：选区框还在`);
+    assert.equal(h.nodes.actions.hidden, false, `${item.name}：工具条还在`);
+    assert.match(h.nodes.hint.textContent, item.hint, item.name);
+    assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false');
+    assert.equal(h.nodes.favorite.disabled, false, `${item.name}：解除 busy 可重试`);
+    assert.equal(h.commits.length, 0);
+  }
+});
+
+test('取消后有 id 但 favoriteSet(true) 回包没确认收藏：仍留框不退出', async () => {
+  const h = await harness({ favoriteSetResult: (id, value) => value ? { id, favorite: false, groups: [] } : { id, favorite: false, groups: [] } });
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  await h.nodes.favorite.click();
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await settle();
+  assert.equal(h.cancelReasons.length, 0);
+  assert.equal(h.nodes.box.hidden, false);
+  assert.match(h.nodes.hint.textContent, /收藏没成/);
+  assert.equal(h.nodes.favorite.disabled, false);
+});
+
+test('右键收藏异步进行中：busy 防双击与抢退，不重复写也不清框', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness({ favoriteCaptureGate: gate });
+  h.drag(10, 20, 300, 200);
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await tick();
+  assert.equal(h.favorites.length, 1);
+  assert.equal(h.nodes.favorite.disabled, true, '等待期间按钮锁住');
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  await tick();
+  assert.equal(h.favorites.length, 1, '第二次右键不重复写');
+  assert.equal(h.cancelReasons.length, 0, '回包前不抢退');
+  assert.equal(h.nodes.box.hidden, false, '回包前右键空白不清框');
+  release();
+  await settle();
+  assert.equal(h.favorites.length, 1);
+  assert.deepEqual(h.cancelReasons, ['context-menu'], '成功后只退出一次');
+  assert.equal(h.nodes.favorite.disabled, false);
+});
+
+test('右键收藏回包晚到：换新选区或清框后旧回包不影响新选区、不退出新选区', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness({ favoriteCaptureGate: gate });
+  h.drag(10, 20, 300, 200);
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await tick();
+  assert.equal(h.favorites.length, 1);
+  // 等待期间换一块新选区：旧回包不许把旧收藏状态/退出套到新选区上。
+  h.drag(40, 50, 260, 220);
+  release();
+  await settle();
+  assert.equal(h.cancelReasons.length, 0, '旧回包不得退出新选区');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false', '新选区仍是未收藏');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+  assert.equal(h.nodes.favorite.disabled, false, '新选区按钮可用');
+  assert.equal(h.commits.length, 0);
+});
+
+test('左键收藏异步期间换新选区：旧回包不污染新选区，旧 busy 不锁住新选区', async () => {
+  let releaseFirst;
+  const gate = new Promise(resolve => { releaseFirst = resolve; });
+  const h = await harness({ favoriteCaptureGate: gate });
+  h.drag(10, 20, 300, 200);
+  const pending = h.nodes.favorite.click();
+  await tick();
+  assert.equal(h.nodes.favorite.disabled, true);
+  h.drag(40, 50, 260, 220);
+  assert.equal(h.nodes.favorite.disabled, false, '换选区后旧 busy 不锁住新选区按钮');
+  releaseFirst();
+  await pending;
+  await settle();
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false', '旧 capture 回包不得把新选区标成已收藏');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+  assert.equal(h.cancelReasons.length, 0);
+});
+
+test('第一次展开收藏分组时提示星星和分组的右键快捷方式，后续不再显示', async () => {
+  const h = await harness({ favoriteGroupsList: [{ id: 11, name: '工作' }] });
+  h.drag(10, 20, 300, 200);
+  await h.nodes['favorite-more'].click();
+  await settle();
+  const panel = h.nodes['favorite-panel'];
+  const tip = panel.children.find(node => node.className === 'fav-quick-tip');
+  assert.ok(tip);
+  assert.equal(tip.children[0].textContent, '右键星星：快捷收藏并退出截图');
+  assert.deepEqual(tip.children.slice(1, 3).map(row => row.children.map(child => child.textContent)), [
+    ['未收藏', '收藏到默认分组'], ['分组', '收藏到此组并退出'],
+  ]);
+  assert.equal(tip.children[3].textContent, '已收藏时，右键星星保留原分组并退出');
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  assert.equal(panel.hidden, true);
+  const oldChildren = panel.children.length;
+  await h.nodes['favorite-more'].click();
+  await settle();
+  assert.ok(!panel.children.slice(oldChildren).some(node => node.className === 'fav-quick-tip'), '首次提示关闭后不再打扰');
+});
+
+test('首次提示不改变分组面板的下拉方向，空间不足时在下拉方向内滚动', async () => {
+  const h = await harness({ favoriteGroupsList: [{ id: 11, name: '工作' }] });
+  h.resizeTo(900, 700);
+  const panel = h.nodes['favorite-panel'];
+  panel.offsetHeight = 240;
+  h.nodes['favorite-more'].getBoundingClientRect = () => ({ top: 456, bottom: 490 });
+  h.drag(10, 20, 300, 200);
+  await h.nodes['favorite-more'].click();
+  await settle();
+  assert.equal(panel.classList.contains('fav-panel-up'), false, '无提示时下拉内容能放下，提示不应把它翻到上面');
+  assert.equal(panel.style.maxHeight, '202px', '仅为提示收紧高度并保持下拉滚动');
+});
+
+test('右键收藏分组：收藏到该组并退出截图，不切换成取消', async () => {
+  const h = await harness({ favoriteGroupsList: [{ id: 11, name: '工作' }] });
+  h.drag(10, 20, 300, 200);
+  await h.nodes['favorite-more'].click();
+  await settle();
+  const item = h.nodes['favorite-panel'].children.find(node => node.className === 'fav-item');
+  assert.ok(item);
+  item.contextmenu({ button: 0, detail: 0, preventDefault() {}, stopPropagation() {} });
+  await settle();
+  assert.equal(h.favorites.length, 0, '键盘菜单事件不触发右键快捷收藏');
+  assert.equal(h.cancelReasons.length, 0);
+  let prevented = false, stopped = false;
+  item.contextmenu({ button: 2, detail: 1, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  await settle();
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(h.nodes['favorite-panel'].hidden, false, '显示收藏反馈期间先保留分组面板');
+  const checkedItem = h.nodes['favorite-panel'].children.filter(node => node.className === 'fav-item').at(-1);
+  assert.equal(checkedItem.getAttribute('aria-checked'), 'true', '退出前先出现分组勾选态');
+  assert.deepEqual(h.cancelReasons, [], '勾选反馈还没结束时不退出');
+  assert.deepEqual(h.favorites, [
+    { kind: 'capture', rect: { x: 10, y: 20, width: 290, height: 180 }, longToken: '', rounded: false },
+    { kind: 'groups', id: 7, groups: [11] },
+  ]);
+  assert.deepEqual(h.cancelReasons, [], '停留窗口里仍不退出');
+  assert.equal(h.commits.length, 0);
+  assert.equal(h.nodes['favorite-panel'].hidden, false);
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.deepEqual(h.cancelReasons, ['context-menu']);
+  assert.equal(h.nodes['favorite-panel'].hidden, true);
+});
+
+test('分组菜单开着时空白右键先收菜单不清框不退出', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes['favorite-more'].click();
+  await settle();
+  assert.equal(h.nodes['favorite-panel'].hidden, false);
+  assert.equal(h.nodes['favorite-more'].getAttribute('aria-expanded'), 'true');
+  const hint = h.nodes.hint.textContent;
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  await settle();
+  assert.equal(h.nodes['favorite-panel'].hidden, true, '先收菜单');
+  assert.equal(h.nodes['favorite-more'].getAttribute('aria-expanded'), 'false');
+  assert.equal(h.nodes.box.hidden, false, '不清框');
+  assert.equal(h.nodes.actions.hidden, false);
+  assert.equal(h.nodes.hint.textContent, hint);
+  assert.equal(h.cancelReasons.length, 0);
+  assert.equal(h.favorites.length, 0);
+});
+
+test('分组菜单取消最后一个分组即取消收藏，不落回默认分组', async () => {
+  const h = await harness({ favoriteGroupsList: [{ id: 11, name: '工作' }] });
+  h.drag(10, 20, 300, 200);
+  await h.nodes['favorite-more'].click();
+  await settle();
+  const panel = h.nodes['favorite-panel'];
+  assert.equal(panel.hidden, false);
+  const item = panel.children.find(node => node.className === 'fav-item');
+  assert.ok(item, '分组菜单渲染出分组项');
+  assert.equal(item.getAttribute('aria-checked'), 'false');
+  await item.click();
+  await settle();
+  assert.deepEqual(h.favorites.at(-1), { kind: 'groups', id: 7, groups: [11] }, '勾选分组进组并保持收藏');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  await item.click();
+  await settle();
+  assert.deepEqual(h.favorites.at(-1), { kind: 'set', id: 7, value: false }, '取消最后一个分组直接取消收藏');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  assert.match(h.nodes.hint.textContent, /已取消收藏/);
+  assert.ok(!h.favorites.some(row => row.kind === 'groups' && row.groups.length === 0), '不发送空分组把它落回默认分组');
+});
+
+test('保存旁箭头开合另存并复制菜单：与收藏分组互斥，Esc 还焦点，菜单项仍走原 save 提交', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  assert.equal(h.nodes['save-menu'].hidden, true, '默认收起');
+  await h.nodes['save-more'].click();
+  assert.equal(h.nodes['save-menu'].hidden, false, '点箭头开菜单');
+  assert.equal(h.nodes['save-more'].getAttribute('aria-expanded'), 'true');
+  // 两个菜单互斥：开分组菜单先收另存菜单，开另存菜单先收分组菜单。
+  await h.nodes['favorite-more'].click();
+  await settle();
+  assert.equal(h.nodes['favorite-panel'].hidden, false);
+  assert.equal(h.nodes['save-menu'].hidden, true, '开分组菜单先收另存菜单');
+  assert.equal(h.nodes['save-more'].getAttribute('aria-expanded'), 'false');
+  await h.nodes['save-more'].click();
+  assert.equal(h.nodes['save-menu'].hidden, false);
+  assert.equal(h.nodes['favorite-panel'].hidden, true, '开另存菜单先收分组菜单');
+  assert.equal(h.nodes['favorite-more'].getAttribute('aria-expanded'), 'false');
+  // Esc 只收菜单、焦点回箭头，不退出也不清框。
+  let prevented = 0;
+  h.emit('keydown', { key: 'Escape', target: h.nodes['save-menu'], preventDefault() { prevented += 1; } });
+  await settle();
+  assert.equal(h.nodes['save-menu'].hidden, true);
+  assert.equal(h.nodes['save-more'].getAttribute('aria-expanded'), 'false');
+  assert.equal(h.nodes['save-more'].focused, true, 'Esc 后焦点回到箭头');
+  assert.equal(h.cancels(), 0, 'Esc 只收菜单不退出');
+  assert.equal(h.nodes.box.hidden, false, '框还在');
+  assert.ok(prevented >= 1, 'Esc 被菜单吃掉');
+  // 再点箭头收起；箭头上的下键也能开菜单。
+  await h.nodes['save-more'].click();
+  assert.equal(h.nodes['save-menu'].hidden, false);
+  await h.nodes['save-more'].click();
+  assert.equal(h.nodes['save-menu'].hidden, true, '再点箭头收起');
+  h.emit('keydown', { key: 'ArrowDown', target: h.nodes['save-more'], preventDefault() {} });
+  assert.equal(h.nodes['save-menu'].hidden, false, '箭头下键也能开菜单');
+  // 菜单项还是原来的另存并复制，点完把菜单收起。
+  await h.nodes['save-as'].click();
+  await settle();
+  assert.equal(h.commits[0].action, 'save');
+  assert.equal(h.commits[0].rect.width, 290);
+  assert.equal(h.nodes['save-menu'].hidden, true, '点了菜单项就收起');
+
+  // 长图也能从菜单另存并复制，仍带长图 token。
+  const long = await harness();
+  long.drag(10, 20, 300, 200);
+  await long.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  await long.nodes['save-more'].click();
+  assert.equal(long.nodes['save-menu'].hidden, false, '长图也能开另存菜单');
+  await long.nodes['save-as'].click();
+  await settle();
+  assert.equal(long.commits[0].action, 'save');
+  assert.equal(long.commits[0].longToken, 'long-token');
+});
+
+test('另存菜单：点外/右键只收菜单不穿透，忙态跟保存一起锁住并自动收起，换圆角也收起', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  const rectWidth = h.nodes.box.style.width;
+  await h.nodes['save-more'].click();
+  assert.equal(h.nodes['save-menu'].hidden, false);
+  // 点菜单外：这一下只收菜单，不穿透成新框选。
+  h.emit('pointerdown', { clientX: 500, clientY: 500 });
+  assert.equal(h.nodes['save-menu'].hidden, true, '点外面收菜单');
+  h.emit('pointermove', { clientX: 520, clientY: 520 });
+  h.emit('pointerup', { clientX: 520, clientY: 520 });
+  assert.equal(h.nodes.box.style.width, rectWidth, '这一下不开新框');
+  assert.equal(h.nodes.actions.hidden, false, '工具栏还在');
+  assert.equal(h.cancels(), 0);
+  // 右键：只收菜单，不清框不退出。
+  await h.nodes['save-more'].click();
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  await settle();
+  assert.equal(h.nodes['save-menu'].hidden, true, '右键只收菜单');
+  assert.equal(h.nodes.box.hidden, false, '不清框');
+  assert.equal(h.cancels(), 0, '不退出');
+
+  // 忙态：箭头跟着保存一起禁用，已开的菜单自动收起，取消后解锁。
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const busy = await harness({ commitGate: gate, cancelOnce: true });
+  busy.drag(10, 20, 300, 200);
+  await busy.nodes['save-more'].click();
+  assert.equal(busy.nodes['save-menu'].hidden, false);
+  const pending = busy.nodes.copy.click();
+  await tick();
+  assert.equal(busy.nodes['save-more'].disabled, true, '提交中箭头一起禁用');
+  assert.equal(busy.nodes['save-menu'].hidden, true, '提交开始菜单自动收起');
+  release();
+  await pending;
+  await settle();
+  assert.equal(busy.nodes['save-more'].disabled, false, '取消后解锁');
+  // 换圆角是另一张成图：另存菜单也收起。
+  await busy.nodes['save-more'].click();
+  assert.equal(busy.nodes['save-menu'].hidden, false);
+  await busy.nodes['copy-rounded'].click();
+  assert.equal(busy.nodes['save-menu'].hidden, true, '换圆角也收起另存菜单');
+});
+
+test('右键不在工具栏/分组箭头/分组弹层误触，也不因右键 pointerdown 开新框', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  const hint = h.nodes.hint.textContent;
+  for (const target of [h.nodes.actions, h.nodes.copy, h.nodes['favorite-more'], h.nodes['favorite-panel']]) {
+    h.emit('pointerdown', { button: 2, clientX: 50, clientY: 60, target });
+    h.emit('contextmenu', { button: 2, detail: 1, target });
+    await settle();
+    assert.equal(h.cancelReasons.length, 0, '工具栏/箭头/弹层右键不退出');
+    assert.equal(h.nodes.box.hidden, false);
+    assert.equal(h.nodes.actions.hidden, false);
+    assert.equal(h.nodes.hint.textContent, hint);
+  }
+  // 右键 pointerdown 落在空白处也不得开始拖新框（松手前仍是原选区）。
+  h.emit('pointerdown', { button: 2, clientX: 500, clientY: 400 });
+  h.emit('pointermove', { clientX: 520, clientY: 420 });
+  h.emit('pointerup', { button: 2, clientX: 520, clientY: 420 });
+  assert.equal(h.nodes.box.hidden, false);
+  assert.equal(h.nodes.hint.textContent, hint);
+  assert.equal(h.favorites.length, 1);
+  assert.equal(h.commits.length, 0);
+});
+
+test('键盘触发的菜单事件不劫持：不拦默认、不清框、不收藏退出', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  let prevented = false;
+  h.emit('contextmenu', { button: 0, detail: 0, preventDefault() { prevented = true; } });
+  await settle();
+  assert.equal(prevented, false, '键盘菜单不 preventDefault');
+  assert.equal(h.cancelReasons.length, 0);
+  assert.equal(h.favorites.length, 1);
+  assert.equal(h.nodes.box.hidden, false);
+});
+
+test('长图右键收藏主按钮：先确认收藏成功，退出仍走 requestExit 带确认保护', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness({ favoriteCaptureGate: gate });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'data:test' });
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await tick();
+  assert.equal(h.favorites.length, 1);
+  assert.equal(h.favorites[0].longToken, 'long-token', '长图收藏带长图 token');
+  assert.equal(h.exits.length, 0, '收藏成功前不申请退出确认');
+  assert.equal(h.cancels(), 0);
+  release();
+  await settle();
+  assert.deepEqual(h.exits, [{ token: 'long-token', source: 'context-menu' }], '长图退出仍走 requestExit 确认');
+  assert.equal(h.cancels(), 0, '不绕过确认直接 cancel');
+  assert.equal(h.commits.length, 0);
+});
+
+test('长图未收藏右键预览/空白先弹确认，不顺手收藏也不退出', async () => {
+  const h = await harness({ exitKept: true });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'data:test' });
+  for (const target of [h.nodes['long-preview'], h.nodes.desktop]) {
+    h.emit('contextmenu', { button: 2, detail: 1, target });
+    assert.equal(h.nodes['rebox-confirm'].hidden, false, '先弹前端确认');
+    assert.equal(h.favorites.length, 0, '不顺手收藏');
+    assert.deepEqual(h.exits, [], '不申请退出确认');
+    assert.equal(h.cancels(), 0, '不静默丢图');
+    assert.equal(h.nodes['long-preview'].hidden, false);
+    h.emit('keydown', { key: 'Escape' });
+    assert.equal(h.nodes['rebox-confirm'].hidden, true, 'Esc 取消确认回到保留');
+    assert.equal(h.nodes['long-preview'].hidden, false);
+  }
+});
+
+test('圆角改变后当前收藏状态归零：新图重新收藏按新圆角取值，右键不沿用旧图收藏', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.nodes.favorite.click();
+  assert.equal(h.favorites[0].rounded, false);
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  h.nodes['copy-rounded'].click();
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false', '换成带圆角成图后旧收藏状态归零');
+  assert.equal(h.nodes['favorite-label'].textContent, '收藏');
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await settle();
+  assert.equal(h.favorites.length, 2);
+  assert.equal(h.favorites[1].kind, 'capture', '新成图重新取图收藏，不按旧 id 取消/切换');
+  assert.equal(h.favorites[1].rounded, true);
+  assert.deepEqual(h.cancelReasons, ['context-menu']);
+  assert.equal(h.commits.length, 0);
+
+  // 键盘在圆角开关上的回车同样走重取收藏的路径。
+  const keys = await harness();
+  keys.drag(10, 20, 300, 200);
+  await keys.nodes.favorite.click();
+  keys.emit('keydown', { key: 'Enter', target: keys.nodes['copy-rounded'], preventDefault() {} });
+  assert.equal(keys.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  await keys.nodes.favorite.click();
+  assert.equal(keys.favorites.at(-1).kind, 'capture');
+  assert.equal(keys.favorites.at(-1).rounded, true);
+});
+
+test('收藏主按钮 title 提示左右键分工；click 监听不把事件对象传给 toggleFavorite', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  assert.match(h.nodes.favorite.title, /左键.*收藏/);
+  assert.match(h.nodes.favorite.title, /右键收藏到默认分组并退出截图/);
+  await h.nodes.favorite.click();
+  assert.match(h.nodes.favorite.title, /左键取消收藏/);
+  assert.match(h.nodes.favorite.title, /右键保留当前收藏并退出截图/);
+  const source = fs.readFileSync(path.resolve(__dirname, '../renderer/selection.js'), 'utf8');
+  assert.match(source, /favoriteBtn\?\.addEventListener\('click', \(\) => toggleFavorite\(\)\)/, 'click 监听不把事件当参数传进 toggleFavorite');
+  assert.doesNotMatch(source, /addEventListener\('click',\s*toggleFavorite\)/);
+});
+
+test('长图预览不挂长标题气泡；重框确认沿用现有轻量样式与可访问语义', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '../renderer/selection.html'), 'utf8');
+  const script = fs.readFileSync(path.resolve(__dirname, '../renderer/selection.js'), 'utf8');
+  const preview = html.match(/<img\b[^>]*\bid="long-preview"[^>]*>/)[0];
+  assert.doesNotMatch(preview, /\btitle=|\bdata-tip=/, '长图预览不再挂会挡住工具条的悬停说明');
+  assert.match(preview, /alt="点击放大查看已接长图"/);
+  assert.doesNotMatch(script, /longPreview\.title\s*=/, '脚本也不恢复长图预览的 title 气泡');
+  assert.match(html, /<div id="rebox-confirm" class="exit-confirm-overlay" hidden>/);
+  assert.match(html, /id="rebox-confirm-title"[^>]*class="exit-confirm-title"/);
+  assert.match(html, /role="alertdialog"[^>]*aria-modal="true"/);
+  assert.match(html, /id="rebox-confirm-keep"[^>]*class="exit-confirm-keep"[^>]*>保留长图</);
+  assert.match(html, /id="rebox-confirm-discard"[^>]*class="exit-confirm-discard"[^>]*>放弃并重框</);
+  assert.match(html, /id="rebox-confirm-desc"[^>]*>当前长图还没保存，重框将丢弃它。</);
+  assert.doesNotMatch(html, /还没收藏；放弃会丢掉当前长图/);
+  const editTag = html.match(/<button\b[^>]*\bid="edit"[^>]*>/)[0];
+  assert.match(editTag, /title="在独立窗口编辑完整原图，返回预览保留编辑"/);
+  assert.doesNotMatch(editTag, /马赛克|画笔|直线|矩形和箭头/, '编辑按钮标题不再罗列工具');
+  const favSource = script;
+  assert.doesNotMatch(favSource, /从不分组里拿出去/, '分组勾选标题笔误已修');
+  assert.match(favSource, /'再点一下移出此分组(?:；右键收藏到此组并退出截图)?'/);
+  // 默认样式沿用 exit-confirmation.css（已在页面加载，深色由 theme.css 覆盖）。
+  const exitCss = fs.readFileSync(path.resolve(__dirname, '../renderer/exit-confirmation.css'), 'utf8');
+  assert.match(exitCss, /\.exit-confirm-overlay\s*\{[^}]*position:\s*fixed/);
+  assert.match(exitCss, /\.exit-confirm-panel\s*\{/);
+});
+
+test('未编辑长图只留可用控件：隐藏重新框选与录制，hint 简短含点击放大/右键重框与截断警告', async () => {
+  const plain = await harness();
+  plain.drag(10, 20, 300, 200);
+  assert.equal(plain.nodes['record-gif'].hidden, false, '普通选区录制入口照旧');
+  assert.equal(plain.nodes['record-video'].hidden, false);
+  assert.equal(plain.nodes.retake.hidden, true);
+
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  assert.equal(h.nodes.retake.hidden, true, '未编辑长图隐藏重新框选');
+  assert.equal(h.nodes['record-gif'].hidden, true, '录制 GIF 在长图不可用，直接收起');
+  assert.equal(h.nodes['record-video'].hidden, true, '录制视频同样收起，不留空控件');
+  assert.equal(h.nodes.edit.hidden, false, '编辑仍可用于长图');
+  const shortHint = h.nodes.hint.textContent;
+  assert.equal(shortHint, '580 × 1800 像素 · 点击放大 · 右键重框 · 尚未保存');
+  assert.ok(shortHint.length < 50, '长图提示保持简短');
+  assert.equal(shortHint.includes('长图已完成'), false, '不再堆旧说明');
+  assert.equal(shortHint.includes('试验检测'), false, '不再堆诊断文案');
+
+  const warn = await harness();
+  warn.drag(10, 20, 300, 200);
+  const warning = '计算中断，仅保留首屏原图，滚动部分未确认';
+  await warn.completeScroll({ ok: true, token: 'long-token', width: 580, height: 360, preview: 'thumbnail', warning });
+  assert.equal(warn.nodes.hint.textContent, `580 × 360 像素 · 仅保留已接部分：${warning} · 点击放大 · 右键重框 · 尚未保存`);
+  assert.equal(warn.nodes.retake.hidden, true);
+
+  await h.nodes.edit.click();
+  h.editorPreview({ token: 'edit-owned', thumbnail: 'data:image/png;base64,edited-thumbnail', outputSize: { width: 300, height: 200 } });
+  assert.equal(h.nodes.retake.hidden, false, '编辑稿保留独有的重新框选');
+  assert.equal(h.nodes['record-gif'].hidden, true, '编辑稿同样不能直接录制');
+  assert.equal(h.nodes['record-video'].hidden, true);
+});
+
+test('未收藏长图右键轻量确认：默认保留、Esc 取消还焦点、Tab 切换、防穿透，放弃才重框', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  let prevented = 0;
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes['long-preview'], preventDefault() { prevented += 1; } });
+  assert.equal(prevented, 1);
+  assert.equal(h.nodes['rebox-confirm'].hidden, false);
+  assert.equal(h.nodes['rebox-confirm-keep'].focused, true, '默认聚焦保留');
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0); assert.equal(h.favorites.length, 0);
+  // 确认期间鼠标/滚轮/右键/回车都不穿透到选区手势或退出。
+  h.emit('pointerdown', { clientX: 100, clientY: 100 });
+  h.emit('pointermove', { clientX: 300, clientY: 300 });
+  h.emit('pointerup', { clientX: 300, clientY: 300 });
+  assert.equal(h.nodes.box.hidden, true, '确认期间不能重开选框');
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  h.emit('wheel', { deltaY: 100, clientX: 100, clientY: 100 });
+  assert.equal(h.scrolls.length, 0);
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  assert.equal(h.exits.length, 0); assert.equal(h.favorites.length, 0);
+  h.emit('keydown', { key: 'Enter' });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true);
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.nodes['rebox-confirm-keep'].focused, true);
+  assert.equal(h.nodes['long-preview'].focused, true, '关确认后焦点回到长图预览');
+  assert.equal(h.commits.length, 0); assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0); assert.equal(h.scrolls.length, 0);
+
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes['long-preview'] });
+  h.emit('keydown', { key: 'Tab' });
+  assert.equal(h.nodes['rebox-confirm-discard'].focused, true);
+  h.emit('keydown', { key: 'Escape' });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, 'Esc 只取消确认保留长图');
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0);
+
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  h.emit('keydown', { key: 'Tab' });
+  h.emit('keydown', { key: 'Tab', shiftKey: true });
+  assert.equal(h.nodes['rebox-confirm-keep'].focused, true);
+  h.emit('keydown', { key: 'Tab' });
+  h.emit('keydown', { key: 'Enter' });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true);
+  assert.equal(h.nodes['long-preview'].hidden, true, '放弃后才回到同轮框选');
+  assert.equal(h.nodes.actions.hidden, true);
+  assert.equal(h.nodes.hint.textContent, '拖动框选 · Esc 退出');
+  assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0, '同轮重框不关闭选区会话');
+  h.drag(30, 40, 200, 150);
+  await h.nodes.copy.click();
+  assert.equal(h.commits.length, 1);
+  assert.equal(h.commits[0].longToken, undefined, '重框后不再携带旧长图 token');
+});
+
+test('已收藏无编辑稿长图右键空白/预览直接重框；取消收藏后重新需要确认', async () => {
+  const h = await harness({ exitKept: true });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  await h.nodes.favorite.click();
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'true');
+  const favoritesBefore = h.favorites.length;
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.desktop });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, '已收藏直接重框，不再弹确认');
+  assert.equal(h.nodes['long-preview'].hidden, true);
+  assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0);
+  assert.equal(h.favorites.length, favoritesBefore, '直接重框不重复写收藏');
+  assert.equal(h.nodes.favorite.getAttribute('aria-pressed'), 'false', '新选区收藏状态归零');
+  assert.equal(h.nodes.hint.textContent, '拖动框选 · Esc 退出');
+
+  const h2 = await harness({ exitKept: true });
+  h2.drag(10, 20, 300, 200);
+  await h2.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  await h2.nodes.favorite.click();
+  await h2.nodes.favorite.click();
+  assert.equal(h2.nodes.favorite.getAttribute('aria-pressed'), 'false');
+  h2.emit('contextmenu', { button: 2, detail: 1, target: h2.nodes['long-preview'] });
+  assert.equal(h2.nodes['rebox-confirm'].hidden, false, '取消收藏后右键重新走确认');
+  assert.equal(h2.nodes['long-preview'].hidden, false);
+});
+
+test('长图右键：工具栏/箭头/弹层与收藏忙时不误触，星形右键仍收藏成功后再走退出保护', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness({ favoriteCaptureGate: gate });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  for (const target of [h.nodes.actions, h.nodes.copy, h.nodes['favorite-more'], h.nodes['favorite-panel']]) {
+    h.emit('contextmenu', { button: 2, detail: 1, target });
+    assert.equal(h.nodes['rebox-confirm'].hidden, true, '工具栏/箭头/弹层右键不弹重框确认');
+    assert.equal(h.exits.length, 0);
+    assert.equal(h.nodes['long-preview'].hidden, false);
+  }
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.favorite });
+  await tick();
+  assert.equal(h.favorites.length, 1);
+  assert.equal(h.nodes.favorite.disabled, true, '收藏等待中锁按钮');
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes.desktop });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, '收藏忙时右键空白不弹确认也不清图');
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.exits.length, 0);
+  release();
+  await settle();
+  assert.deepEqual(h.exits, [{ token: 'long-token', source: 'context-menu' }], '星形右键收藏成功仍走退出确认保护');
+  assert.equal(h.nodes['rebox-confirm'].hidden, true);
+  assert.equal(h.nodes['long-preview'].hidden, false, '退出保护期间长图保留');
+});
+
+test('长图编辑稿：重新框选保留，右键仍走退出确认保护而不是重框确认', async () => {
+  const h = await harness({ exitKept: true });
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  assert.equal(h.nodes.retake.hidden, true);
+  await h.nodes.edit.click();
+  h.editorPreview({ token: 'edit-owned', thumbnail: 'data:image/png;base64,edited-thumbnail', outputSize: { width: 300, height: 200 } });
+  assert.equal(h.nodes.retake.hidden, false, '编辑稿独有重新框选保留');
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  await tick();
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, '编辑稿不弹轻量重框确认');
+  assert.deepEqual(h.exits, [{ token: 'edit-owned', source: 'context-menu' }]);
+  assert.equal(h.cancels(), 0);
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.editStates.filter(x => x.action === 'discard').length, 0);
+  h.nodes.retake.click();
+  await tick();
+  assert.equal(h.editStates.at(-1).action, 'discard', '显式重新框选仍丢弃编辑会话');
+});
+
+test('重框确认：点保留或遮罩空白只保留长图，点面板内部不误关', async () => {
+  const h = await harness();
+  h.drag(10, 20, 300, 200);
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  assert.equal(h.nodes['rebox-confirm'].hidden, false);
+  h.nodes['rebox-confirm'].click({ target: h.nodes['rebox-confirm-discard'], stopPropagation() {} });
+  assert.equal(h.nodes['rebox-confirm'].hidden, false, '面板内部点击不冒充当背景');
+  h.nodes['rebox-confirm'].click({ target: h.nodes['rebox-confirm'], stopPropagation() {} });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, '点遮罩空白按保留关闭');
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  h.emit('contextmenu', { button: 2, detail: 1 });
+  h.nodes['rebox-confirm-keep'].click({ stopPropagation() {} });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true);
+  assert.equal(h.nodes['long-preview'].hidden, false);
+  assert.equal(h.cancels(), 0); assert.equal(h.exits.length, 0);
+});
+
+test('多显示器长图确认框收敛在宿主屏内而非屏幕缝，遮罩仍全屏，Esc 只取消保留', async () => {
+  const h = await harness({ mode: 'desktop', ...DESKTOP });
+  h.drag(700, 250, 900, 500); // 副屏 B：CSS 666.67..1000 × 202.96..602.96
+  await h.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  h.emit('contextmenu', { button: 2, detail: 1, target: h.nodes['long-preview'] });
+  assert.equal(h.nodes['rebox-confirm'].hidden, false);
+  const padding = String(h.nodes['rebox-confirm'].style.padding).match(/-?\d+(?:\.\d+)?/g).map(Number);
+  assert.equal(padding.length, 4, '遮罩 padding 收敛出宿主屏区域');
+  const [top, right, bottom, left] = padding;
+  assert.ok(near(top, 202.963 + 16), `top=${top}`);
+  assert.ok(near(right, 16), `right=${right}`);
+  assert.ok(near(bottom, 800 - 602.963 + 16), `bottom=${bottom}`);
+  assert.ok(near(left, 666.667 + 16), `left=${left}`);
+  const centerX = left + (1000 - right - left) / 2;
+  assert.ok(near(centerX, 833.33), `确认框应落在副屏中心，实际 ${centerX}`);
+  assert.notEqual(Math.round(centerX), 500, '不能居中在整窗屏幕缝上');
+  h.emit('keydown', { key: 'Escape' });
+  assert.equal(h.nodes['rebox-confirm'].hidden, true, 'Esc 只取消确认');
+  assert.equal(h.nodes['long-preview'].hidden, false, '长图保留');
+  assert.equal(h.nodes['rebox-confirm'].style.padding, '', '关闭后清掉跨屏 padding');
+  assert.equal(h.exits.length, 0); assert.equal(h.cancels(), 0); assert.equal(h.commits.length, 0);
+  // 单屏模式确认框回到默认居中 padding，不残留跨屏定位。
+  const single = await harness();
+  single.drag(10, 20, 300, 200);
+  await single.completeScroll({ ok: true, token: 'long-token', width: 580, height: 1800, preview: 'thumbnail' });
+  single.emit('contextmenu', { button: 2, detail: 1 });
+  assert.equal(single.nodes['rebox-confirm'].hidden, false);
+  assert.equal(single.nodes['rebox-confirm'].style.padding, '');
 });

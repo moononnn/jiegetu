@@ -37,21 +37,82 @@ test('模板预算不足属于已知未核实区域，立即作废检查点且�
  session.clear();
 });
 
+// 分段检查点协议的 VM 桩：只实现 worker 现在真正调用的 checkpointParts()（正文/页尾各自独立精确数组），
+// 不再提供已停用的整张 checkpoint()；每份快照都是新分配的独立数组，与真实会话的持有语义一致。
+const kindOf=value=>Object.prototype.toString.call(value);
+function runWorker({frames,create}){
+ const source=fs.readFileSync(new URL('../renderer/scroll-match-worker.mjs',import.meta.url),'utf8').replace(/^import[^\n]*\n/,'');
+ const packets=[],self={postMessage:(packet,transfer)=>packets.push({packet,transfer:transfer??[]})};
+ vm.runInNewContext(source,{self,performance:{now:()=>0},ANALYSIS_BUDGET_MS:4000,
+  createAutoScrollSession:create});
+ self.onmessage({data:{type:'init',image:{}}});
+ for(let id=1;id<=frames;id++)self.onmessage({data:{type:'frame',id,image:{},atMs:id*50}});
+ return packets;
+}
+function assertPartsCheckpoint(sample,{seq,width,height,bodyRows,footerRows}){
+ const {checkpoint}=sample.packet;
+ assert.equal(checkpoint.kind,'full','主端尚未 ack 基底前只能发完整快照，不能发增量');
+ assert.equal(checkpoint.seq,seq,'检查点序号必须逐份递增');
+ assert.equal(checkpoint.width,width);assert.equal(checkpoint.height,height);
+ assert.equal(checkpoint.bodyRows,bodyRows);assert.equal(checkpoint.footerRows,footerRows);
+ assert.equal(kindOf(checkpoint.body),'[object Uint8ClampedArray]','正文以 Uint8ClampedArray 交出');
+ assert.equal(checkpoint.body.byteOffset,0);assert.equal(checkpoint.body.byteLength,bodyRows*width*4);
+ assert.equal(checkpoint.body.buffer.byteLength,checkpoint.body.byteLength,'正文底层必须是精确大小的独立数组');
+ if(footerRows===0){
+  assert.equal(checkpoint.footer,null,'无页尾时 footer 必须是 null');
+  assert.equal(sample.transfer.length,1,'无页尾时只 transfer 一块');
+  assert.equal(sample.transfer[0],checkpoint.body.buffer,'无页尾时 transfer 的就是正文底层');
+ }else{
+  assert.equal(kindOf(checkpoint.footer),'[object Uint8ClampedArray]','页尾以 Uint8ClampedArray 交出');
+  assert.equal(checkpoint.footer.byteOffset,0);assert.equal(checkpoint.footer.byteLength,footerRows*width*4);
+  assert.equal(checkpoint.footer.buffer.byteLength,checkpoint.footer.byteLength,'页尾底层必须是精确大小的独立数组');
+  assert.notEqual(checkpoint.body.buffer,checkpoint.footer.buffer,'正文与页尾不能共用底层 buffer');
+  assert.equal(sample.transfer.length,2,'正文与页尾两块分别 transfer');
+  assert.equal(sample.transfer[0],checkpoint.body.buffer);assert.equal(sample.transfer[1],checkpoint.footer.buffer);
+ }
+}
+
 test('Worker在零新增高度的新证据修复帧补发检查点，同版本静止帧不重复拷贝',()=>{
  const source=fs.readFileSync(new URL('../renderer/scroll-match-worker.mjs',import.meta.url),'utf8').replace(/^import[^\n]*\n/,'');
- const packets=[];let frame=0,revision=0,checkpointCalls=0;
- const self={postMessage:p=>packets.push(p)};
- vm.runInNewContext(source,{self,performance:{now:()=>0},ANALYSIS_BUDGET_MS:4000,
-  createAutoScrollSession:(_seed,options)=>({stats:()=>({}),clear(){},
-   accept(){frame++;if(frame===2){revision=1;options.onEvidence(revision);}
-    return {added:frame===1?16:0,complete:true,height:80,capturedHeight:80,autoEvidence:{evidenceRevision:revision}};},
-   checkpoint(){checkpointCalls++;return {width:16,height:80,data:new Uint8ClampedArray(16*80*4),evidenceRevision:revision};}
-  })});
- self.onmessage({data:{type:'init',image:{}}});
- for(let id=1;id<=3;id++)self.onmessage({data:{type:'frame',id,image:{},atMs:id*50}});
- const samples=packets.filter(p=>p.type==='sample');
- assert.ok(samples[0].checkpoint);
- assert.equal(samples[1].added,0);assert.equal(samples[1].checkpoint?.evidenceRevision,1);
- assert.equal(samples[2].checkpoint,undefined);assert.equal(checkpointCalls,2);
- assert.ok(packets.findIndex(p=>p.type==='evidence-invalidated')<packets.indexOf(samples[1]));
+ // 协议断言：worker 只讲分段检查点 checkpointParts()，不再回调已停用的整张 checkpoint()。
+ assert.match(source,/session\.checkpointParts\(\)/,'worker 必须走分段检查点协议');
+ assert.doesNotMatch(source,/session\.checkpoint\(\)/,'worker 不应回退旧的整张检查点接口');
+ const width=16,height=80,footerRows=16,bodyRows=height-footerRows;
+ let frame=0,revision=0,checkpointCalls=0,options;
+ const session={stats:()=>({}),clear(){},
+  accept(){frame++;if(frame===2){revision=1;options.onEvidence(revision);}
+   return {added:frame===1?16:0,complete:true,height,capturedHeight:height,autoEvidence:{evidenceRevision:revision}};},
+  checkpointParts(){checkpointCalls++;
+   return {width,height,bodyRows,footerRows,footerHeight:footerRows,
+    body:new Uint8ClampedArray(bodyRows*width*4),
+    footer:footerRows>0?new Uint8ClampedArray(footerRows*width*4):null,
+    evidenceRevision:revision,trusted:height,trustedCeiling:0,mutation:0};}};
+ const packets=runWorker({frames:3,create:(_seed,opts)=>{options=opts;return session;}});
+ const samples=packets.filter(p=>p.packet.type==='sample');
+ assert.equal(packets.filter(p=>p.packet.type==='error').length,0,'分段协议桩不应把样本打回错误出口');
+ assert.equal(samples.length,3);
+ assert.ok(samples[0].packet.checkpoint);
+ assert.equal(samples[0].packet.checkpoint?.evidenceRevision,0);
+ assert.equal(samples[1].packet.added,0);assert.equal(samples[1].packet.checkpoint?.evidenceRevision,1);
+ assert.equal(samples[2].packet.checkpoint,undefined);assert.equal(checkpointCalls,2);
+ assert.ok(packets.findIndex(p=>p.packet.type==='evidence-invalidated')<packets.indexOf(samples[1]),'证据作废通知必须先于修复帧样本送达');
+ assertPartsCheckpoint(samples[0],{seq:1,width,height,bodyRows,footerRows});
+ assertPartsCheckpoint(samples[1],{seq:2,width,height,bodyRows,footerRows});
+});
+
+test('Worker无页尾分段检查点只 transfer 正文，footer 保持 null',()=>{
+ const width=24,height=80,footerRows=0,bodyRows=height;
+ let checkpointCalls=0;
+ const session={stats:()=>({}),clear(){},
+  accept(){return {added:16,complete:true,height,capturedHeight:height,autoEvidence:{evidenceRevision:0}};},
+  checkpointParts(){checkpointCalls++;
+   return {width,height,bodyRows,footerRows,footerHeight:0,
+    body:new Uint8ClampedArray(bodyRows*width*4),footer:null,
+    evidenceRevision:0,trusted:height,trustedCeiling:0,mutation:0};}};
+ const packets=runWorker({frames:1,create:()=>session});
+ assert.equal(packets.filter(p=>p.packet.type==='error').length,0,'分段协议桩不应把样本打回错误出口');
+ const samples=packets.filter(p=>p.packet.type==='sample');
+ assert.equal(samples.length,1);
+ assert.equal(checkpointCalls,1);
+ assertPartsCheckpoint(samples[0],{seq:1,width,height,bodyRows,footerRows});
 });

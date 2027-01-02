@@ -35,6 +35,8 @@ type Clipboard struct {
 	ExcludedApps    []string `json:"excludedApps"`
 	// StashEnabled 是「一摞」总开关；默认开，旧设置缺字段也按开。
 	StashEnabled bool `json:"stashEnabled"`
+	// HistoryDir 是用户给剪贴板历史另选的存放目录；空表示默认目录。
+	HistoryDir string `json:"historyDir,omitempty"`
 }
 
 const (
@@ -171,6 +173,11 @@ func normalizeClipboard(raw map[string]any) Clipboard {
 	}
 	if value, ok := raw["stashEnabled"].(bool); ok && !value {
 		next.StashEnabled = false
+	}
+	if value, ok := raw["historyDir"].(string); ok {
+		if dir, ok := absoluteDirectory(value); ok {
+			next.HistoryDir = dir
+		}
 	}
 	return next
 }

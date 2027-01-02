@@ -224,6 +224,8 @@ func (svc *stashService) observeOwnCopy(pngBytes []byte) {
 }
 
 // observeUserCopy 记录别的程序里由你亲手复制的一项（文字 / 图片 / 文件）。
+// 切片数据在这里统一克隆一份，作为入摞的所有权边界：调用方之后不再改这份 item，
+// 上游（stashItemFromEntriesWithKey）不再做中间克隆。
 func (svc *stashService) observeUserCopy(item stashItem) {
 	if svc == nil {
 		return
@@ -323,8 +325,15 @@ func fillStashItemRefs(item *stashItem) {
 	}
 }
 
-// stashItemFromEntries 从一次剪贴板事件的格式负载里挑一个主要意图。
+// stashItemFromEntries 从一次剪贴板事件的格式负载里挑一个主要意图；内容键现算。
 func stashItemFromEntries(entries []store.RecordEntry) (stashItem, bool) {
+	return stashItemFromEntriesWithKey(entries, "")
+}
+
+// stashItemFromEntriesWithKey 与 stashItemFromEntries 相同，但可复用调用方已经验证过的
+// 内容键（落库同一套归一/去重规则）；key 为空时现算。返回的 PNG/文件切片只借用条目里的
+// 那份数据，入摞时的所有权副本由 observeUserCopy 统一建立。
+func stashItemFromEntriesWithKey(entries []store.RecordEntry, key string) (stashItem, bool) {
 	var text string
 	hasText := false
 	var pngBytes []byte
@@ -333,7 +342,7 @@ func stashItemFromEntries(entries []store.RecordEntry) (stashItem, bool) {
 		switch entry.Format {
 		case "files":
 			if len(files) == 0 && len(entry.Paths) > 0 {
-				files = append([]string(nil), entry.Paths...)
+				files = entry.Paths
 			}
 		case "text":
 			if !hasText {
@@ -345,11 +354,13 @@ func stashItemFromEntries(entries []store.RecordEntry) (stashItem, bool) {
 			}
 		case "png":
 			if len(pngBytes) == 0 && len(entry.Bytes) > 0 {
-				pngBytes = append([]byte(nil), entry.Bytes...)
+				pngBytes = entry.Bytes
 			}
 		}
 	}
-	key := stashKeyFromEntries(entries)
+	if key == "" {
+		key = stashKeyFromEntries(entries)
+	}
 	if len(files) > 0 {
 		return stashItem{Kind: stashKindFiles, Files: files, Key: key}, true
 	}

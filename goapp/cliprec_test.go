@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"image/color"
 	"os"
 	"path/filepath"
 	"testing"
@@ -229,5 +230,56 @@ func TestSanitizeSourceTrimsAndBounds(t *testing.T) {
 	}
 	if got := sanitizeSource(string(long)); len(got) != 120 {
 		t.Fatalf("长度 %d", len(got))
+	}
+}
+
+// TestRecordClipEventSharesValidatedKeyWithStash 验证同一次剪贴板事件的图片：
+// 历史行与一摞成员用同一个校验过的内容键，且相邻重复事件仍不新增摞成员、历史仍去重。
+func TestRecordClipEventSharesValidatedKeyWithStash(t *testing.T) {
+	svc, helper := recTestService(t)
+	svc.rec = helper
+	stashSvc := &stashService{shell: svc.shell}
+	svc.shell.stash = stashSvc
+	stashSvc.registerHotkey = func(func()) error { return nil }
+	stashSvc.unregisterHotkey = func() {}
+	t.Cleanup(func() {
+		stashSvc.mu.Lock()
+		stashSvc.clearLocked()
+		stashSvc.mu.Unlock()
+	})
+	pngBytes := stashTestPNG(t, 32, 24, color.NRGBA{10, 20, 30, 255})
+	file, size := writeSpool(t, helper, "clip-key.png", pngBytes)
+	ev := makeClipEvent("png", file, size)
+	ev.UserCopy = true
+	ev.Source.Pid = 999999
+	svc.recordClipEvent(ev)
+	total, rows := countRows(t, svc)
+	if total != 1 || len(rows) != 1 {
+		t.Fatalf("应记下一条图片历史，实际 %d", total)
+	}
+	stashSvc.mu.Lock()
+	if len(stashSvc.items) != 1 {
+		stashSvc.mu.Unlock()
+		t.Fatalf("人手复制的图片应进摞，实际 %d", len(stashSvc.items))
+	}
+	item := stashSvc.items[0]
+	stashSvc.mu.Unlock()
+	if item.Key == "" || item.Key != rows[0].ContentKey {
+		t.Fatalf("一摞成员应复用同一事件验证过的内容键：item=%q row=%q", item.Key, rows[0].ContentKey)
+	}
+	if item.Asset == "" || rows[0].AssetHash == nil || item.Asset != *rows[0].AssetHash {
+		t.Fatalf("图片原件指纹应一致：item=%q row=%v", item.Asset, rows[0].AssetHash)
+	}
+	// 相邻重复同内容：历史不进新行、一摞不新增格子（原有去重不被绕过）。
+	again, againSize := writeSpool(t, helper, "clip-key-2.png", pngBytes)
+	ev2 := makeClipEvent("png", again, againSize)
+	ev2.UserCopy = true
+	ev2.Source.Pid = 999999
+	svc.recordClipEvent(ev2)
+	if total, _ := countRows(t, svc); total != 1 {
+		t.Fatalf("重复事件不应新增历史，实际 %d 条", total)
+	}
+	if stashSvc.count() != 1 {
+		t.Fatalf("相邻重复不应新增摞成员，实际 %d", stashSvc.count())
 	}
 }

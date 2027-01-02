@@ -1,17 +1,18 @@
 /* 自绘悬停气泡：替换 WebView2 的原生 title 提示（那个又小又黑，字还容易溢出）。
-   样式跟着应用的纸面 + 墨绿配色走；只在鼠标悬停或键盘焦点时由 tooltip.js 挂到 body 上。 */
+   颜色与圆角跟 ui.css 的共享令牌同值（纸卡/墨字/细线，10px 圆角）；因为本文件也挂在没引 theme.css 的页面上，
+   它自带一对亮/暗值，不依赖接入页面，也不写滤镜。 */
 :root{
   --tip-bg:#fffdf8;
   --tip-ink:#2f3a34;
   --tip-border:#e3dccd;
-  --tip-shadow:0 6px 20px rgba(47,58,52,.14), 0 1px 2px rgba(47,58,52,.08);
+  --tip-shadow:0 10px 26px -14px rgba(47,58,52,.35),0 2px 6px -2px rgba(47,58,52,.1);
 }
 @media (prefers-color-scheme: dark){
   :root{
     --tip-bg:#202f29;
     --tip-ink:#e0eee5;
     --tip-border:#486959;
-    --tip-shadow:0 8px 24px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.35);
+    --tip-shadow:0 10px 28px rgba(0,0,0,.5),0 1px 2px rgba(0,0,0,.35);
   }
 }
 #app-tooltip{
@@ -27,7 +28,7 @@
   background:var(--tip-bg);
   color:var(--tip-ink);
   box-shadow:var(--tip-shadow);
-  font:12px/1.6 'Microsoft YaHei UI', system-ui, sans-serif;
+  font:12px/1.6 'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif;
   letter-spacing:.01em;
   text-align:left;
   white-space:normal;

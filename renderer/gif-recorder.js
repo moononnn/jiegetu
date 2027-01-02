@@ -6,8 +6,7 @@ const MAX_EDGE = 4096;
 const MAX_PIXELS = 4_000_000;
 const MODES = new Set(['ready', 'starting', 'recording', 'finishing', 'preview', 'saving', 'error']);
 const LABELS = { ready: '准备就绪', starting: '准备中…', recording: '录制中', finishing: '正在生成 GIF…', preview: 'GIF 预览', saving: '正在保存…', error: '录制未完成' };
-const MESSAGES = { ready: '点「开始」开录', starting: '正在准备录制，请稍候', recording: '点「停止」或 Esc 结束',
-  finishing: '正在编码 GIF，请稍候', preview: '', saving: '正在保存 GIF，请稍候', error: '没录成，可以重录或关闭' };
+const MESSAGES = { ready: '', starting: '', recording: 'Esc 停止', finishing: '', preview: '', saving: '', error: '' };
 
 const recordSection = document.querySelector('#record');
 const previewSection = document.querySelector('#preview');

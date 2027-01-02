@@ -51,6 +51,8 @@ type webShell struct {
 	// trayMenuClosedAt 记上次菜单收起的时间：右键托盘图标时系统可能先把菜单
 	// 当「点外面」关掉再送来这次右键，刚关掉的几百毫秒内不再重开。
 	trayMenuClosedAt time.Time
+	// trayClicks 记托盘点击的短暂意图，防止同一次点击混发左右键/通知点击。
+	trayClicks trayClickGuard
 	hk               *hotkeyController
 	// clipHk 是剪贴板历史键的独立控制器；nil 表示没注册。
 	clipHk *hotkeyController
@@ -67,8 +69,14 @@ type webShell struct {
 
 	status   string
 	lastErr  bool
+	// clipboardMove 是搬剪贴板历史的进度；nil 表示没在搬。受 mu 保护。
+	clipboardMove *clipboardMoveProgress
 	theme    themeState
-	closing  bool
+	// themeSource 是主题档位（system/light/dark）的跨协程快照，供系统主题监听读；
+	// 配置只在主线程读写。themeWake 在切回跟随系统时叫醒监听立即同步。
+	themeSource atomic.Value
+	themeWake   chan struct{}
+	closing     bool
 	quitting bool
 	// quitSource 记这次退出是谁发起的（托盘、--quit、设置窗开不了等）；beforeQuit 统一写诊断。
 	quitSource string
@@ -101,6 +109,8 @@ type webShell struct {
 	videoExport *videoExportJob
 	// stopThemeWatch 解除系统主题变化的轮询。
 	stopThemeWatch func()
+	// stopDisplayWatch 解除显示器变化监听（变化时作废普通热键的屏矩形快照）。
+	stopDisplayWatch func()
 	// 检查更新：小账本在配置目录 update.json，自动检查由 stopUpdateWatch 收掉。
 	updateMu        sync.Mutex
 	updateLoaded    bool
@@ -184,6 +194,7 @@ func newWebShell(root string) (*webShell, error) {
 		shell.lastErr = true
 	}
 	shell.theme = currentTheme(shell.profile.state.Theme)
+	shell.setThemeSource(shell.profile.state.Theme)
 	return shell, nil
 }
 
@@ -323,6 +334,9 @@ func runWebShell(root string, allowAutoLaunch bool, capturePagePath string, self
 			diag.Record("wall-start-failed", nil)
 		}
 		shell.stopThemeWatch = shell.watchSystemTheme()
+		// 显示器增删/分辨率变化：作废普通热键的屏矩形快照，下次 F1 重新同步枚举。
+		// 只作废不在这里枚举：变化通知到达时拓扑可能还在过渡。
+		shell.stopDisplayWatch = mygo.Screen.OnDisplaysChanged(func() { plainCaptureDisplayRects.invalidate() })
 		// 自检和独立验收版不自动联网查更新；正经安装／便携版启动后每天看一次。
 		if !isolateProfile && trialBuild != "isolated" {
 			shell.stopUpdateWatch = shell.watchUpdates()
@@ -856,6 +870,10 @@ func (s *webShell) beforeQuit(e *mygo.QuitEvent) {
 	if s.stopThemeWatch != nil {
 		s.stopThemeWatch()
 		s.stopThemeWatch = nil
+	}
+	if s.stopDisplayWatch != nil {
+		s.stopDisplayWatch()
+		s.stopDisplayWatch = nil
 	}
 	if s.stopUpdateWatch != nil {
 		s.stopUpdateWatch()

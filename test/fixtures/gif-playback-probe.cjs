@@ -29,7 +29,7 @@ app.whenReady().then(async()=>{
     const root=document.querySelector('#gif-editor'),bridge={action:async()=>{},edit:async()=>{throw new Error('合成检查不产出成品')}};
     const checks=[];let failure=null;
     const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-    const q=n=>root.querySelector('[data-ge="'+n+'"]'),head=()=>Number(q('seek').value),pos=()=>q('position').textContent;
+    const q=n=>root.querySelector('[data-ge="'+n+'"]'),head=()=>Number(q('seek').value),pos=()=>q('position').textContent,play=()=>q('play').getAttribute('aria-label');
     const wait=async(fn,label)=>{for(let i=0;i<600;i++){if(fn())return;await sleep(5);}throw new Error('等待超时：'+label);};
     const near=(actual,expected,tolerance,label)=>{if(!(Math.abs(actual-expected)<=tolerance))throw new Error(label+'：'+actual+' 不在 '+expected+'±'+tolerance);};
     const same=(actual,expected,label)=>{if(actual!==expected)throw new Error(label+'：'+actual+' ≠ '+expected);};
@@ -46,9 +46,9 @@ app.whenReady().then(async()=>{
       await check('单帧 2000ms：播放头随钟前进，不再整段停在 0',async()=>{
         const samples=[];q('play').click();const at=performance.now();
         while(performance.now()-at<650){samples.push(head());await sleep(30);}
-        const during={elapsedWallMs:Math.round(performance.now()-at),playText:q('play').textContent,playheadMs:head(),position:pos()};
+        const during={elapsedWallMs:Math.round(performance.now()-at),playText:play(),playheadMs:head(),position:pos()};
         q('play').click();
-        const paused={playText:q('play').textContent,playheadMs:head(),position:pos()};
+        const paused={playText:play(),playheadMs:head(),position:pos()};
         near(during.playheadMs,650,150,'播放 650ms 的播放头');if(!(during.playheadMs>0))throw new Error('播放头仍停在 0');
         same(during.playText,'暂停','播放中按钮文案');same(paused.playText,'播放','暂停后按钮文案');
         near(paused.playheadMs,during.playheadMs,60,'暂停时记录当前时间');
@@ -72,7 +72,7 @@ app.whenReady().then(async()=>{
           if(!pos().startsWith(frame))throw new Error('t+'+offset+' 停在 '+pos()+'，期望 '+frame);
         }
         q('play').click();
-        return {marks,playTextAfterPause:q('play').textContent};
+        return {marks,playTextAfterPause:play()};
       });
       await check('循环回到首帧但不重置播放钟',async()=>{
         await controller.open({sourceId:'synthetic-uneven',width:16,height:16,bytes:uneven});
@@ -92,7 +92,7 @@ app.whenReady().then(async()=>{
         q('play').click();await sleep(700);q('play').click();
         const pauseHead=head();
         await wait(()=>pos().startsWith('2/'),'迟到的帧解码落地');
-        const settled={head:head(),position:pos(),playText:q('play').textContent};
+        const settled={head:head(),position:pos(),playText:play()};
         delayIndex=-1;delayMs=0;
         if(!(pauseHead>=600))throw new Error('暂停点异常：'+pauseHead);
         same(settled.head,pauseHead,'迟到解码后的播放头');same(settled.playText,'播放','迟到解码后的播放状态');
@@ -106,7 +106,7 @@ app.whenReady().then(async()=>{
         delayIndex=1;delayMs=300;
         q('seek').value=900;q('seek').dispatchEvent(new Event('input'));
         q('play').click();
-        await wait(()=>q('play').textContent==='暂停','播放开始');
+        await wait(()=>q('play').getAttribute('aria-label')==='暂停','播放开始');
         const started=head();await sleep(150);const later=head();q('play').click();
         delayIndex=-1;delayMs=0;
         if(!(started>=900))throw new Error('起播位置回退：'+started);
@@ -122,7 +122,7 @@ app.whenReady().then(async()=>{
         q('play').click();
         const playFrom=performance.now();          // 播放钟起点：就在 play.click 附近
         await sleep(300);
-        const playing={head:head(),playText:q('play').textContent,at:performance.now()};
+        const playing={head:head(),playText:play(),at:performance.now()};
         // 确定性阻塞主线程 120ms：RAF/ticker 不会更新（UI 就停在陈旧值），但 performance 时钟照走。
         // 这样“把刚读到的显示值抄回去”仍然对不上实时钟，只有真的按 clock 暂停才能过。
         const blockUntil=performance.now()+120;while(performance.now()<blockUntil){}
@@ -131,11 +131,11 @@ app.whenReady().then(async()=>{
         const beforePress=performance.now();
         q('seek').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:31,pointerType:'mouse',isPrimary:true,button:0,buttons:1,clientX:rail.left+rail.width/2,clientY:rail.top+rail.height/2}));
         const pressedAt=performance.now();
-        const pressed={head:head(),playText:q('play').textContent};
+        const pressed={head:head(),playText:play()};
         q('seek').value=1200;q('seek').dispatchEvent(new Event('input'));
         await wait(()=>head()===1200,'拖动落到目标时间');
         await sleep(400);
-        const settled={head:head(),position:pos(),playText:q('play').textContent};
+        const settled={head:head(),position:pos(),playText:play()};
         same(playing.playText,'暂停','播放中按钮文案');
         same(pressed.playText,'播放','滑块 pointerdown 必须立刻暂停');
         // 按下那一刻记录的必须是实时钟，不是上一帧的显示值：与 2000ms 循环/10ms 网格的实际预期对齐。
@@ -168,11 +168,11 @@ app.whenReady().then(async()=>{
         q('play').click();
         await sleep(2100);           // 1000ms 进入 frame1 并请求慢解码，2000ms 绕回 frame0
         q('play').click();
-        const paused={head:head(),position:pos(),playText:q('play').textContent};
+        const paused={head:head(),position:pos(),playText:play()};
         await sleep(900);            // 迟到的 frame1 解码此刻落地
         delayIndex=-1;delayMs=0;
         await settle();
-        const settled={head:head(),position:pos(),playText:q('play').textContent,colours:colours()};
+        const settled={head:head(),position:pos(),playText:play(),colours:colours()};
         same(paused.playText,'播放','暂停后按钮文案');
         if(!(paused.head<1000))throw new Error('暂停点不在首帧区间：'+paused.head);
         if(!paused.position.startsWith('1/'))throw new Error('暂停时帧号就不是首帧：'+paused.position);

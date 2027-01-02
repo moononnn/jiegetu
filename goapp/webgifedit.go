@@ -139,7 +139,7 @@ func (s *webShell) writeGIFEditFrame(session *webGIFSession, payload map[string]
 	if err != nil {
 		return nil, fmt.Errorf("这一帧量化失败：%w", err)
 	}
-	if err := edit.encoder.Frame(paletted, edit.elapsed); err != nil {
+	if err := edit.encoder.FrameOwned(paletted, edit.elapsed); err != nil {
 		return nil, fmt.Errorf("这一帧编码失败：%w", err)
 	}
 	edit.seen++

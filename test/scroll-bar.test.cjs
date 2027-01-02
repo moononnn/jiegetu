@@ -118,7 +118,9 @@ test('240×104 / 440×96紧凑策略显式隐藏缩略并保留操作与提示�
  assert.match(css,/@media\(max-height:160px\)/);assert.match(css,/#preview,#reference,#preview-note\{display:none!important\}/);assert.match(css,/#compact-note\{display:block/);assert.match(html,/空间有限，缩略图已隐藏/);
  assert.match(css,/@media\(min-width:360px\)/);assert.match(css,/@media\(max-height:110px\) and \(max-width:359px\)\{#message\{display:none\}\}/);
  assert.match(css,/#preview-image\{[^}]*object-fit:contain/);assert.match(css,/#viewport\[data-matched="false"\]\{border-style:dashed/);
- assert.doesNotMatch(css,/(?:#preview|#reference)[^{]*\{[^}]*object-fit:cover/);assert.match(html,/鼠标放回选区，上下滚动继续接长/);
+ assert.doesNotMatch(css,/(?:#preview|#reference)[^{]*\{[^}]*object-fit:cover/);
+ // 静态指令行已收掉，滚动指引由动态状态消息给出；[hidden] 与按钮仍在。
+ assert.equal(html.includes('id="instruction"'), false);assert.doesNotMatch(html,/鼠标放回选区，上下滚动继续接长/);assert.match(html,/id="message" role="status"/);
 });
 test('完成反馈、失败重试与取消/右键行为保留',async()=>{
  const h=harness();await ready(h);await h.nodes.finish.onclick();assert.equal(h.finishes(),1);assert.equal(h.nodes.finish.disabled,true);assert.match(h.nodes.message.textContent,/正在生成长图/);

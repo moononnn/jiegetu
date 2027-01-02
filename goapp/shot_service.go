@@ -25,6 +25,8 @@ func (s *webShell) state() shotState {
 	editingShot := s.lease != nil && s.lease.target == "shot"
 	editingClip := s.lease != nil && s.lease.target == "clipboard"
 	registered := s.hk != nil && !editingShot
+	// 同一次状态只解析一次保存目录，SaveFolder 与 Directory 共用结果。
+	saveFolder := s.resolveSaveFolder()
 	return shotState{
 		Message:          message,
 		Error:            isErr,
@@ -33,8 +35,8 @@ func (s *webShell) state() shotState {
 		HotkeyRegistered: registered,
 		HotkeyEditing:    s.lease != nil,
 		AutoLaunch:       actualAutoLaunch(),
-		SaveFolder:       s.resolveSaveFolder(),
-		Directory:        s.resolveSaveFolder(),
+		SaveFolder:       saveFolder,
+		Directory:        saveFolder,
 		RoundedOutput:    state.RoundedOutput,
 		Theme:            currentTheme(state.Theme),
 		Clipboard: clipboardSummary{
@@ -48,8 +50,11 @@ func (s *webShell) state() shotState {
 			HotkeyRegistered: s.clipHk != nil && !editingClip,
 			HotkeyEditing:    editingClip,
 			Phase:            s.clipboardPhase(),
+			HistoryDir:       s.clipboardHistoryDir(),
+			HistoryCustom:    s.clipboardHistoryCustom(),
 		},
 		Update: s.updateSummary(),
+		ClipboardMove: s.clipboardMoveNow(),
 	}
 }
 
@@ -237,7 +242,9 @@ func (svc *shotService) SetTheme(source string) (shotState, error) {
 		return shell.state(), fmt.Errorf("设置没有保存成功，已保留原来的设置")
 	}
 	shell.theme = currentTheme(source)
+	shell.setThemeSource(source)
 	applyNativeTheme(source)
+	shell.notifyThemeSourceChanged()
 	return shell.state(), nil
 }
 
@@ -464,8 +471,8 @@ func actualAutoLaunch() bool {
 	return err == nil && ownsAutoLaunch(exe, value)
 }
 
-// userPicturesDir 返回图片目录；取不到就退回用户主目录。
-func userPicturesDir() string {
+// userPicturesDir 返回图片目录；取不到就退回用户主目录。测试可替换以核对调用次数。
+var userPicturesDir = func() string {
 	if dir, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(dir, "Pictures")
 	}

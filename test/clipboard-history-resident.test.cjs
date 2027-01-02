@@ -1107,3 +1107,152 @@ test('底栏加锁：调 clipboard.Locked，锁上后列表糊住，按钮变解
   item = h.list().querySelector('.clip-row');
   assert.equal(item.classList.contains('is-locked'), false, '解锁后恢复显示');
 });
+
+test('收藏分组：收藏页签才出分组标签，点组按组筛，行内列出自定义组名', async () => {
+  const rows = [
+    { id: 1, kind: 'text', preview: '甲', text: '甲', tags: [], favorite: true, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 3, favGroups: [{ id: 11, name: '工作' }] },
+    { id: 2, kind: 'text', preview: '乙', text: '乙', tags: [], favorite: true, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2, favGroups: [] },
+  ];
+  const listCalls = [];
+  const h = await readyHarness({
+    rows,
+    hostOverrides: {
+      favoriteGroups: async () => ({ groups: [{ id: 11, name: '工作', count: 1 }, { id: 12, name: '素材', count: 0 }], total: 2, default: 1 }),
+      list: async payload => {
+        listCalls.push({ ...payload });
+        return { rows: rows.map(row => ({ ...row })), total: rows.length, pages: 1, page: 1 };
+      },
+    },
+  });
+  assert.equal(h.el('favGroups').hidden, true, '历史页签不露收藏分组');
+  const favoriteTab = h.dom.tabs.find(tab => tab.dataset.tab === 'favorite');
+  favoriteTab.emit('click');
+  await h.settle();
+  assert.equal(h.el('favGroups').hidden, false, '收藏页签要露分组标签');
+  assert.equal(listCalls.at(-1).favorite, true);
+  assert.equal(listCalls.at(-1).group, -1, '一进收藏先看默认分组');
+
+  const chips = h.el('favGroups').querySelectorAll('.clip-fav-chip');
+  const labels = chips.map(chip => (chip.textContent || '') + chip.children.map(node => node.textContent).join(''));
+  assert.equal(labels.some(text => text.includes('全部')), false, '不要「全部」标签，默认就是兜底');
+  assert.ok(labels.some(text => text.includes('默认') && text.includes('1')), '默认标签带默认分组数');
+  assert.ok(labels.some(text => text.includes('工作') && text.includes('1')), '自定义分组带组内条数');
+  assert.ok(labels.some(text => text.includes('新分组')), '带新建分组入口');
+  const workChip = chips.find(chip => chip.dataset.favGroup === '11');
+  assert.ok(workChip);
+  h.el('favGroups').emit('click', { target: workChip });
+  await h.settle();
+  assert.equal(listCalls.at(-1).group, 11, '点分组后按组筛');
+  assert.equal(listCalls.at(-1).favorite, true);
+
+  // 选中自定义分组后冒出「改名」「删除」，且只在当前自定义分组下出现。
+  const manageButtons = h.el('favGroups').querySelectorAll('.clip-fav-manage button').map(node => node.textContent);
+  assert.deepEqual(manageButtons, ['改名', '删除']);
+  // 收藏页里行内用小字列出它挂的组名（默认分组不列）。
+  const rowTexts = h.list().querySelectorAll('.clip-fav-tag').map(node => node.textContent);
+  assert.deepEqual(rowTexts, ['工作']);
+
+  // 切回历史页签：分组标签收起，行内也不再列出组名。
+  h.dom.tabs.find(tab => tab.dataset.tab === 'history').emit('click');
+  await h.settle();
+  assert.equal(h.el('favGroups').hidden, true);
+  assert.deepEqual(h.list().querySelectorAll('.clip-fav-tag'), []);
+  assert.equal(listCalls.at(-1).favorite, false);
+  assert.equal('group' in listCalls.at(-1), false, '历史页签不传 group 筛选');
+});
+
+test('记录与容量不再放快捷键裸输入，保存只局部更新不写回 hotkey；隐私/清理/格式提醒仍在', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'clipboard-history.html'), 'utf8');
+  const script = fs.readFileSync(path.join(ROOT, 'renderer', 'clipboard-history.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'renderer', 'clipboard-history.css'), 'utf8');
+  assert.equal(html.includes('id="clipHotkey"'), false, '记录与容量里不再重复快捷键输入');
+  assert.doesNotMatch(html, /打开历史的快捷键/, '旧快捷键段标题移除');
+  assert.equal(/clipHotkey/.test(script), false, '脚本不再引用被移除的快捷键输入');
+  assert.match(html, /不联网、不上传，也不会自动发给任何人/, '开启隐私说明保留');
+  assert.match(html, /超过范围的旧记录会被清理，收藏、置顶和被批注组引用的不动/, '容量清理保护说明保留');
+  assert.match(html, /原来的格式不会保留；收藏和批注不受影响/, '格式风险说明保留');
+  assert.match(script, /按现在的范围清掉的旧记录，找不回来了/, '清理前安全确认保留');
+  assert.match(css, /\.clip-foot\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /\.clip-selection, \.clip-picked \{[^}]*flex-wrap:\s*wrap/);
+
+  const patches = [];
+  const h = await readyHarness({ hostOverrides: { updateClipboard: async patch => { patches.push(patch); return {}; } } });
+  h.el('openSettings').emit('click');
+  await h.settle();
+  // 改一个保留档，确认保存带其它字段但不带 hotkey（让主进程保留现有值）。
+  const retentionButtons = h.el('retention').querySelectorAll('button');
+  const seven = retentionButtons.find(button => button.dataset.value === '7');
+  h.el('retention').emit('click', { target: seven });
+  h.el('settingsSave').emit('click');
+  await h.settle();
+  assert.equal(patches.length, 1, '保存发一次局部更新');
+  assert.equal('hotkey' in patches[0], false, '不写回旧值也不写回默认值');
+  assert.equal(patches[0].retentionDays, 7);
+  assert.equal(patches[0].maxHistoryItems, 1000);
+  assert.equal(patches[0].maxStorageBytes, 2147483648);
+  assert.deepEqual(Array.from(patches[0].excludedApps), []);
+  assert.equal(h.el('settingsModal').hidden, true, '保存成功关弹窗');
+
+  const failing = await readyHarness({ hostOverrides: { updateClipboard: async () => { throw new Error('设置没有保存成功'); } } });
+  failing.el('openSettings').emit('click');
+  await failing.settle();
+  failing.el('settingsSave').emit('click');
+  await failing.settle();
+  assert.match(failing.el('usageInfo').textContent, /设置没保存成功/);
+});
+
+test('多选复制并粘贴：实际传 paste:true并提示上个窗口，复制所选与忙提示一致且不改旧操作', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'clipboard-history.html'), 'utf8');
+  assert.match(html, /id="copyMany"[^>]*>复制所选</, '保留复制所选');
+  const sendTag = html.match(/<button[^>]*id="sendMany"[^>]*>[^<]*<\/button>/)[0];
+  assert.match(sendTag, />复制并粘贴</, '改称复制并粘贴');
+  assert.doesNotMatch(html, /发送所选/, '旧发送所选文案移除');
+  assert.match(sendTag, /data-tip="[^"]*上个窗口/, '提示粘贴到上个窗口');
+  assert.match(sendTag, /aria-label="[^"]*上个窗口/);
+
+  const rows = [
+    { id: 21, kind: 'text', preview: '甲', text: '甲', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2 },
+    { id: 22, kind: 'text', preview: '乙', text: '乙', tags: [], favorite: false, pinned: false, files: [], source: 'notepad', createdAt: 1, lastUsedAt: 2 }
+  ];
+  const calls = [];
+  let finishMany;
+  const h = await readyHarness({ rows, hostOverrides: { copyMany: (ids, options) => { calls.push({ ids: [...ids], options }); return new Promise(resolve => { finishMany = resolve; }); } } });
+  const boxes = h.list().querySelectorAll('.clip-pick');
+  for (const box of boxes) { box.checked = true; box.emit('click'); }
+  await h.settle();
+  assert.equal(h.el('pickInfo').textContent, '已勾 2 条');
+
+  // 复制并粘贴：传 paste:true，忙时两个按钮都禁用，提示一致。
+  h.el('sendMany').emit('click');
+  await h.settle();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { ids: [21, 22], options: { paste: true } });
+  assert.equal(h.el('copyMany').disabled, true);
+  assert.equal(h.el('sendMany').disabled, true);
+  assert.match(h.el('status').textContent, /正在复制并粘贴 2 条/);
+  finishMany({ copied: true, pasted: false });
+  await h.settle();
+  assert.match(h.el('status').textContent, /没粘贴到上个窗口/);
+  assert.equal(h.el('copyMany').disabled, false, '失败后按钮恢复');
+  assert.equal(h.el('sendMany').disabled, false);
+
+  // 复制所选：不粘贴，传 paste:false，忙提示同口径。
+  finishMany = null;
+  h.el('copyMany').emit('click');
+  await h.settle();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { ids: [21, 22], options: { paste: false } });
+  assert.match(h.el('status').textContent, /正在复制 2 条/);
+  finishMany({ copied: true, pasted: false });
+  await h.settle();
+  assert.match(h.el('status').textContent, /已复制 2 条.*按 Ctrl\+V 粘贴/);
+
+  // 粘贴成功时不报错，也不保留旧错误。
+  h.el('sendMany').emit('click');
+  await h.settle();
+  finishMany({ copied: true, pasted: true });
+  await h.settle();
+  assert.equal(calls.length, 3);
+  assert.equal(h.el('copyMany').disabled, false);
+  assert.equal(h.el('sendMany').disabled, false);
+});

@@ -2,29 +2,112 @@
 .viewer-controls button:disabled{cursor:default}
 /* 跨屏选框只能拍静态图：长截图提示直接收起；单屏选框照常提示滚轮/↑↓。 */
 body.desktop-cross-selection #long-capture-tip{display:none!important}
-#long-capture-tip{display:none;position:fixed;top:var(--hint-top,18px);left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);padding:12px 22px;background:#fbf8f2;color:#2f3a34;border:1px solid #b5d9c4;border-radius:10px;box-shadow:0 4px 20px rgba(47,58,52,.16);text-align:center;pointer-events:none;font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif}
+#long-capture-tip{display:none;position:fixed;top:var(--hint-top,18px);left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);padding:12px 22px;background:var(--ui-paper);color:var(--ui-ink);border:1px solid #b5d9c4;border-radius:10px;box-shadow:0 4px 20px rgba(47,58,52,.16);text-align:center;pointer-events:none;font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif}
 #long-capture-tip strong{display:block;font-size:16px;font-weight:700;white-space:nowrap}#long-capture-tip strong span{margin-left:8px}#long-capture-tip small{display:block;margin-top:3px;font-size:11px;color:#6d7d73}
 body:has(#box:not([hidden])):has(#actions:not([hidden])):has(#image-viewer[hidden]):not(:has(#copy:disabled)) #long-capture-tip{display:block}
 body.desktop-cross-selection:has(#box:not([hidden])):has(#actions:not([hidden])):has(#image-viewer[hidden]):not(:has(#copy:disabled)) #long-capture-tip{display:none!important}
 body:has(#box:not([hidden])):has(#actions:not([hidden])):has(#image-viewer[hidden]):not(:has(#copy:disabled)) #hint{top:calc(var(--hint-top,18px) + 90px);padding:6px 12px;font-size:12px}
-#actions #save-as{background:transparent;color:#2f3a34;border:1px solid #e3dccd}
-/* 录制不是 PNG 出口：纸白底 + 细绿边，和另存同一层，不抢复制的主按钮位。 */
-#actions #record-gif,#actions #record-video{background:transparent;color:#2f3a34;border:1px solid #b5d9c4}
-#actions #record-gif:hover:not(:disabled),#actions #record-video:hover:not(:disabled){background:#eaf2ec}
-*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;cursor:crosshair;user-select:none;touch-action:none}#desktop,#desktop-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}#veil{position:fixed;inset:0;background:rgba(10,31,25,.34);pointer-events:none}#box{box-sizing:border-box;position:fixed;border:1px solid #b5d9c4;box-shadow:0 0 0 99999px rgba(10,31,25,.34);pointer-events:none}body.window-hover #box{box-shadow:none;outline:2px solid #b5d9c4;outline-offset:-3px}body.window-hover #box .handle{display:none}#box .handle{position:absolute;width:7px;height:7px;background:#fffdf8;border:1px solid #4f8f77;border-radius:2px;transform:translate(-50%,-50%);pointer-events:none}#box .nw{left:0;top:0}#box .n{left:50%;top:0}#box .ne{left:100%;top:0}#box .e{left:100%;top:50%}#box .se{left:100%;top:100%}#box .s{left:50%;top:100%}#box .sw{left:0;top:100%}#box .w{left:0;top:50%}#hint{position:fixed;top:var(--hint-top,18px);left:50%;transform:translateX(-50%);margin:0;padding:8px 16px;border-radius:10px;background:#fbf8f2;color:#2f3a34;box-shadow:0 4px 20px rgba(47,58,52,.16);font:13px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;pointer-events:none;max-width:calc(100% - 32px);text-align:center}#actions{position:fixed;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:calc(100vw - 12px);padding:4px;background:#fbf8f2;border:1px solid #e3dccd;border-radius:8px;box-shadow:0 3px 12px rgba(47,58,52,.13);cursor:default}
-/* 一次框选后的动作分三组：后续操作（编辑/录制）· 输出（保存/另存/复制，复制是唯一主按钮）· 退出（重新框选）。
-   只用分隔线与间距分组，Tab 顺序仍是 DOM 顺序，不靠 order 重排；保存与退出同属细边次级。 */
-#actions .action-group{display:flex;align-items:center;gap:2px;min-width:0}
-#actions .action-group + .action-group{padding-left:6px;border-left:1px solid #e3dccd}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;cursor:crosshair;user-select:none;touch-action:none}
+#desktop,#desktop-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#veil{position:fixed;inset:0;background:rgba(10,31,25,.34);pointer-events:none}
+#box{box-sizing:border-box;position:fixed;border:1px solid #b5d9c4;box-shadow:0 0 0 99999px rgba(10,31,25,.34);pointer-events:none}
+body.window-hover #box{box-shadow:none;outline:2px solid #b5d9c4;outline-offset:-3px}
+body.window-hover #box .handle{display:none}
+#box .handle{position:absolute;width:7px;height:7px;background:#fffdf8;border:1px solid #4f8f77;border-radius:2px;transform:translate(-50%,-50%);pointer-events:none}
+#box .nw{left:0;top:0}#box .n{left:50%;top:0}#box .ne{left:100%;top:0}#box .e{left:100%;top:50%}#box .se{left:100%;top:100%}#box .s{left:50%;top:100%}#box .sw{left:0;top:100%}#box .w{left:0;top:50%}
+#hint{position:fixed;top:var(--hint-top,18px);left:50%;transform:translateX(-50%);margin:0;padding:8px 16px;border-radius:var(--ui-r-2);background:var(--ui-paper);color:var(--ui-ink);box-shadow:0 4px 20px rgba(47,58,52,.16);font:13px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;pointer-events:none;max-width:calc(100% - 32px);text-align:center}
+/* 选区工具条：图标 + 短字，柔光胶囊（定稿样板）。外圆角 14、圆角开关 8、复制 10；配色沿用纸面/墨绿，深色由 theme.css 覆盖。 */
+.bar-sprite{position:absolute;width:0;height:0;overflow:hidden}
+#actions{position:fixed;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:1px;max-width:calc(100vw - 12px);padding:6px;border-radius:14px;background:linear-gradient(180deg,rgba(255,254,250,.9) 0%,rgba(255,251,244,.78) 100%);-webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.96),inset 0 0 0 1px rgba(227,220,205,.55),0 14px 30px -14px rgba(47,58,52,.34),0 3px 8px -4px rgba(47,58,52,.1);cursor:default}
+/* 一次框选后的动作分三组：后续操作（编辑/录制）· 输出（圆角/保存/收藏/复制）· 退出（重新框选）。
+   只用分隔线与间距分组，Tab 顺序仍是 DOM 顺序，不靠 order 重排。 */
+#actions .action-group{display:flex;align-items:center;gap:1px;min-width:0}
+#actions .action-group + .action-group{margin-left:4px;padding-left:1px;border-left:1px solid rgba(109,125,115,.22)}
 /* 单个隐藏的按钮由 [hidden] 自己消失；只有组内全部按钮都隐藏（或组里根本没有直接按钮）才收起整组，
    不能让 record-retry 这种“默认隐藏”的按钮把同组还能按的 cancel 一起藏掉。 */
 #actions .action-group:not(:has(>button:not([hidden]))){display:none}
-#actions button{min-height:30px;border:1px solid transparent;border-radius:5px;padding:5px 11px;background:transparent;color:#2f3a34;font:13px/20px 'Microsoft YaHei UI',system-ui,sans-serif;cursor:pointer;white-space:nowrap}#actions button:hover:not(:disabled){background:#eaf2ec}
-/* 保存/另存同一层，退出仍看得见但不和主按钮抢眼 */
-#actions #save,#actions #retake{border:1px solid #e3dccd}
-#actions #copy{background:#4f8f77;color:#fffdf8;border-color:#4f8f77}#actions #copy:hover:not(:disabled){background:#3f7561}#actions #copy:active:not(:disabled){background:#35654f;border-color:#35654f}#actions button:focus-visible{outline:3px solid #d98aa0;outline-offset:2px}#actions button:disabled{opacity:.5;cursor:default}#actions #save{background:transparent;color:#2f3a34}#actions #save:hover:not(:disabled),#actions #save-as:hover:not(:disabled),#actions #copy-rounded:hover:not(:disabled),#actions #retake:hover:not(:disabled){background:#eaf2ec}#long-preview{position:fixed;object-fit:contain;background:#fbf8f2;cursor:zoom-in}#long-preview:focus-visible{outline:3px solid #d98aa0}#image-viewer{position:fixed;inset:0;z-index:4;background:rgba(10,31,25,.34);display:grid;grid-template-rows:auto minmax(0,1fr) 80px;color:#2f3a34;font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;cursor:default}.viewer-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;background:transparent;flex-wrap:wrap}.viewer-header strong{padding:8px 12px;background:#fbf8f2;border-radius:10px}.viewer-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px;background:#fbf8f2;border-radius:12px;box-shadow:0 4px 20px rgba(47,58,52,.16)}.viewer-controls button{border:0;border-radius:8px;padding:8px 12px;background:#eaf2ec;color:#2f3a34;cursor:pointer;font:inherit;white-space:nowrap}.viewer-controls button:hover{background:#dfeae3}.viewer-controls button:focus-visible{outline:3px solid #d98aa0;outline-offset:2px}#zoom-label{min-width:48px;text-align:center;font-variant-numeric:tabular-nums}#viewer-scroll{overflow:auto;padding:16px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#b5d9c4 transparent;cursor:grab}#viewer-scroll:focus{outline:none}body:has(#viewer-scroll:focus-visible) #viewer-status{box-shadow:0 0 0 2px #b5d9c4}#viewer-scroll::-webkit-scrollbar{width:8px;height:8px}#viewer-scroll::-webkit-scrollbar-thumb{background:#b5d9c4;border-radius:8px}#viewer-image{display:block;max-width:none;margin:0 auto;height:auto;background:#fbf8f2;box-shadow:0 2px 16px rgba(47,58,52,.12)}#viewer-status{align-self:center;width:max-content;max-height:64px;margin:8px 16px;padding:8px 12px;max-width:calc(100% - 360px);overflow:auto;background:#fbf8f2;border-radius:10px}body:has(#image-viewer:not([hidden])) #long-preview,body:has(#image-viewer:not([hidden])) #hint,body:has(#image-viewer:not([hidden])) #veil,body:has(#image-viewer:not([hidden])) #box{visibility:hidden}#actions #retake{background:transparent;color:#6d7d73}[hidden]{display:none!important}
-#actions #copy-rounded{display:inline-flex;align-items:center;gap:6px;margin-right:4px;padding-inline:6px}
-#actions .round-check{display:grid;place-items:center;inline-size:14px;block-size:14px;flex:none;border:1px solid #4f8f77;border-radius:3px;background:#fffdf8}
-#actions #copy-rounded[aria-pressed="true"] .round-check{background:#4f8f77;border-color:#4f8f77}
-#actions #copy-rounded[aria-pressed="true"] .round-check::after{content:"";width:6px;height:4px;border-left:2px solid #fffdf8;border-bottom:2px solid #fffdf8;transform:translateY(-1px) rotate(-45deg)}
+#actions .bar-split{position:relative;display:inline-flex;align-items:center}
+#actions .bar-sep{flex:none;width:1px;height:19px;margin:0 4px;background:rgba(109,125,115,.22);border-radius:1px}
+#actions button{min-height:30px;border:1px solid transparent;border-radius:8px;padding:5px 11px;background:transparent;color:#2f3a34;font:13px/20px "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;cursor:pointer;white-space:nowrap}
+#actions button:focus-visible{outline:3px solid #d98aa0;outline-offset:2px}
+#actions button:disabled{opacity:.5;cursor:default}
+/* 工具条按钮统一 34 高、8px 方圆；编辑/录制/圆角/保存/星标/箭头/复制共用这一层。 */
+#actions .action-group > button,#actions .bar-split > button{display:inline-flex;align-items:center;gap:6px;height:34px;min-height:34px;padding:0 10px;border:0;color:#33423b;letter-spacing:.01em;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
+#actions .action-group > button:hover:not(:disabled),#actions .bar-split > button:hover:not(:disabled){background:rgba(79,143,119,.085)}
+#actions .action-group > button:active:not(:disabled),#actions .bar-split > button:active:not(:disabled){background:rgba(79,143,119,.14)}
+#actions .bar-ic{flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:#4c5d55}
+#actions .bar-caret{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:#5d6d64}
+#actions .bar-enter{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;color:#fff}
+#actions .bar-lbl{white-space:nowrap}
+/* 收藏只留图标：状态文字给读屏，不占可见宽度，切换亮灭不再撑宽工具条。 */
+#actions .bar-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+/* 圆角开关：开时薄荷底 + 8px 圆角；状态只由 aria-pressed 决定，不靠文字。 */
+#actions #copy-rounded{border-radius:8px;color:#56665d}
+#actions #copy-rounded .bar-ic{color:#52645b}
+#actions #copy-rounded[aria-pressed="true"]{color:#2f6f58;background:linear-gradient(180deg,#eaf5ef 0%,#ddeee5 100%);box-shadow:inset 0 0 0 1px rgba(79,143,119,.18)}
+#actions #copy-rounded[aria-pressed="true"] .bar-ic{color:#357a63}
+#actions #copy-rounded[aria-pressed="true"]:hover:not(:disabled){background:linear-gradient(180deg,#e3f2ea 0%,#d6ebe0 100%)}
+/* 箭头与星标：图标按钮不带文字；星标亮起只填实星形、不铺底（悬停是淡底小方片，不用小圆环），亮灭与左右键分工不变。 */
+#actions #save-more,#actions #favorite-more{padding:0 5px;border-radius:8px;color:#5d6d64}
+#actions #save-more[aria-expanded="true"]{background:rgba(79,143,119,.1)}
+#actions #favorite-more[aria-expanded="true"]{background:rgba(79,143,119,.085);color:#3f7561}
+#actions #favorite-more[aria-expanded="true"] .bar-caret{color:#3f7561}
+#actions #favorite{padding:0 6px;border-radius:8px;color:#56665d}
+#actions #favorite[aria-pressed="true"]{color:#357a63;background:transparent;box-shadow:none}
+#actions #favorite[aria-pressed="true"] .bar-star{color:#357a63;fill:currentColor}
+#actions #favorite[aria-pressed="true"]:hover:not(:disabled){background:rgba(79,143,119,.1)}
+/* 另存并复制收在保存旁的箭头菜单里：默认在整条工具条上方，上方放不下才翻到下方，位置由 placeSaveMenu 夹回宿主屏内。 */
+#actions .bar-menu{position:absolute;left:0;top:0;z-index:3;min-width:154px;padding:6px;background:#fffdf8;border:1px solid rgba(227,220,205,.8);border-radius:16px;box-shadow:0 16px 36px -16px rgba(47,58,52,.38),0 3px 8px rgba(47,58,52,.06);cursor:default}
+#actions .bar-menu > button{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;height:30px;min-height:30px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:#33413a;font-size:12.5px;text-align:left;white-space:nowrap}
+#actions .bar-menu > button:hover:not(:disabled),#actions .bar-menu > button:focus-visible{background:#f2eee3}
+#actions .bar-note{color:#8b988f;font-size:11.5px}
+/* 复制是唯一主按钮：薄荷实心 8px 方圆，右侧回车图标。 */
+#actions #copy{gap:5px;margin-left:2px;padding:0 13px 0 14px;border-radius:8px;color:#fffdf8;font-weight:600;letter-spacing:.03em;background:linear-gradient(180deg,#5b9f87 0%,#4b8d74 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.24),0 5px 14px -5px rgba(79,143,119,.62)}
+#actions #copy:hover:not(:disabled){background:linear-gradient(180deg,#62a78e 0%,#50937a 100%)}
+#actions #copy:active:not(:disabled){background:linear-gradient(180deg,#529179 0%,#43806c 100%)}
+#actions #retake{background:transparent;color:#6d7d73;border:1px solid #e3dccd}
+#actions #retake:hover:not(:disabled){background:#eaf2ec}
+/* 收藏分组弹层：与另存菜单互斥，开时只由脚本切 hidden。 */
+#actions .fav-panel{position:absolute;top:calc(100% + 6px);right:0;z-index:3;min-width:176px;max-width:240px;max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding:4px;background:#fbf8f2;border:1px solid #e3dccd;border-radius:8px;box-shadow:0 4px 20px rgba(47,58,52,.16);cursor:default}
+#actions .fav-panel.fav-panel-up{top:auto;bottom:calc(100% + 6px)}
+#actions .fav-panel .fav-item{display:flex;align-items:center;justify-content:flex-start;gap:7px;width:100%;text-align:left;border:0;border-radius:5px;padding:5px 8px;white-space:nowrap}
+#actions .fav-panel .fav-item:hover:not(:disabled){background:#eaf2ec}
+#actions .fav-item .fav-check{flex:none;inline-size:14px;block-size:14px;border:1px solid #4f8f77;border-radius:3px;background:#fffdf8;position:relative}
+#actions .fav-item[aria-checked="true"] .fav-check{background:#4f8f77;border-color:#4f8f77}
+#actions .fav-item[aria-checked="true"] .fav-check::after{content:"";position:absolute;left:3px;top:0;width:5px;height:8px;border-right:2px solid #fffdf8;border-bottom:2px solid #fffdf8;transform:rotate(45deg)}
+#actions .fav-item .fav-name{overflow:hidden;text-overflow:ellipsis}
+#actions .fav-panel .fav-empty{margin:0;padding:4px 8px;color:#6d7d73;font-size:12px}
+#actions .fav-quick-tip{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:0 0 3px;padding:8px 25px 7px 8px;border:1px solid #dce7dc;border-radius:6px;background:#f0f5ef;color:#586c5e;white-space:normal}
+#actions .fav-quick-tip-title{display:block;padding:0 6px 2px 0;color:#355f49;font-size:12px;font-weight:700;line-height:1.35}
+#actions .fav-quick-tip-row{display:flex;align-items:center;gap:7px;min-height:20px;font-size:11px;line-height:1.35}
+#actions .fav-quick-tip-label{flex:none;min-width:26px;padding:1px 5px;border-radius:4px;background:#dfece2;color:#37634b;font-size:10px;font-weight:700;text-align:center}
+#actions .fav-quick-tip-action{color:#506559}
+#actions .fav-quick-tip-note{display:block;margin-top:2px;padding-top:5px;border-top:1px solid #dce7dc;color:#78877d;font-size:10px;line-height:1.35}
+#actions .fav-quick-tip-close{position:absolute;top:2px;right:2px;display:grid;place-items:center;flex:none;width:20px;height:20px;min-height:20px;padding:0;border:0;border-radius:5px;background:transparent;color:#738278;font-size:16px;line-height:1}
+#actions .fav-quick-tip-close:hover:not(:disabled){background:#e5eee5;color:#355d49}
+#actions .fav-panel .fav-add{color:#3f7561}
+#actions .fav-new{display:flex;flex-direction:column;gap:4px;padding:4px}
+#actions .fav-new-input{box-sizing:border-box;width:100%;min-height:28px;padding:4px 7px;border:1px solid #e3dccd;border-radius:5px;background:#fffdf8;color:#2f3a34;font:13px/1.4 'Microsoft YaHei UI',system-ui,sans-serif;user-select:text;cursor:text;outline:none}
+#actions .fav-new-input:focus{border-color:#4f8f77}
+#actions .fav-new-tip{margin:0;color:#b4534b;font-size:12px;line-height:1.4}
+#actions .fav-new-tip:empty{display:none}
+#long-preview{position:fixed;object-fit:contain;background:#fbf8f2;cursor:zoom-in}
+#long-preview:focus-visible{outline:3px solid #d98aa0}
+#image-viewer{position:fixed;inset:0;z-index:4;background:rgba(10,31,25,.34);display:grid;grid-template-rows:auto minmax(0,1fr) 80px;color:#2f3a34;font:14px/1.5 'Microsoft YaHei UI',system-ui,sans-serif;cursor:default}
+.viewer-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;background:transparent;flex-wrap:wrap}
+.viewer-header strong{padding:8px 12px;background:#fbf8f2;border-radius:10px}
+.viewer-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px;background:#fbf8f2;border-radius:12px;box-shadow:0 4px 20px rgba(47,58,52,.16)}
+.viewer-controls button{border:0;border-radius:8px;padding:8px 12px;background:#eaf2ec;color:#2f3a34;cursor:pointer;font:inherit;white-space:nowrap}
+.viewer-controls button:hover{background:#dfeae3}
+.viewer-controls button:focus-visible{outline:3px solid #d98aa0;outline-offset:2px}
+#zoom-label{min-width:48px;text-align:center;font-variant-numeric:tabular-nums}
+#viewer-scroll{overflow:auto;padding:16px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#b5d9c4 transparent;cursor:grab}
+#viewer-scroll:focus{outline:none}
+body:has(#viewer-scroll:focus-visible) #viewer-status{box-shadow:0 0 0 2px #b5d9c4}
+#viewer-scroll::-webkit-scrollbar{width:8px;height:8px}
+#viewer-scroll::-webkit-scrollbar-thumb{background:#b5d9c4;border-radius:8px}
+#viewer-image{display:block;max-width:none;margin:0 auto;height:auto;background:#fbf8f2;box-shadow:0 2px 16px rgba(47,58,52,.12)}
+#viewer-status{align-self:center;width:max-content;max-height:64px;margin:8px 16px;padding:8px 12px;max-width:calc(100% - 360px);overflow:auto;background:#fbf8f2;border-radius:10px}
+body:has(#image-viewer:not([hidden])) #long-preview,body:has(#image-viewer:not([hidden])) #hint,body:has(#image-viewer:not([hidden])) #veil,body:has(#image-viewer:not([hidden])) #box{visibility:hidden}
+[hidden]{display:none!important}
 @media(max-width:640px){#image-viewer{grid-template-rows:auto minmax(0,1fr) 132px}#viewer-status{align-self:start;max-width:calc(100% - 32px);max-height:52px}}

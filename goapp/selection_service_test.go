@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -239,6 +241,236 @@ func TestCommitSaveCanceledKeepsSession(t *testing.T) {
 	}
 	if len(*copied) != 0 {
 		t.Fatal("取消时不该复制")
+	}
+}
+
+// countPNGEncodes 统计 encodePNG 调用次数，结束后恢复原编码入口。
+func countPNGEncodes(t *testing.T) *int {
+	t.Helper()
+	old := pngEncode
+	count := 0
+	pngEncode = func(w io.Writer, img image.Image) error {
+		count++
+		return png.Encode(w, img)
+	}
+	t.Cleanup(func() { pngEncode = old })
+	return &count
+}
+
+// TestCommitSaveQuickEncodesOnceSharedBytesAndTransparent 验证保存并复制只编码一次，
+// 文件与剪贴板共用同一份规范 PNG 字节，圆角透明像素原样保留。
+func TestCommitSaveQuickEncodesOnceSharedBytesAndTransparent(t *testing.T) {
+	shell, _, copied := newTestShell(t, true)
+	encodes := countPNGEncodes(t)
+	svc := &selectionService{shell: shell}
+	result, err := svc.Commit(frameRect{X: 0, Y: 0, Width: 200, Height: 200}, "save-quick", "", true, 400, 300)
+	if err != nil || !result.OK || !result.Saved || !result.Copied {
+		t.Fatalf("提交失败：%+v %v", result, err)
+	}
+	if *encodes != 1 {
+		t.Fatalf("保存并复制应只编码一次，实际 %d 次", *encodes)
+	}
+	saved, err := os.ReadFile(result.File)
+	if err != nil {
+		t.Fatalf("读回保存文件失败：%v", err)
+	}
+	if !bytes.Equal(saved, *copied) {
+		t.Fatal("文件与剪贴板应共用同一份 PNG 字节")
+	}
+	dec, err := png.Decode(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatalf("保存的 PNG 解码失败：%v", err)
+	}
+	if dec.Bounds().Dx() != 200 || dec.Bounds().Dy() != 200 {
+		t.Fatalf("成图尺寸 %v", dec.Bounds())
+	}
+	if a := nrgbaAt(t, dec, 0, 0).A; a != 0 {
+		t.Fatalf("圆角透明像素应保留，得到 alpha=%d", a)
+	}
+	// 压缩参数与规范编码一致：同一张解码后的图重新规范编码应得到完全相同的字节。
+	var canonical bytes.Buffer
+	if err := png.Encode(&canonical, nrgbaOf(dec)); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(saved, canonical.Bytes()) {
+		t.Fatal("输出应与一次规范 PNG 编码完全一致")
+	}
+}
+
+// TestCommitSaveCopyCancelEncodesWritesNothing 验证取消另存时既不编码也不写文件、不碰剪贴板。
+func TestCommitSaveCopyCancelEncodesWritesNothing(t *testing.T) {
+	shell, _, _ := newTestShell(t, false)
+	shell.profile.state.SaveFolder = filepath.Join(t.TempDir(), "shots")
+	oldDialog := saveDialogFunc
+	saveDialogFunc = func(mygo.SaveDialogOptions) (string, error) { return "", nil }
+	t.Cleanup(func() { saveDialogFunc = oldDialog })
+	oldWrite := clipboardWrite
+	copied := 0
+	clipboardWrite = func(transfer.Data) error { copied++; return nil }
+	t.Cleanup(func() { clipboardWrite = oldWrite })
+	encodes := countPNGEncodes(t)
+	svc := &selectionService{shell: shell}
+	result, err := svc.Commit(frameRect{X: 0, Y: 0, Width: 60, Height: 40}, "save", "", false, 400, 300)
+	if err != nil || !result.Canceled || result.OK {
+		t.Fatalf("回包 %+v err=%v", result, err)
+	}
+	if *encodes != 0 {
+		t.Fatalf("取消另存不应编码，实际编码 %d 次", *encodes)
+	}
+	if copied != 0 {
+		t.Fatalf("取消另存不应写剪贴板，实际调用 %d 次", copied)
+	}
+	if shell.sel == nil {
+		t.Fatal("取消另存后会话应当保留")
+	}
+	entries, err := os.ReadDir(shell.profile.state.SaveFolder)
+	if err != nil {
+		t.Fatalf("保存目录应只建不写文件：%v", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			t.Fatalf("取消另存不应落文件：%s", entry.Name())
+		}
+	}
+}
+
+// TestCommitSaveQuickFileOkClipboardFailReportsSeparately 验证文件保存成功但剪贴板失败时
+// 已保存的文件保留，回包分开报告已保存与复制失败。
+func TestCommitSaveQuickFileOkClipboardFailReportsSeparately(t *testing.T) {
+	shell, _, _ := newTestShell(t, false)
+	oldWrite := clipboardWrite
+	clipboardWrite = func(transfer.Data) error { return errors.New("剪贴板不可用") }
+	t.Cleanup(func() { clipboardWrite = oldWrite })
+	encodes := countPNGEncodes(t)
+	svc := &selectionService{shell: shell}
+	result, err := svc.Commit(frameRect{X: 0, Y: 0, Width: 60, Height: 40}, "save-quick", "", false, 400, 300)
+	if err != nil || !result.OK || !result.Saved || result.Copied {
+		t.Fatalf("回包 %+v err=%v", result, err)
+	}
+	if *encodes != 1 {
+		t.Fatalf("仍应只编码一次，实际 %d 次", *encodes)
+	}
+	if _, err := os.Stat(result.File); err != nil {
+		t.Fatalf("文件应保留：%v", err)
+	}
+	if !strings.Contains(result.Message, "已保存到") || !strings.Contains(result.Message, "复制失败：剪贴板不可用") {
+		t.Fatalf("应分开报告保存成功与复制失败：%q", result.Message)
+	}
+	if shell.sel != nil {
+		t.Fatal("保存成功后应结束本轮")
+	}
+}
+
+// TestCommitSaveFailureSkipsClipboardAndKeepsExisting 验证已存在文件拒绝覆盖：
+// 保存失败时不写剪贴板、不破坏已有文件、会话保留。
+func TestCommitSaveFailureSkipsClipboardAndKeepsExisting(t *testing.T) {
+	shell, _, _ := newTestShell(t, false)
+	shell.profile.state.SaveFolder = filepath.Join(t.TempDir(), "shots")
+	existing := filepath.Join(t.TempDir(), "already.png")
+	if err := os.WriteFile(existing, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldDialog := saveDialogFunc
+	saveDialogFunc = func(mygo.SaveDialogOptions) (string, error) { return existing, nil }
+	t.Cleanup(func() { saveDialogFunc = oldDialog })
+	oldWrite := clipboardWrite
+	copied := 0
+	clipboardWrite = func(transfer.Data) error { copied++; return nil }
+	t.Cleanup(func() { clipboardWrite = oldWrite })
+	encodes := countPNGEncodes(t)
+	svc := &selectionService{shell: shell}
+	result, err := svc.Commit(frameRect{X: 0, Y: 0, Width: 60, Height: 40}, "save", "", false, 400, 300)
+	if err != nil || result.OK || !strings.Contains(result.Message, "保存失败") {
+		t.Fatalf("回包 %+v err=%v", result, err)
+	}
+	if *encodes != 1 {
+		t.Fatalf("写到已存在目标前只编码一次，实际 %d 次", *encodes)
+	}
+	if copied != 0 {
+		t.Fatalf("保存失败不应写剪贴板，实际 %d 次", copied)
+	}
+	if got, _ := os.ReadFile(existing); string(got) != "old" {
+		t.Fatalf("已有文件不应被覆盖：%q", got)
+	}
+	if shell.sel == nil {
+		t.Fatal("保存失败后会话应保留")
+	}
+}
+
+// TestFinishLongOutputSaveQuickEncodesOnce 验证长图保存并复制只做一次编码（圆角走只读四角流式编码，
+// 不经标准库整图编码、也不复制原图），文件与剪贴板共用同一份规范 PNG 字节且原长图不变。
+func TestFinishLongOutputSaveQuickEncodesOnce(t *testing.T) {
+	shell, live, copied := newTestShell(t, false)
+	shell.profile.state.RoundedOutput = true
+	encodes := countPNGEncodes(t)
+	long := image.NewNRGBA(image.Rect(0, 0, 240, 320))
+	for y := 0; y < 320; y++ {
+		for x := 0; x < 240; x++ {
+			i := long.PixOffset(x, y)
+			long.Pix[i+0] = uint8(x % 256)
+			long.Pix[i+1] = uint8(y % 256)
+			long.Pix[i+2] = 0x40
+			long.Pix[i+3] = 0xFF
+		}
+	}
+	before := append([]byte(nil), long.Pix...)
+	result, err := shell.finishLongOutput(long, "save-quick", true)
+	if err != nil || !result.OK || !result.Saved || !result.Copied {
+		t.Fatalf("长图保存失败：%+v %v", result, err)
+	}
+	if *encodes != 0 {
+		t.Fatalf("圆角长图应走只读四角视图流式编码，不该再整图走标准编码（实际调用 %d 次）", *encodes)
+	}
+	saved, err := os.ReadFile(result.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(saved, *copied) {
+		t.Fatal("长图文件与剪贴板应共用同一份 PNG 字节")
+	}
+	if !bytes.Equal(saved, roundedReferencePNG(t, long)) {
+		t.Fatal("圆角长图输出应与整张副本圆角后的规范 PNG 逐字节一致")
+	}
+	dec, err := png.Decode(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := nrgbaAt(t, dec, 0, 0).A; a != 0 {
+		t.Fatalf("长图圆角透明角应保留，得到 alpha=%d", a)
+	}
+	if !bytes.Equal(long.Pix, before) {
+		t.Fatal("圆角输出不应改动拼好的原长图")
+	}
+	if shell.sel != nil {
+		t.Fatal("长图保存成功后应结束本轮")
+	}
+	_ = live
+}
+
+// TestSavePNGBytesExclusiveRefusesExistingAndCleansUp 验证字节版独占写入语义：
+// 已存在拒绝覆盖、原文件不动。
+func TestSavePNGBytesExclusiveRefusesExisting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.png")
+	if err := savePNGBytesExclusive(path, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePNGBytesExclusive(path, []byte("two")); err == nil {
+		t.Fatal("已存在文件应拒绝覆盖")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "one" {
+		t.Fatalf("原文件被改写：%q", got)
+	}
+	// 目录当作文件路径：创建失败，不留半截文件。
+	badDir := filepath.Join(dir, "sub")
+	if err := os.Mkdir(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePNGBytesExclusive(badDir, []byte("x")); err == nil {
+		t.Fatal("目标为目录应报错")
+	}
+	if info, err := os.Stat(badDir); err != nil || !info.IsDir() {
+		t.Fatalf("失败不应删掉别的路径：%v", err)
 	}
 }
 

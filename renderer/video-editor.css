@@ -4,17 +4,19 @@
    标尺在轨道之上。已剪的段直接画在轨道上，不单独占一条可拖的层。 */
 :root{
   color-scheme:light;
-  --bg:#fbf8f2;--surface:#fffdf8;--ink:#2f3a34;--muted:#7d8c83;
-  --mint:#4f8f77;--mint-deep:#3f7561;--mint-wash:#eaf2ec;--mint-line:#b5d9c4;
-  --line:#e3dccd;--line-soft:#efe9dd;--hover:#f4efe4;
-  --pink:#b2557a;--pink-soft:#f8eaea;--pink-line:#d9aabb;--focus:#b2557a;
+  --bg:var(--ui-paper);--surface:var(--ui-card);--ink:var(--ui-ink);--muted:#7d8c83;
+  --mint:var(--ui-mint);--mint-deep:var(--ui-selected-ink);--mint-wash:var(--ui-mint-soft);--mint-line:#b5d9c4;
+  --line:var(--ui-line);--line-soft:var(--ui-line-soft);--hover:var(--ui-hover);
+  --pink:#b2557a;--pink-soft:#f8eaea;--pink-line:#d9aabb;--focus:var(--ui-accent);
   --rail:#e2e8e3;--keep:#cfe6d8;--play:#17332b;
+  --selected:var(--ui-selected);--selected-ink:var(--ui-selected-ink);--selected-ring:var(--ui-selected-ring);
+  --primary:var(--ui-primary);--primary-hover:var(--ui-primary-hover);--primary-active:var(--ui-primary-active);--on-primary:var(--ui-on-primary);
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--ink);font:13px/1.45 'Microsoft YaHei UI',"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
-button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:5px 12px;min-height:30px;cursor:pointer}
+button{font:inherit;color:var(--ink);background:transparent;border:1px solid transparent;border-radius:var(--ui-r-2);padding:5px 12px;min-height:30px;cursor:pointer}
 button:hover:not(:disabled){background:var(--hover)}
 button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
@@ -24,20 +26,21 @@ button:disabled{opacity:.45;cursor:default}
 .titlebar-drag{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;overflow:hidden}
 .titlebar-text{font-weight:600;color:var(--ink);white-space:nowrap}
 .titlebar-meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-.titlebar-action{-webkit-app-region:no-drag;app-region:no-drag;--app-region:no-drag;flex:none;width:30px;height:30px;min-height:0;display:grid;place-items:center;border-color:transparent;border-radius:9px;color:var(--muted);padding:0}
+.titlebar-action{-webkit-app-region:no-drag;app-region:no-drag;--app-region:no-drag;flex:none;width:30px;height:30px;min-height:0;display:grid;place-items:center;border-color:transparent;border-radius:var(--ui-r-2);color:var(--muted);padding:0}
 .titlebar-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
-.titlebar-action:hover{background:var(--hover);color:var(--ink)}
+.titlebar-action:hover{background:var(--pink-soft);color:var(--pink)}
 
 main{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px}
 
 /* —— 画面 —— */
-.stage{flex:1 1 auto;min-height:104px;display:flex;align-items:center;justify-content:center;background:#f1efe6;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stage{flex:1 1 auto;min-height:104px;display:flex;align-items:center;justify-content:center;background:#f1efe6;border:1px solid var(--line);border-radius:var(--ui-r-1);overflow:hidden}
 #video{display:block;width:100%;height:100%;object-fit:contain;background:#f1efe6;cursor:pointer}
 
 /* —— 纸面托盘：播放命令、时间轴与裁剪命令同一张纸 —— */
-.tray{flex:none;display:flex;flex-direction:column;gap:7px;padding:8px 10px 9px;background:var(--surface);border:1px solid var(--line-soft);border-radius:12px;box-shadow:inset 0 1px 0 #ffffffb3,0 1px 2px #2f3a340f}
+.tray{flex:none;display:flex;flex-direction:column;gap:7px;padding:8px 10px 9px;background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--ui-r-1);box-shadow:inset 0 1px 0 #ffffffb3,0 1px 2px #2f3a340f}
 .transport{display:flex;align-items:center;gap:6px;min-width:0}
-.icon{flex:none;width:28px;min-height:26px;padding:0;display:grid;place-items:center;border-color:var(--mint-line);border-radius:8px;background:#fffefb}
+.icon{flex:none;width:28px;min-height:26px;padding:0;display:grid;place-items:center;border-color:transparent;border-radius:var(--ui-r-2);background:transparent;color:var(--muted)}
+#mute[aria-pressed="true"]{background:var(--selected);color:var(--selected-ink);box-shadow:inset 0 0 0 1px var(--selected-ring)}
 .icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .icon .i-play{fill:currentColor;stroke:none}
 .icon .i-pause,.icon .i-muted{display:none}
@@ -45,6 +48,13 @@ body.playing .icon#play .i-play{display:none}
 body.playing .icon#play .i-pause{display:block}
 body.muted .icon#mute .i-sound{display:none}
 body.muted .icon#mute .i-muted{display:block}
+/* 播放是托盘里唯一的主行动：34×34 墨绿实心按钮 + 16px 三角，静音保持幽灵小键；
+   播放中只换暂停图标，不再靠按下底色表达状态。 */
+#play{width:34px;height:34px;min-height:34px;border-radius:var(--ui-r-2);background:var(--play);color:var(--surface);box-shadow:inset 0 1px 0 #ffffff26,0 3px 8px -4px rgba(23,51,43,.5);transition:background var(--ui-fast) var(--ui-ease)}
+#play:hover:not(:disabled){background:#21453a}
+#play:active:not(:disabled){background:#16302a}
+#play svg{width:16px;height:16px}
+#play .i-pause{stroke-width:2.2}
 .clock{flex:0 1 auto;min-width:0;color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* —— 时间标尺：稀疏刻度 + 与实际时间对齐的标签，和轨道同宽 —— */
@@ -105,7 +115,8 @@ body.muted .icon#mute .i-muted{display:block}
 /* —— 裁剪命令（与时间轴同在一张托盘里） —— */
 .actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:28px;padding-top:1px}
 .actions button{min-height:28px;padding:4px 10px;font-size:12.5px}
-#mode{border-color:var(--mint-line);color:var(--mint-deep)}
+#mode{color:var(--mint-deep)}
+#mode:hover:not(:disabled){background:var(--mint-wash)}
 #confirm-cut{background:var(--pink-soft);border-color:var(--pink-line);color:#8d3f5f}
 #confirm-cut:hover:not(:disabled){background:#f4dfe4}
 #undo{margin-left:auto}
@@ -114,23 +125,28 @@ body.muted .icon#mute .i-muted{display:block}
 #status{margin:0;min-height:18px;color:var(--muted);font-size:12px;overflow-wrap:anywhere;user-select:text}
 footer{flex:none;display:flex;justify-content:flex-end;gap:8px}
 footer button{min-height:32px}
-#save{background:var(--mint);border-color:var(--mint);color:#fff}
-#save:hover:not(:disabled){background:var(--mint-deep)}
+#save{background:var(--primary);border-color:transparent;color:var(--on-primary);font-weight:600;box-shadow:inset 0 1px 0 var(--ui-sheen),0 5px 14px -8px rgba(79,143,119,.55)}
+#save:hover:not(:disabled){background:var(--primary-hover)}
+#save:active:not(:disabled){background:var(--primary-active)}
 
 /* 窄窗（480）：收紧留白，标尺与书立仍占满整宽，播放条不换行。 */
 @media (max-width:560px){
   main{padding:8px 10px 10px;gap:6px}
   .titlebar{padding-left:10px}
-  .tray{padding:7px 8px 8px;border-radius:10px}
+  .tray{padding:7px 8px 8px}
   .clock{font-size:11.5px}
   .marks{font-size:11px;padding-left:12px}
   .actions{gap:5px}
 }
-#close-confirm{width:min(360px,calc(100% - 32px));padding:20px;border:1px solid #d9dfd1;border-radius:18px;background:var(--surface);color:var(--ink);box-shadow:0 10px 28px #2f3a3426}
+#close-confirm{width:min(360px,calc(100% - 32px));padding:20px;border:1px solid var(--line);border-radius:var(--ui-r-1);background:var(--surface);color:var(--ink);box-shadow:0 10px 28px #2f3a3426}
 #close-confirm::backdrop{background:#2f3a344d}
 #close-confirm h2{margin:0 0 6px;font-size:17px}#close-confirm p{margin:0;color:var(--muted)}
 .confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+#keep-editing{background:var(--primary);border-color:transparent;color:var(--on-primary);font-weight:600}
+#keep-editing:hover:not(:disabled){background:var(--primary-hover)}
+#keep-editing:active:not(:disabled){background:var(--primary-active)}
 #discard-video{background:#f8e7eb;border-color:#ebc9d4;color:#85465c}
+#discard-video:hover:not(:disabled){background:#f4dfe4}
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -153,10 +169,19 @@ footer button{min-height:32px}
     --rail: #2b4038;
     --keep: #355747;
     --play: #e0eee5;
+    --selected: #355747;
+    --selected-ink: #b6dbc6;
+    --selected-ring: rgba(124, 195, 161, .22);
+    --primary: #b6dbc6;
+    --primary-hover: #c9e6d6;
+    --primary-active: #a9d5bd;
+    --on-primary: #17231f;
   }
   .stage, #video { background: #12201b; }
+  #play { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 3px 8px -4px rgba(0, 0, 0, .5); }
+  #play:hover:not(:disabled) { background: #eef7f1; }
+  #play:active:not(:disabled) { background: #d2e4d9; }
   .tray { box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
-  .icon { background: #26362f; }
   .tick { background: #486959; }
   .tick.major { background: #5a7b69; }
   .rail { box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35); }
@@ -170,7 +195,6 @@ footer button{min-height:32px}
   .handle.draft:hover::before, .handle.draft:focus-visible::before { background: #30483d; }
   #confirm-cut { background: var(--pink-soft); border-color: var(--pink-line); color: var(--pink); }
   #confirm-cut:hover:not(:disabled) { background: #4a2f3a; }
-  #save { color: #17231f; }
   #close-confirm { border-color: #486959; background: var(--surface); color: var(--ink); box-shadow: 0 10px 28px rgba(0, 0, 0, .45); }
   #close-confirm::backdrop { background: rgba(0, 0, 0, .5); }
   #discard-video { background: #3b2730; border-color: #6d4253; color: #f4a8b9; }

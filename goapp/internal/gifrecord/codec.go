@@ -80,7 +80,18 @@ func NewEncoder(cfg Config) (*Encoder, error) {
 }
 
 // Frame 接收一帧已量化的全幅画面并记录其到达时刻；真正写出在下一帧或 Finish。
+// 调用方之后仍可修改 img，编码器会自己复制一份索引。
 func (e *Encoder) Frame(img *image.Paletted, elapsedMs int) error {
+	return e.frame(img, elapsedMs, false)
+}
+
+// FrameOwned 与 Frame 相同，但接收一帧只归调用方持有、之后不会再改的新帧：
+// 连续全幅时直接接管索引切片，不再复制一遍（不存帧池，只少一次中间拷贝）。
+func (e *Encoder) FrameOwned(img *image.Paletted, elapsedMs int) error {
+	return e.frame(img, elapsedMs, true)
+}
+
+func (e *Encoder) frame(img *image.Paletted, elapsedMs int, owned bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.stateError(); err != nil {
@@ -96,7 +107,18 @@ func (e *Encoder) Frame(img *image.Paletted, elapsedMs int) error {
 	if next > maxFrames {
 		return coded("FRAME_LIMIT", fmt.Sprintf("帧数不能超过 %d", maxFrames))
 	}
-	pix, palette, entriesBits, transparentIdx, err := extractFrame(img, e.cfg.Width, e.cfg.Height)
+	var (
+		pix            []byte
+		palette        color.Palette
+		entriesBits    int
+		transparentIdx int
+		err            error
+	)
+	if owned {
+		pix, palette, entriesBits, transparentIdx, err = extractFrameOwned(img, e.cfg.Width, e.cfg.Height)
+	} else {
+		pix, palette, entriesBits, transparentIdx, err = extractFrame(img, e.cfg.Width, e.cfg.Height)
+	}
 	if err != nil {
 		return err
 	}
@@ -269,41 +291,13 @@ func (e *Encoder) checkBudgetFor(extra int) error {
 }
 
 func extractFrame(img *image.Paletted, width, height int) ([]byte, color.Palette, int, int, error) {
-	if img == nil || img.Bounds() != image.Rect(0, 0, width, height) {
-		return nil, nil, 0, 0, coded("BAD_FRAME",
-			fmt.Sprintf("帧数据必须正好是 %d×%d 的全幅 *image.Paletted", width, height))
-	}
-	palette := img.Palette
-	if len(palette) == 0 || len(palette) > 256 {
-		return nil, nil, 0, 0, coded("BAD_PALETTE", "调色板必须非空且不超过 256 色")
-	}
-	entriesBits := 1
-	for 1<<entriesBits < len(palette) {
-		entriesBits++
-	}
-	transparentIdx := -1
-	for index, entry := range palette {
-		if entry == nil {
-			return nil, nil, 0, 0, coded("BAD_PALETTE", "调色板含空颜色")
-		}
-		_, _, _, alpha := entry.RGBA()
-		switch {
-		case alpha == 0:
-			if transparentIdx >= 0 {
-				return nil, nil, 0, 0, coded("BAD_PALETTE", "调色板至多允许一个全透明色")
-			}
-			transparentIdx = index
-		case alpha != 0xffff:
-			return nil, nil, 0, 0, coded("BAD_PALETTE", "除唯一全透明色外其余颜色必须全不透明")
-		}
-	}
-	stride := img.Stride
-	if stride < width || len(img.Pix) < width || (len(img.Pix)-width)/stride < height-1 {
-		return nil, nil, 0, 0, coded("BAD_FRAME", "帧像素缓冲不完整")
+	palette, entriesBits, transparentIdx, err := checkPalettedFrame(img, width, height)
+	if err != nil {
+		return nil, nil, 0, 0, err
 	}
 	pix := make([]byte, 0, width*height)
 	for y := 0; y < height; y++ {
-		row := img.Pix[y*stride : y*stride+width]
+		row := img.Pix[y*img.Stride : y*img.Stride+width]
 		for _, index := range row {
 			if int(index) >= len(palette) {
 				return nil, nil, 0, 0, coded("BAD_FRAME", "像素索引超出调色板范围")
@@ -312,6 +306,61 @@ func extractFrame(img *image.Paletted, width, height int) ([]byte, color.Palette
 		}
 	}
 	return pix, append(color.Palette(nil), palette...), entriesBits, transparentIdx, nil
+}
+
+// extractFrameOwned 给「帧归调用方所有且不会再用」的路径用：连续全幅直接接管索引切片，
+// 不复制像素；非连续或带尾部余量时退回普通复制。调色板仍复制一份防止后续改动影响已入编码器的帧。
+func extractFrameOwned(img *image.Paletted, width, height int) ([]byte, color.Palette, int, int, error) {
+	palette, entriesBits, transparentIdx, err := checkPalettedFrame(img, width, height)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	if img.Stride != width || len(img.Pix) != width*height {
+		return extractFrame(img, width, height)
+	}
+	for _, index := range img.Pix {
+		if int(index) >= len(palette) {
+			return nil, nil, 0, 0, coded("BAD_FRAME", "像素索引超出调色板范围")
+		}
+	}
+	return img.Pix, append(color.Palette(nil), palette...), entriesBits, transparentIdx, nil
+}
+
+// checkPalettedFrame 校验全幅尺寸、调色板（至多一个全透明色）与像素缓冲完整性。
+func checkPalettedFrame(img *image.Paletted, width, height int) (color.Palette, int, int, error) {
+	if img == nil || img.Bounds() != image.Rect(0, 0, width, height) {
+		return nil, 0, 0, coded("BAD_FRAME",
+			fmt.Sprintf("帧数据必须正好是 %d×%d 的全幅 *image.Paletted", width, height))
+	}
+	palette := img.Palette
+	if len(palette) == 0 || len(palette) > 256 {
+		return nil, 0, 0, coded("BAD_PALETTE", "调色板必须非空且不超过 256 色")
+	}
+	entriesBits := 1
+	for 1<<entriesBits < len(palette) {
+		entriesBits++
+	}
+	transparentIdx := -1
+	for index, entry := range palette {
+		if entry == nil {
+			return nil, 0, 0, coded("BAD_PALETTE", "调色板含空颜色")
+		}
+		_, _, _, alpha := entry.RGBA()
+		switch {
+		case alpha == 0:
+			if transparentIdx >= 0 {
+				return nil, 0, 0, coded("BAD_PALETTE", "调色板至多允许一个全透明色")
+			}
+			transparentIdx = index
+		case alpha != 0xffff:
+			return nil, 0, 0, coded("BAD_PALETTE", "除唯一全透明色外其余颜色必须全不透明")
+		}
+	}
+	stride := img.Stride
+	if stride < width || len(img.Pix) < width || (len(img.Pix)-width)/stride < height-1 {
+		return nil, 0, 0, coded("BAD_FRAME", "帧像素缓冲不完整")
+	}
+	return palette, entriesBits, transparentIdx, nil
 }
 
 func paletteBytes(palette color.Palette, entriesBits int) []byte {

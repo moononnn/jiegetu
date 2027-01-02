@@ -24,6 +24,14 @@ const clipHotkeyCapture = document.querySelector('#clip-hotkey-capture');
 const clipHotkeySave = document.querySelector('#clip-hotkey-save');
 const clipHotkeyCancel = document.querySelector('#clip-hotkey-cancel');
 const saveFolder = document.querySelector('#save-folder');
+// 剪贴板历史位置：显示当前目录，可搬到别的文件夹或恢复默认。
+const clipboardFolder = document.querySelector('#clipboard-folder');
+const chooseClipboardFolder = document.querySelector('#choose-clipboard-folder');
+const openClipboardFolder = document.querySelector('#open-clipboard-folder');
+const resetClipboardFolder = document.querySelector('#reset-clipboard-folder');
+const clipboardMove = document.querySelector('#clipboard-move');
+const clipboardMoveFill = document.querySelector('#clipboard-move-fill');
+const clipboardMoveText = document.querySelector('#clipboard-move-text');
 // 更新与反馈：检查更新按钮、自动检查开关、新版本横幅与 GitHub 反馈入口。
 const updateBanner = document.querySelector('#update-banner');
 const updateBannerVersion = document.querySelector('#update-banner-version');
@@ -35,6 +43,7 @@ const checkUpdate = document.querySelector('#check-update');
 const openUpdate = document.querySelector('#open-update');
 const autoUpdate = document.querySelector('#auto-update');
 const openIssues = document.querySelector('#open-issues');
+const openRepo = document.querySelector('#open-repo');
 let updateCheckPending = false;
 let autoUpdatePending = false;
 const shotStatus = document.querySelector('#shot-status');
@@ -242,6 +251,24 @@ function showState(state) {
   if (!themePending && state.theme) paintTheme(state.theme.source);
   saveFolder.textContent = state.saveFolder || '（还没设置）';
   saveFolder.title = state.saveFolder || '';
+  if (clipboardFolder) {
+    const historyDir = (state.clipboard && state.clipboard.historyDir) || '';
+    clipboardFolder.textContent = historyDir || '（还没读出来）';
+    clipboardFolder.title = historyDir;
+  }
+  if (resetClipboardFolder) resetClipboardFolder.hidden = !(state.clipboard && state.clipboard.historyCustom === true);
+  // 搬剪贴板历史：有进度就显进度条，搬完（字段没了）就收起来。
+  if (clipboardMove) {
+    const move = state.clipboardMove;
+    if (move) {
+      const percent = Math.max(0, Math.min(100, Math.round(Number(move.percent) || 0)));
+      clipboardMove.hidden = false;
+      if (clipboardMoveFill) clipboardMoveFill.style.width = percent + '%';
+      if (clipboardMoveText) clipboardMoveText.textContent = `正在搬剪贴板历史… ${percent}%`;
+    } else {
+      clipboardMove.hidden = true;
+    }
+  }
   // 剪贴板摘要：只回填开关、相位与快捷键；监听没起来也照实说。
   const clip = state.clipboard || {};
   if (clipHotkeyDisplay) clipHotkeyDisplay.textContent = typeof clip.hotkeyLabel === 'string' && clip.hotkeyLabel ? clip.hotkeyLabel : '未设置';
@@ -284,7 +311,8 @@ function showState(state) {
     if (updateBannerVersion) updateBannerVersion.textContent = updateAvailable ? `v${update.latestVersion}` : '';
     if (updateBannerCurrent) updateBannerCurrent.textContent = version ? `v${version}` : '';
   }
-  if (openUpdate) openUpdate.hidden = !updateAvailable;
+  // 横幅已经露出时不再同时露「查看新版」；dismiss 后仍可从这里手动打开。
+  if (openUpdate) openUpdate.hidden = !updateAvailable || promptOpen;
   if (checkUpdate) {
     checkUpdate.disabled = updateCheckPending || update.checking === true;
     checkUpdate.textContent = update.checking === true || updateCheckPending ? '正在检查…' : '检查更新';
@@ -320,7 +348,9 @@ function acceleratorFrom(event) {
 const editorReady = () => Boolean(hotkeyEditor && hotkeyCapture && hotkeySave && hotkeyCancel);
 function captureText(text) { if (hotkeyCapture) hotkeyCapture.textContent = text; }
 // 就地提示：出错时就该红一行（UI 作者的 .hotkey-help.warning）。
-function setHelp(text, warning = false) {
+// ruleOnly 只给“纯录入规则”用：默认收起，改键中、动态结果与错误（false）照常露出。
+function setHelp(text, warning = false, ruleOnly = false) {
+  hotkeyHelp.classList.toggle('rule-only', ruleOnly === true);
   hotkeyHelp.textContent = text;
   hotkeyHelp.classList.toggle('warning', warning === true);
 }
@@ -383,7 +413,7 @@ async function beginHotkeyEdit() {
         try { const restored = await trackOp(window.shot.endHotkeyEdit(token)); if (restored) showState(restored); }
         catch { /* 主进程已自行恢复（blur/关窗），不必再报。 */ }
       }
-      setHelp(DEFAULT_HELP);
+      setHelp(DEFAULT_HELP, false, true);
       return;
     }
     if (state) showState(state);
@@ -428,7 +458,7 @@ async function cancelHotkeyEdit() {
   }
   const token = hotkeyEdit.token;
   closeHotkeyEditor();
-  setHelp(DEFAULT_HELP);
+  setHelp(DEFAULT_HELP, false, true);
   try { const state = await trackOp(window.shot.endHotkeyEdit(token)); if (state) showState(state); }
   catch (error) { setHelp(`取消没能确认：${error.message}`, true); }
 }
@@ -474,8 +504,9 @@ hotkeyButton.onclick = () => beginHotkeyEdit();
 // —— 剪贴板行：开关、打开历史、只动剪贴板键的改键 ——
 const CLIP_DEFAULT_HELP = '剪贴板快捷键必须带 Ctrl／Alt／Shift，如 Ctrl+Alt+V；Esc 取消。';
 const clipReady = () => Boolean(clipHotkeyEditor && clipHotkeyCapture && clipHotkeySave && clipHotkeyCancel);
-function clipSetHelp(text, warning = false) {
+function clipSetHelp(text, warning = false, ruleOnly = false) {
   if (!clipHotkeyHelp) return;
+  clipHotkeyHelp.classList.toggle('rule-only', ruleOnly === true);
   clipHotkeyHelp.textContent = text;
   clipHotkeyHelp.classList.toggle('warning', warning === true);
 }
@@ -539,7 +570,7 @@ async function beginClipHotkeyEdit() {
         try { const restored = await trackOp(window.shot.endHotkeyEdit(token)); if (restored) showState(restored); }
         catch { /* 主进程已自行恢复，不必再报。 */ }
       }
-      clipSetHelp(CLIP_DEFAULT_HELP);
+      clipSetHelp(CLIP_DEFAULT_HELP, false, true);
       return;
     }
     if (state) showState(state);
@@ -580,7 +611,7 @@ async function cancelClipHotkeyEdit() {
   }
   const token = clipEdit.token;
   clipCloseEditor();
-  clipSetHelp(CLIP_DEFAULT_HELP);
+  clipSetHelp(CLIP_DEFAULT_HELP, false, true);
   try { const state = await trackOp(window.shot.endHotkeyEdit(token)); if (state) showState(state); }
   catch (error) { clipSetHelp(`取消没能确认：${error.message}`, true); }
 }
@@ -660,7 +691,7 @@ window.addEventListener('keydown', event => {
 // 失焦/页面卸载：主进程会结束租约并恢复原键；在飞的 begin 标记为取消，晚回包不会再开编辑器。
 const abandonHotkeyEdit = () => {
   if (hotkeyBeginPending) hotkeyCancelPending = true;
-  if (hotkeyEdit) { closeHotkeyEditor({ focusButton: false }); setHelp(DEFAULT_HELP); }
+  if (hotkeyEdit) { closeHotkeyEditor({ focusButton: false }); setHelp(DEFAULT_HELP, false, true); }
   else syncHotkeyControls();
   if (clipBeginPending) clipCancelPending = true;
   if (clipEdit) { clipCloseEditor({ focusButton: false }); clipSetHelp(CLIP_DEFAULT_HELP); }
@@ -700,6 +731,21 @@ document.querySelector('#choose-folder').onclick = async () => {
   try { showState(await trackOp(window.shot.chooseSaveFolder())); } catch (error) { reportError(error); }
 };
 document.querySelector('#open-directory').onclick = () => trackOp(() => window.shot.openDirectory()).catch(reportError);
+if (chooseClipboardFolder) chooseClipboardFolder.onclick = async () => {
+  if (chooseClipboardFolder.disabled) return;
+  chooseClipboardFolder.disabled = true;
+  try { showState(await trackOp(window.shot.chooseClipboardFolder())); }
+  catch (error) { reportError(error); }
+  finally { chooseClipboardFolder.disabled = false; }
+};
+if (openClipboardFolder) openClipboardFolder.onclick = () => trackOp(() => window.shot.openClipboardFolder()).catch(reportError);
+if (resetClipboardFolder) resetClipboardFolder.onclick = async () => {
+  if (resetClipboardFolder.disabled) return;
+  resetClipboardFolder.disabled = true;
+  try { showState(await trackOp(window.shot.resetClipboardFolder())); }
+  catch (error) { reportError(error); }
+  finally { resetClipboardFolder.disabled = false; }
+};
 
 if (checkUpdate) {
   checkUpdate.onclick = async () => {
@@ -720,7 +766,7 @@ if (checkUpdate) {
 const openUpdatePage = async () => {
   try {
     await trackOp(window.shot.openUpdatePage());
-    // 已经去下载了，同一次新版本就不再弹横幅；这一行仍留着「查看新版」。
+    // 已经去下载了，同一次新版本就不再弹横幅；dismiss 后这一行仍可手动打开。
     showState(await trackOp(window.shot.dismissUpdate()));
   } catch (error) { reportError(error); }
 };
@@ -745,6 +791,7 @@ if (autoUpdate) {
   };
 }
 if (openIssues) openIssues.onclick = () => trackOp(() => window.shot.openIssues()).catch(reportError);
+if (openRepo) openRepo.onclick = () => trackOp(() => window.shot.openRepo()).catch(reportError);
 
 // 单一设置页包含截图入口；帮助独立展示。
 const navigation = document.querySelectorAll('nav [data-section]');

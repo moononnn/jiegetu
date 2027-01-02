@@ -57,6 +57,18 @@
   let previewTrigger;
   const toast = el('toast');
   let toastTimer;
+  // 收藏分组：标签栏、选分组菜单、新建/改名弹窗。
+  const favGroupsBar = el('favGroups');
+  const favPickMenu = el('favPickMenu');
+  const favPickButton = el('favPick');
+  const pickGroupButton = el('pickGroup');
+  const favGroupModal = el('favGroupModal');
+  const favGroupInput = el('favGroupInput');
+  const favGroupHint = el('favGroupHint');
+  const favGroupTitle = el('favGroupTitle');
+  const favGroupSave = el('favGroupSave');
+  favPickMenu.hidden = true;
+  favGroupModal.hidden = true;
 
   const state = {
     clipboard: undefined,
@@ -85,6 +97,11 @@
     slotClickGuardAt: 0,
     requestSeq: 0,
     objectUrls: new Map(),
+    // 收藏分组：favGroup 是正在看的分组（-1 默认，正数自定义组 id），一进来就看默认。
+    favGroup: -1,
+    favGroups: [],
+    favTotal: 0,
+    favDefault: 0,
     busy: false,
     revision: null,
     lightboxUrl: null,
@@ -276,6 +293,10 @@
     clearPickButton.disabled = state.busy;
     pickInfo.textContent = pickedCount ? `已勾 ${pickedCount} 条` : '';
     kinds.hidden = noRowsView || isStash;
+    // 收藏分组标签只在收藏页签露出来；底栏的「分组」按钮跟着选中/勾选与忙闲变。
+    favGroupsBar.hidden = state.tab !== 'favorite';
+    favPickButton.disabled = state.busy;
+    pickGroupButton.disabled = state.busy;
     // 批注组和便签墙不是“一页历史”，来源筛选在这里没意义；一摞页也不按类型/来源筛。
     sourceFilter.hidden = noRowsView || isStash;
     sourceFilter.classList.toggle('is-filtered', Boolean(state.source));
@@ -326,11 +347,14 @@
         renderPanel();
         return;
       }
+      if (state.tab === 'favorite') await loadFavoriteGroups();
+      if (seq !== state.requestSeq) return;
       const result = await host.list({
         query: state.query,
         kind: state.tab === 'stash' ? 'stash' : state.kind,
         source: state.tab === 'stash' ? undefined : (state.source || undefined),
-        favorite: state.tab === 'favorite', page: state.page
+        favorite: state.tab === 'favorite', page: state.page,
+        ...(state.tab === 'favorite' ? { group: state.favGroup } : {})
       });
       if (seq !== state.requestSeq) return; // 旧查询结果直接丢弃
       if (hidden) { deferredRefresh = true; return; }
@@ -594,12 +618,11 @@
       // 批注与加锁直接摆在行上：底栏要选中一条才露，而点行会直接粘走收窗。
       make('note', row.note ? '改批注' : '写批注', 'note'),
       make('lock', '加锁', 'lock'),
-      make('favorite', '收藏', null, ' star'),
+      make('favorite', '收藏', 'star', ' star'),
       make('panel', row.panelOrder > 0 ? '从便签墙拿下来' : '贴进便签墙', 'panel'),
       make('remove', '删除这条', 'remove', ' clip-act-danger')
     );
     const star = actions.querySelector('[data-act="favorite"]');
-    star.textContent = '★';
     star.setAttribute('aria-pressed', row.favorite ? 'true' : 'false');
     actions.querySelector('[data-act="panel"]').setAttribute('aria-pressed', row.panelOrder > 0 ? 'true' : 'false');
     return actions;
@@ -628,6 +651,7 @@
   function render() {
     list.textContent = '';
     panelBoard.hidden = true;
+    if (state.tab === 'favorite') renderFavGroups();
     list.hidden = state.rows.length === 0;
     for (const id of [...state.objectUrls.keys()]) revokeFor(id);
     if (!state.rows.length) {
@@ -758,6 +782,15 @@
         chip.className = 'tag';
         chip.textContent = tag;
         meta.append(chip);
+      }
+      // 收藏页里把这条挂的自定义分组用小字列出来（默认分组不列）。
+      if (state.tab === 'favorite' && row.favorite && Array.isArray(row.favGroups)) {
+        for (const group of row.favGroups) {
+          const chip = document.createElement('span');
+          chip.className = 'clip-fav-tag';
+          chip.textContent = group.name;
+          meta.append(chip);
+        }
       }
       main.append(meta);
     }
@@ -1047,7 +1080,7 @@
     button.dataset.tip = tip;
     button.setAttribute('aria-label', tip);
     if (kind === 'edit') button.append(iconNode('edit'));
-    else button.textContent = '×';
+    else button.append(iconNode('close'));
     button.addEventListener('click', event => { event.stopPropagation(); onClick(); });
     return button;
   }
@@ -1691,20 +1724,23 @@
   }
 
   // 多条合并复制：文本拼成一段，多张图只能作为文件，粘进聊天窗就是多个文件。
-  // send=true 时复制完直接粘到呼出历史窗前的那个窗口。
-  async function copyPicked(send = false) {
+  // paste=true 时复制完直接粘到呼出历史窗前的那个窗口（上个窗口）。
+  async function copyPicked(paste = false) {
     const ids = state.rows.filter(row => state.picked.has(row.id)).map(row => row.id);
     if (!ids.length || state.busy) return;
     state.busy = true;
     syncChrome();
-    setResult(`正在${send ? '合并发送' : '合并复制'} ${ids.length} 条…`);
+    setResult(`正在${paste ? '复制并粘贴' : '复制'} ${ids.length} 条…`);
     try {
-      const result = await host.copyMany(ids, { paste: send });
+      const result = await host.copyMany(ids, { paste });
       if (result?.pasted) return;
       const note = result?.imagesAsFiles ? `，其中 ${result.images} 张图已存成文件` : '';
       const where = result?.folder ? `（在 ${result.folder}）` : '';
-      const message = result?.message || `已复制 ${ids.length} 条${note}，按 Ctrl+V 粘贴。`;
-      setResult(result?.message ? message : `${message}${where}`, result?.message ? 'warn' : 'ok');
+      const fallback = paste
+        ? `已复制 ${ids.length} 条${note}，但没粘贴到上个窗口，请按 Ctrl+V。`
+        : `已复制 ${ids.length} 条${note}，按 Ctrl+V 粘贴。`;
+      const message = result?.message || fallback;
+      setResult(result?.message ? message : `${message}${where}`, result?.message || paste ? 'warn' : 'ok');
     } catch (error) {
       setResult(`复制失败：${error?.message || error}`, 'warn');
     } finally {
@@ -1730,6 +1766,312 @@
     catch (error) { setResult(`收藏没改成功：${error?.message || error}`, 'warn'); }
     finally { endPendingOp(); }
   }
+
+  // —— 收藏分组：标签栏、弹窗、选分组菜单 ——
+  async function loadFavoriteGroups() {
+    if (typeof host.favoriteGroups !== 'function') return null;
+    try {
+      const data = await host.favoriteGroups();
+      state.favGroups = Array.isArray(data?.groups) ? data.groups : [];
+      state.favTotal = Number(data?.total) || 0;
+      state.favDefault = Number(data?.default) || 0;
+      if (state.favGroup > 0 && !state.favGroups.some(group => Number(group.id) === state.favGroup)) state.favGroup = -1;
+      return data;
+    } catch { return null; }
+  }
+
+  function renderFavGroups() {
+    if (!favGroupsBar) return;
+    favGroupsBar.textContent = '';
+    const addChip = (value, name, count) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'clip-fav-chip';
+      chip.dataset.favGroup = String(value);
+      chip.setAttribute('aria-pressed', state.favGroup === value ? 'true' : 'false');
+      const label = document.createElement('span');
+      label.className = 'clip-fav-name';
+      label.textContent = name;
+      const num = document.createElement('span');
+      num.className = 'clip-fav-count';
+      num.textContent = String(count ?? 0);
+      chip.append(label, num);
+      favGroupsBar.append(chip);
+    };
+    // 不再放「全部」：默认就是兜底，没挂自定义分组的收藏都在这儿。
+    addChip(-1, '默认', state.favDefault);
+    for (const group of state.favGroups) addChip(Number(group.id), group.name, group.count);
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'clip-fav-chip clip-fav-add';
+    add.dataset.favAct = 'new';
+    add.setAttribute('aria-label', '新建收藏分组');
+    add.dataset.tip = '新建收藏分组';
+    add.textContent = '＋ 新分组';
+    favGroupsBar.append(add);
+    if (state.favGroup > 0) {
+      const active = state.favGroups.find(group => Number(group.id) === state.favGroup);
+      if (active) {
+        const manage = document.createElement('span');
+        manage.className = 'clip-fav-manage';
+        const rename = document.createElement('button');
+        rename.type = 'button';
+        rename.dataset.favAct = 'rename';
+        rename.textContent = '改名';
+        rename.dataset.tip = '给当前分组改个名字';
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.dataset.favAct = 'delete';
+        remove.className = 'is-danger';
+        remove.textContent = '删除';
+        remove.dataset.tip = '删掉这个分组；里面的收藏还在，会回到默认分组';
+        manage.append(rename, remove);
+        favGroupsBar.append(manage);
+      }
+    }
+  }
+
+  // 新建 / 改名弹窗：同一个输入框，按 favGroupEditing.mode 分。
+  let favGroupEditing = null;
+  function openFavGroupModal(editing) {
+    favGroupEditing = editing;
+    const rename = editing.mode === 'rename';
+    favGroupTitle.textContent = rename ? '改收藏分组名' : '新建收藏分组';
+    favGroupSave.textContent = rename ? '保存' : '新建';
+    const current = rename ? state.favGroups.find(group => Number(group.id) === editing.id) : null;
+    favGroupInput.value = current ? String(current.name || '') : '';
+    favGroupHint.textContent = '';
+    favGroupModal.hidden = false;
+    favGroupInput.focus?.();
+  }
+  function closeFavGroupModal() {
+    favGroupEditing = null;
+    favGroupModal.hidden = true;
+    favGroupInput.value = '';
+    favGroupHint.textContent = '';
+    favGroupSave.disabled = false;
+  }
+  async function saveFavGroupModal() {
+    if (!favGroupEditing || state.busy || favGroupSave.disabled) return;
+    const editing = favGroupEditing;
+    const name = String(favGroupInput.value ?? '').trim();
+    if (!name) { favGroupHint.textContent = '分组名不能为空。'; favGroupInput.focus?.(); return; }
+    favGroupSave.disabled = true;
+    beginPendingOp();
+    try {
+      if (editing.mode === 'rename') {
+        await host.renameFavoriteGroup(editing.id, name);
+        closeFavGroupModal();
+        setResult(`分组改名为「${name}」。`, 'ok');
+        await refresh({ keepScroll: true });
+      } else {
+        const created = await host.createFavoriteGroup(name);
+        const createdId = Number(created?.id) || 0;
+        closeFavGroupModal();
+        setResult(`已新建「${created?.name || name}」分组。`, 'ok');
+        if (editing.assignIds?.length && createdId) {
+          for (const id of editing.assignIds) {
+            const row = state.rows.find(entry => entry.id === id);
+            const current = Array.isArray(row?.favGroups) ? row.favGroups.map(group => Number(group.id)) : [];
+            if (current.includes(createdId)) continue;
+            await host.setFavoriteGroups(id, [...current, createdId]);
+          }
+        } else if (createdId && state.tab === 'favorite') {
+          state.favGroup = createdId;
+          state.page = 1;
+          clearSelection();
+        }
+        await refresh({ keepScroll: true });
+      }
+    } catch (error) {
+      favGroupHint.textContent = `${error?.message || error}`;
+    } finally {
+      favGroupSave.disabled = false;
+      endPendingOp();
+    }
+  }
+  async function deleteFavGroup(group) {
+    if (!group || state.busy) return;
+    const ok = await askConfirm({
+      title: `删除收藏分组「${group.name}」？`,
+      message: `里面 ${group.count || 0} 条收藏还在，只是不再挂这个分组；没挂别的组的会回到默认分组。`,
+      detail: '图和剪贴板历史都不会删。',
+      okText: '删除分组'
+    });
+    if (!ok) return;
+    beginPendingOp();
+    try {
+      await host.deleteFavoriteGroup(group.id);
+      if (state.favGroup === Number(group.id)) state.favGroup = -1;
+      setResult(`已删除分组「${group.name}」，里面的收藏还在。`, 'ok');
+      await refresh({ keepScroll: true });
+    } catch (error) { setResult(`删分组没成：${error?.message || error}`, 'warn'); }
+    finally { endPendingOp(); }
+  }
+
+  // 选分组弹出菜单：单条底栏「分组」与批量「分组」共用；勾上就加入，取消勾就移出。
+  let favPickFor = null;
+  function pickGroupChecked(groupId) {
+    if (!favPickFor || !favPickFor.ids.length) return false;
+    return favPickFor.ids.every(id => {
+      const row = state.rows.find(entry => entry.id === id);
+      return Array.isArray(row?.favGroups) && row.favGroups.some(group => Number(group.id) === groupId);
+    });
+  }
+  function closeFavPickMenu() {
+    if (favPickMenu.hidden) return;
+    favPickFor = null;
+    favPickMenu.hidden = true;
+    favPickMenu.textContent = '';
+    favPickButton.setAttribute('aria-expanded', 'false');
+    pickGroupButton.setAttribute('aria-expanded', 'false');
+  }
+  function renderFavPickMenu() {
+    favPickMenu.textContent = '';
+    const title = document.createElement('p');
+    title.className = 'clip-favpick-title';
+    title.textContent = favPickFor && favPickFor.ids.length > 1 ? `给勾选的 ${favPickFor.ids.length} 条选分组` : '收藏分组（可多选）';
+    favPickMenu.append(title);
+    if (!state.favGroups.length) {
+      const empty = document.createElement('p');
+      empty.className = 'clip-favpick-empty';
+      empty.textContent = '还没有自定义分组';
+      favPickMenu.append(empty);
+    }
+    for (const group of state.favGroups) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.setAttribute('role', 'menuitemcheckbox');
+      item.setAttribute('aria-checked', pickGroupChecked(Number(group.id)) ? 'true' : 'false');
+      item.dataset.pickGroup = String(group.id);
+      const mark = document.createElement('span');
+      mark.className = 'clip-favpick-check';
+      mark.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.textContent = group.name;
+      item.append(mark, name);
+      favPickMenu.append(item);
+    }
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'clip-favpick-add';
+    add.dataset.pickAdd = 'new';
+    add.textContent = '＋ 新建分组…';
+    favPickMenu.append(add);
+  }
+  function positionFavPickMenu(anchor) {
+    if (!favPickMenu || typeof anchor?.getBoundingClientRect !== 'function') return;
+    const rect = anchor.getBoundingClientRect();
+    const width = favPickMenu.offsetWidth || 180;
+    const height = favPickMenu.offsetHeight || 200;
+    const viewportW = window.innerWidth || 800;
+    const viewportH = window.innerHeight || 600;
+    const right = Number.isFinite(rect.right) ? rect.right : rect.left + width;
+    const left = Math.max(8, Math.min(viewportW - width - 8, right - width));
+    const above = rect.top - height - 8;
+    const below = rect.bottom + 8;
+    const top = above >= 8 ? above : Math.max(8, Math.min(viewportH - height - 8, below));
+    favPickMenu.style.left = `${left}px`;
+    favPickMenu.style.top = `${top}px`;
+  }
+  async function openFavPickMenu(anchor, ids, trigger) {
+    const list = ids.filter(id => Number.isFinite(id));
+    if (!list.length || state.busy) return;
+    await loadFavoriteGroups();
+    favPickFor = { ids: list, anchor, trigger };
+    renderFavPickMenu();
+    favPickMenu.hidden = false;
+    positionFavPickMenu(anchor);
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+  }
+  async function applyFavPick(groupId) {
+    if (!favPickFor || state.busy) return;
+    const ids = [...favPickFor.ids];
+    state.busy = true;
+    syncChrome();
+    try {
+      for (const id of ids) {
+        const row = state.rows.find(entry => entry.id === id);
+        if (!row) continue;
+        const current = Array.isArray(row.favGroups) ? row.favGroups.map(group => Number(group.id)) : [];
+        const has = current.includes(groupId);
+        const next = has ? current.filter(entry => entry !== groupId) : [...current, groupId];
+        await host.setFavoriteGroups(id, next);
+      }
+      const group = state.favGroups.find(entry => Number(entry.id) === groupId);
+      setResult(`已更新 ${ids.length} 条的分组${group ? `（${group.name}）` : ''}。`, 'ok');
+      await refresh({ keepScroll: true });
+      if (favPickFor) {
+        const stillVisible = favPickFor.ids.every(id => state.rows.some(row => row.id === id));
+        if (stillVisible) { renderFavPickMenu(); positionFavPickMenu(favPickFor.anchor); }
+        else closeFavPickMenu();
+      }
+    } catch (error) {
+      setResult(`分组没改成功：${error?.message || error}`, 'warn');
+    } finally {
+      state.busy = false;
+      syncChrome();
+    }
+  }
+  favGroupsBar.addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return;
+    const actButton = event.target.closest('[data-fav-act]');
+    if (actButton) {
+      const act = actButton.dataset.favAct;
+      if (act === 'new') { openFavGroupModal({ mode: 'new' }); return; }
+      const active = state.favGroups.find(group => Number(group.id) === state.favGroup);
+      if (!active) return;
+      if (act === 'rename') { openFavGroupModal({ mode: 'rename', id: Number(active.id) }); return; }
+      if (act === 'delete') deleteFavGroup(active);
+      return;
+    }
+    const chip = event.target.closest('button[data-fav-group]');
+    if (!chip) return;
+    const next = Number(chip.dataset.favGroup);
+    if (!Number.isFinite(next) || next === state.favGroup) return;
+    state.favGroup = next;
+    state.page = 1;
+    clearSelection();
+    closeFavPickMenu();
+    syncChrome();
+    refresh();
+  });
+  favPickButton.addEventListener('click', () => {
+    if (state.selectedId == null) return;
+    if (!favPickMenu.hidden) { closeFavPickMenu(); return; }
+    openFavPickMenu(favPickButton, [state.selectedId], favPickButton);
+  });
+  pickGroupButton.addEventListener('click', () => {
+    const ids = state.rows.filter(row => state.picked.has(row.id)).map(row => row.id);
+    if (!ids.length) return;
+    if (!favPickMenu.hidden) { closeFavPickMenu(); return; }
+    openFavPickMenu(pickGroupButton, ids, pickGroupButton);
+  });
+  favPickMenu.addEventListener('click', event => {
+    event.stopPropagation();
+    if (!(event.target instanceof Element)) return;
+    const addButton = event.target.closest('[data-pick-add]');
+    if (addButton) {
+      const ids = favPickFor ? [...favPickFor.ids] : [];
+      closeFavPickMenu();
+      openFavGroupModal({ mode: 'new', assignIds: ids });
+      return;
+    }
+    const item = event.target.closest('button[data-pick-group]');
+    if (!item) return;
+    applyFavPick(Number(item.dataset.pickGroup));
+  });
+  favGroupSave.addEventListener('click', saveFavGroupModal);
+  el('favGroupCancel').addEventListener('click', closeFavGroupModal);
+  el('favGroupClose').addEventListener('click', closeFavGroupModal);
+  favGroupInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); saveFavGroupModal(); }
+  });
+  document.addEventListener('click', event => {
+    if (favPickMenu.hidden) return;
+    if (event.target instanceof Element && (favPickMenu.contains(event.target) || event.target.closest('#favPick, #pickGroup'))) return;
+    closeFavPickMenu();
+  });
 
   async function removeById(id) {
     beginPendingOp();
@@ -1900,13 +2242,11 @@
     setSeg('retention', clipboard.retentionDays || 30);
     setSeg('maxItems', clipboard.maxHistoryItems || 1000);
     setSeg('maxBytes', clipboard.maxStorageBytes || 2147483648);
-    el('clipHotkey').value = clipboard.hotkey || 'Ctrl+Alt+V';
     el('excluded').value = (clipboard.excludedApps || []).join('\n');
     el('cleanupRun').disabled = true;
-    el('clipHotkey').setAttribute('aria-invalid', 'false');
     settingsModal.hidden = false;
     updateUsage();
-    el('clipHotkey').focus();
+    el('settingsClose').focus?.();
   }
   function closeSettings() { settingsModal.hidden = true; }
   async function updateUsage() {
@@ -1921,22 +2261,20 @@
     finally { endPendingOp(); }
   }
   async function saveSettings() {
-    const hotkey = el('clipHotkey').value.trim() || 'Ctrl+Alt+V';
     const excludedApps = el('excluded').value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
     beginPendingOp();
     try {
+      // 快捷键只由主设置管理：这里做局部更新，不带 hotkey，不改写已有快捷键。
       await host.updateClipboard({
         retentionDays: readSeg('retention'),
         maxHistoryItems: readSeg('maxItems'),
         maxStorageBytes: readSeg('maxBytes'),
-        hotkey,
         excludedApps
       });
       closeSettings();
       setResult('设置已保存。', 'ok');
       await refresh();
     } catch (error) {
-      el('clipHotkey').setAttribute('aria-invalid', 'true');
       el('usageInfo').textContent = `设置没保存成功：${error?.message || error}`;
     } finally { endPendingOp(); }
   }
@@ -1980,6 +2318,7 @@
   // 切到某个分类页：页签高亮、回第一页、清选中，再拉那一页的数据。
   function switchTab(name) {
     state.tab = name;
+    closeFavPickMenu();
     for (const tab of document.querySelectorAll('.clip-tabs button')) {
       tab.setAttribute('aria-selected', tab.dataset.tab === name ? 'true' : 'false');
     }
@@ -2135,11 +2474,12 @@
     if (event.target === lightbox || event.target === stage) closeLightbox();
   });
   // 点遮罩收起模态，点卡片内部不关。
-  for (const modal of [settingsModal, panel, textModal, stashModal]) {
+  for (const modal of [settingsModal, panel, textModal, stashModal, favGroupModal]) {
     modal.addEventListener('click', event => {
       if (event.target !== modal) return;
       if (modal === textModal) closeTextEditor();
       else if (modal === stashModal) closeStashPreview();
+      else if (modal === favGroupModal) closeFavGroupModal();
       else modal.hidden = true;
     });
   }
@@ -2155,9 +2495,11 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       if (settleConfirm(false)) { event.preventDefault(); return; }
+      if (!favPickMenu.hidden) { closeFavPickMenu(); event.preventDefault(); return; }
       if (!sourceMenu.hidden) { setSourceMenu(false); event.preventDefault(); return; }
       if (closeLightbox()) { event.preventDefault(); return; }
       if (closeStashPreview()) { event.preventDefault(); return; }
+      if (!favGroupModal.hidden) { closeFavGroupModal(); event.preventDefault(); return; }
       if (!panel.hidden) { closePanel(); event.preventDefault(); return; }
       if (!textModal.hidden) { closeTextEditor(); event.preventDefault(); return; }
       if (!settingsModal.hidden) { closeSettings(); event.preventDefault(); return; }
@@ -2166,7 +2508,7 @@
       return;
     }
     if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
-    if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden || !stashModal.hidden) return;
+    if (!panel.hidden || !settingsModal.hidden || !textModal.hidden || !lightbox.hidden || !stashModal.hidden || !favGroupModal.hidden) return;
     if (!confirmModal.hidden || !sourceMenu.hidden) return;
     if (event.key === 'ArrowDown') { moveSelection(1); event.preventDefault(); }
     else if (event.key === 'ArrowUp') { moveSelection(-1); event.preventDefault(); }
@@ -2179,7 +2521,8 @@
   let autoRefreshTimer;
   function interactiveBusy() {
     return Boolean(state.query) || !lightbox.hidden || !textModal.hidden || !settingsModal.hidden
-      || !panel.hidden || !confirmModal.hidden || !stashModal.hidden || Boolean(state.slotDrag) || state.busy;
+      || !panel.hidden || !confirmModal.hidden || !stashModal.hidden || !favGroupModal.hidden || !favPickMenu.hidden
+      || Boolean(state.slotDrag) || state.busy;
   }
   function scheduleAutoRefresh() {
     clearTimeout(autoRefreshTimer);

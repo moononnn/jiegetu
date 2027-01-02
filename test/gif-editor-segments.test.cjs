@@ -82,7 +82,7 @@ function buildTree(html, parent, register = () => {}) {
 function harness({ delays = [500, 1000, 300], canRender = true, editGate, decodeGate } = {}) {
   const bytes = fixture(delays);
   const frameCount = parse(bytes).frames.length;
-  const calls = { edit: [], decode: [], replaceFrame: [], renderFrame: [] };
+  const calls = { edit: [], decode: [], replaceFrame: [], renderFrame: [], actions: [] };
   const state = { canRender, editGate, decodeGate, now: 0 };
   const byName = new Map();
   const document = {
@@ -132,7 +132,7 @@ function harness({ delays = [500, 1000, 300], canRender = true, editGate, decode
     close() { this.closed = true; }
   }
   const bridge = {
-    async action() { return { ok: true }; },
+    async action(action) { calls.actions.push(action); return { ok: true }; },
     async edit(action, payload) {
       calls.edit.push({ action, payload });
       if (action === 'begin') { if (state.editGate) await state.editGate; return { token: 'owned-token' }; }
@@ -430,14 +430,14 @@ test('播放中点切分：先停表再判定，不会插出重复切点', async
   seekTo(h, 300); await tick();                               // 播放头停在块内 300
   h.state.now = 500;
   h.node('play').click(); await tick();                       // playOrigin = 500-300 = 200
-  assert.equal(h.node('play').textContent, '暂停');
+  assert.equal(h.node('play').getAttribute('aria-pressed'), 'true');
   h.state.now = 700; h.tickClock(); await tick();             // 时钟走到 500 —— 正好是已有切点
   assert.equal(h.node('split').disabled, true, 'DOM 上也先挡住（此时头就在切点上）');
   // 绕过 DOM 禁用，验函数层：先 pause 再判定，绝不拿旧头插入重复切点。
   h.node('split').dispatch('click'); await tick();
   assert.deepEqual(cutsOf(h), [[0, 500], [500, 1800]], '不能插出重复切点');
   assert.match(h.node('status').textContent, /已经是切点/);
-  assert.equal(h.node('play').textContent, '播放', '点切分要把播放停下来');
+  assert.equal(h.node('play').getAttribute('aria-pressed'), 'false', '点切分要把播放停下来');
   assert.equal(h.intervals.size, 0, '不留时钟');
 
   // 停在非切点的时间上仍然可以正常切。
@@ -478,19 +478,47 @@ test('生成中/裁切未完成：定位条、播放与片段全禁用，只留�
   for (const name of ['seek', 'play', 'prev', 'next']) assert.equal(h.node(name).disabled, false, '生成完恢复');
 });
 
+test('关闭 GIF 剪辑先确认：关闭叉、Esc、编辑器返回都先问，继续编辑不动，丢弃并关闭才回预览', async () => {
+  const h = await open(harness());
+  const dialog = h.node('close-confirm');
+  dialog.open = false;
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; };
+
+  h.node('close').click();
+  assert.equal(dialog.open, true, '关闭叉先弹确认');
+  assert.equal(h.controller.isOpen, true, '确认前编辑器不关');
+  h.node('close-confirm-keep').click();
+  assert.equal(dialog.open, false, '继续编辑只收弹窗');
+  assert.equal(h.controller.isOpen, true);
+
+  await h.editorOptions.onCloseRequest();
+  assert.equal(dialog.open, true, '图片编辑器的返回 / Esc 请求也走同一确认');
+  h.node('close-confirm-keep').click();
+
+  h.root.querySelector('.ge-time').dispatch('keydown', { key: 'Escape' });
+  assert.equal(dialog.open, true, '时间栏 Esc 也先问');
+  assert.equal(h.controller.isOpen, true);
+  h.node('close-confirm-discard').click();
+  await tick(); await tick();
+  assert.equal(dialog.open, false);
+  assert.equal(h.controller.isOpen, false, '丢弃并关闭才真的关');
+  assert.ok(h.calls.actions.includes('edit-close'), '关掉后通知宿主回预览');
+});
+
 test('窗口失焦：GIF 播放立即暂停且不自动续播，编辑器不关', async () => {
   const h = await open(harness());
   h.state.now = 0;
   h.node('play').click(); await tick();
-  assert.equal(h.node('play').textContent, '暂停');
+  assert.equal(h.node('play').getAttribute('aria-pressed'), 'true');
   h.emitWindow('blur'); await tick();
-  assert.equal(h.node('play').textContent, '播放', '失焦就暂停');
+  assert.equal(h.node('play').getAttribute('aria-pressed'), 'false', '失焦就暂停');
   assert.equal(h.intervals.size, 0, '时钟要被清掉');
   assert.equal(h.controller.isOpen, true, '只暂停，不关编辑器');
   const frozen = h.node('seek').value;
   h.state.now = 1500; await tick();
   assert.equal(h.node('seek').value, frozen, '失焦后不再推进播放头、也不自动续播');
-  assert.equal(h.node('play').textContent, '播放');
+  assert.equal(h.node('play').getAttribute('aria-pressed'), 'false');
 });
 
 test('播放中不重建片段节点：焦点与块对象保持不变', async () => {

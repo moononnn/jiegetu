@@ -7,48 +7,52 @@
 @media (prefers-color-scheme: dark){
   :root{color-scheme:dark}
 
-  /* —— 设置 / 帮助页（style.css 的 token；只在本页 body 上覆盖）—— */
-  body:has(> #titlebar){--paper:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#7cc3a1;--soft:#26362f;--line:#405d4e;--surface:#202f29;--hover:#30483d;--warning:#f4a8b9;--warning-soft:#3b2730;--focus:#9ed3b6;--switch-off:#4a6156;--switch-hover:#5a7367;--checked-hover:#2b4038;--scroll:#486959}
+  /* —— 共享视觉基础（ui.css 的 --ui-* 令牌）：接入 data-ui 的页面在这里一次性换成深色镜像 —— */
+  body[data-ui]{--ui-paper:#17231f;--ui-card:#202f29;--ui-ink:#e0eee5;--ui-ink-soft:#acbfb4;--ui-ink-faint:#7f9489;--ui-mint:#7cc3a1;--ui-selected-ink:#b6dbc6;--ui-mint-soft:#26362f;--ui-selected:#355747;--ui-selected-hover:#3e6552;--ui-selected-ring:rgba(124,195,161,.22);--ui-primary:#b6dbc6;--ui-primary-hover:#c9e6d6;--ui-primary-active:#a9d5bd;--ui-on-primary:#17231f;--ui-hover:#30483d;--ui-line:#405d4e;--ui-line-soft:#2c4036;--ui-line-strong:#486959;--ui-warn:#f4a8b9;--ui-warn-soft:#3b2730;--ui-accent:#e89bb0;--ui-focus:#9ed3b6;--ui-switch-off:#4a6156;--ui-switch-hover:#5a7367;--ui-checked-hover:#2b4038;--ui-knob:#e0eee5;--ui-scroll:#486959;--ui-shadow-1:0 1px 2px rgba(0,0,0,.35);--ui-shadow-2:0 14px 30px -18px rgba(0,0,0,.6),0 3px 8px -4px rgba(0,0,0,.35);--ui-shadow-hero:0 6px 18px rgba(0,0,0,.35);--ui-sheen:rgba(255,255,255,.28);--ui-knob-shadow:0 1px 3px rgba(0,0,0,.4)}
+
+  /* —— 设置 / 帮助页（style.css）—— */
   body:has(> #titlebar) .titlebar{background:#21382d}
   body:has(> #titlebar) .app-sidebar{border-right-color:#405d4e}
-  body:has(> #titlebar) .nav-item[aria-current='page']{background:#355747;color:#e0eee5}
-  body:has(> #titlebar) .keycap{border-color:#405d4e;background:#202f29;color:#e0eee5}
   body:has(> #titlebar) .hotkey-editor{border-color:#486959;background:#26362f}
-  body:has(> #titlebar) .keycap-capture{background:#202f29;border-color:#7cc3a1;color:#e0eee5}
-  body:has(> #titlebar) #theme-group button[aria-pressed='true']{background:#355747;border-color:#486959;color:#e0eee5}
   body:has(> #titlebar) .app-status{border-top-color:#405d4e}
-  body:has(> #titlebar) .app-icon{color:#9ed3b6}
-  body:has(> #titlebar) .switch span{background:#e0eee5}
-  body:has(> #titlebar) button.primary:not(.switch):not(.window-button):not(.nav-item){background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
-  body:has(> #titlebar) button.primary:not(.switch):not(.window-button):not(.nav-item):hover:not(:disabled){background:#c9e6d6}
-  body:has(> #titlebar) button.primary:not(.switch):not(.window-button):not(.nav-item):active:not(:disabled){background:#a9d5bd}
   body:has(> #titlebar) *::-webkit-scrollbar-thumb{border-color:var(--paper)}
 
   /* —— 长截图浮条（scroll-bar.css 的 token；#height 在 header 里，不是 body 直接子元素）—— */
-  body:has(> header > #height){--bg:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--accent:#e89bb0}
+  body:has(> header > #height){--bg:#17231f;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--primary-glow:none;--on-primary:#17231f;--line:#405d4e;--line-soft:#2c4036;--focus:#9ed3b6;--accent:#e89bb0}
 
   /* —— GIF 录制控制（gif-recorder.css 的 token；主按钮按浅绿底深绿字）—— */
-  body:has(> #record){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--line:#405d4e;--line-soft:#486959;--hover:#30483d;--accent:#e89bb0}
+  body:has(> #record){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--primary:#b6dbc6;--primary-hover:#c9e6d6;--primary-active:#a9d5bd;--on-primary:#17231f;--line:#405d4e;--line-soft:#486959;--edge:#2c4036;--sheen:rgba(224,238,229,.06);--hover:#30483d;--focus:#9ed3b6;--accent:#e89bb0}
   body:has(> #record) #copy,body:has(> #record) #start,body:has(> #record) #stop{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   body:has(> #record) #copy:not(:disabled):hover,body:has(> #record) #start:not(:disabled):hover,body:has(> #record) #stop:not(:disabled):hover{background:#c9e6d6}
   body:has(> #record) #copy:not(:disabled):active,body:has(> #record) #start:not(:disabled):active,body:has(> #record) #stop:not(:disabled):active{background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> #record) #keep-gif{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  body:has(> #record) #keep-gif:not(:disabled):hover{background:#c9e6d6}
+  body:has(> #record) #keep-gif:not(:disabled):active{background:#a9d5bd;border-color:#a9d5bd}
   body:has(> #record) .dot{background:#7cc3a1}
   body:has(> #record) #gif-close-confirm{border-color:#486959;box-shadow:0 10px 28px rgba(0,0,0,.45)}
   body:has(> #record) #gif-close-confirm::backdrop{background:rgba(0,0,0,.5)}
   body:has(> #record) #discard-gif{background:#3b2730;border-color:#6d4253;color:#f4a8b9}
   body:has(> #record) #discard-gif:hover:not(:disabled){background:#4a2f3a}
+  /* 预览关闭叉悬停用警示色（与浅色 image/viewer 的关闭叉同一口径） */
+  body:has(> #record) .preview-close:not(:disabled):hover{background:#3b2730;color:#f4a8b9}
 
   /* —— 录屏浮条（video-indicator.css 的固定色，与 GIF 控制条同一套明暗口径）—— */
   html:has(> body > main.bar),body:has(> main.bar){background:transparent;color:#e0eee5}
-  body:has(> main.bar) .bar{background:#17231f}
+  body:has(> main.bar) .bar{background:#17231f;box-shadow:inset 0 1px 0 rgba(224,238,229,.06),inset 0 0 0 1px #405d4e}
   body:has(> main.bar) #clock{border-color:#486959;color:#e0eee5}
   body:has(> main.bar) #audio-options{color:#acbfb4}
+  body:has(> main.bar) .audio-option:hover{background:#30483d}
+  body:has(> main.bar) .audio-option:has(input:checked){background:#355747;color:#b6dbc6}
   body:has(> main.bar) .audio-option input{accent-color:#b6dbc6}
-  body:has(> main.bar) button{background:#355747;border-color:#405d4e;color:#e0eee5}
-  body:has(> main.bar) button:hover:not(:disabled){background:#3e6552}
-  body:has(> main.bar) #start,body:has(> main.bar) #pause,body:has(> main.bar) #stop{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
-  body:has(> main.bar) #start:hover:not(:disabled),body:has(> main.bar) #pause:hover:not(:disabled),body:has(> main.bar) #stop:hover:not(:disabled){background:#c9e6d6}
-  body:has(> main.bar) #start:active:not(:disabled),body:has(> main.bar) #pause:active:not(:disabled),body:has(> main.bar) #stop:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> main.bar) button{background:transparent;border-color:transparent;color:#e0eee5}
+  body:has(> main.bar) button:hover:not(:disabled){background:#30483d}
+  body:has(> main.bar) button:focus-visible,body:has(> main.bar) .audio-option input:focus-visible{outline-color:#9ed3b6}
+  body:has(> main.bar) #start,body:has(> main.bar) #stop{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  body:has(> main.bar) #start:hover:not(:disabled),body:has(> main.bar) #stop:hover:not(:disabled){background:#c9e6d6}
+  body:has(> main.bar) #start:active:not(:disabled),body:has(> main.bar) #stop:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
+  body:has(> main.bar) #pause{background:#355747;border-color:transparent;color:#b6dbc6}
+  body:has(> main.bar) #pause:hover:not(:disabled){background:#3e6552;color:#b6dbc6}
+  body:has(> main.bar) #pause:active:not(:disabled){background:#30483d;border-color:transparent;color:#b6dbc6}
   body:has(> main.bar) .dot{background:#7cc3a1}
 
   /* —— 独立编辑窗：窗口背景与原生标题栏安全区 —— */
@@ -81,53 +85,68 @@
   .image-editor .ie-marker-ring{box-shadow:0 0 0 1px #f7faf6,inset 0 0 0 1px #f7faf6}
   .image-editor .ie-marker-leader{box-shadow:0 1px 0 0 #f7faf6}
 
-  /* —— 一摞快捷面板（stash-bar.css 的 token）—— */
-  body:has(> #stash-panel){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--mint-line:#486959;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--edge:#405d4e;--focus:#e89bb0}
-  body:has(> #stash-panel) #paste{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
-  body:has(> #stash-panel) #paste:hover:not(:disabled){background:#c9e6d6}
-  body:has(> #stash-panel) #paste:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
-  body:has(> #stash-panel) .card:hover{border-color:#486959}
-  body:has(> #stash-panel) .card[aria-pressed="true"]{border-color:#b6dbc6;box-shadow:inset 0 0 0 1px #b6dbc6}
-  body:has(> #stash-panel) .card[aria-pressed="true"] .check{background:#b6dbc6;border-color:#b6dbc6}
-  body:has(> #stash-panel) .card[aria-pressed="true"] .check::after{border-color:#17231f}
+  /* —— 剪贴板历史（clipboard-history.css）：令牌走共享镜像，这里只留页内遮罩与固定深色叠层 —— */
+  .clip-modal{background:rgba(0,0,0,.4)}
+  .clip-thumb.zoomable::after{background:rgba(0,0,0,.35)}
 
-  /* —— 一摞编辑文字窗（stash-text-edit.css 的 token）—— */
-  body:has(> #text-editor){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--mint-line:#486959;--primary:#b6dbc6;--primary-hover:#c9e6d6;--on-primary:#17231f;--edge:#405d4e;--focus:#e89bb0;--field:#202f29;--placeholder:#7f978b}
+  /* —— 一摞三窗（stash-*）：令牌走共享镜像，只留窗影与看图舞台压暗 —— */
+  body:has(> #stash-panel) #stash-panel{box-shadow:0 10px 28px rgba(0,0,0,.45)}
   body:has(> #text-editor) #text-editor{box-shadow:0 8px 28px rgba(0,0,0,.45)}
-  body:has(> #text-editor) #close:hover:not(:disabled),body:has(> #text-editor) #cancel:hover:not(:disabled){background:#30483d}
-  body:has(> #text-editor) #save{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
-  body:has(> #text-editor) #save:hover:not(:disabled){background:#c9e6d6}
-  body:has(> #text-editor) #save:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
-  body:has(> #text-editor) #text:focus{border-color:#486959}
-  body:has(> #text-editor) #text{scrollbar-color:#486959 transparent}
-
-  /* —— 一摞看大图窗（stash-preview.css 的 token；小窗不铺满屏）—— */
-  body:has(> #viewer){--bg:#17231f;--surface:#202f29;--ink:#e0eee5;--muted:#acbfb4;--mint:#355747;--edge:#405d4e;--focus:#e89bb0}
   body:has(> #viewer) #viewer{box-shadow:0 8px 28px rgba(0,0,0,.45)}
-  body:has(> #viewer) button:hover:not(:disabled){background:#30483d}
-  body:has(> #viewer) .image{background:#202f29;box-shadow:0 2px 10px rgba(0,0,0,.35)}
   body:has(> #viewer) .stage.zoomed{background:rgba(0,0,0,.18)}
 
   /* —— 框选页：提示、动作条、长图预览外壳（#veil/#box 的 rgba 遮罩与 alpha 一律不动）—— */
   #hint{background:#202f29;color:#e0eee5}
   #long-capture-tip{background:#202f29;color:#e0eee5;border-color:#486959}
   #long-capture-tip small{color:#acbfb4}
-  #actions{background:#202f29;border-color:#405d4e}
+  #actions{background:#202f29;box-shadow:inset 0 1px 0 rgba(224,238,229,.06),inset 0 0 0 1px #405d4e,0 14px 30px -14px rgba(0,0,0,.6),0 3px 8px -4px rgba(0,0,0,.35)}
   #actions .action-group + .action-group{border-left-color:#405d4e}
+  #actions .bar-sep{background:#405d4e}
   #actions button{color:#e0eee5}
-  #actions button:hover:not(:disabled){background:#30483d}
-  #actions #save,#actions #save-as,#actions #retake{border-color:#405d4e}
-  #actions #save,#actions #save-as{color:#e0eee5}
-  #actions #retake{color:#acbfb4}
-  #actions #save:hover:not(:disabled),#actions #save-as:hover:not(:disabled),#actions #copy-rounded:hover:not(:disabled),#actions #retake:hover:not(:disabled){background:#30483d}
-  #actions #record-gif,#actions #record-video{color:#e0eee5;border-color:#486959}
-  #actions #record-gif:hover:not(:disabled),#actions #record-video:hover:not(:disabled){background:#30483d}
+  #actions .action-group > button,#actions .bar-split > button{color:#e0eee5}
+  #actions .action-group > button:hover:not(:disabled),#actions .bar-split > button:hover:not(:disabled){background:#30483d}
+  #actions .action-group > button:active:not(:disabled),#actions .bar-split > button:active:not(:disabled){background:#3e6552}
+  #actions .bar-ic,#actions .bar-caret{color:#acbfb4}
+  #actions #retake{color:#acbfb4;border-color:#405d4e}
+  #actions #retake:hover:not(:disabled){background:#30483d}
+  #actions #copy-rounded{color:#acbfb4}
+  #actions #copy-rounded .bar-ic{color:#acbfb4}
+  #actions #copy-rounded[aria-pressed="true"]{color:#e0eee5;background:#355747;box-shadow:inset 0 0 0 1px #486959}
+  #actions #copy-rounded[aria-pressed="true"] .bar-ic{color:#b6dbc6}
+  #actions #copy-rounded[aria-pressed="true"]:hover:not(:disabled){background:#3e6552}
+  #actions #favorite{color:#acbfb4}
+  #actions #favorite[aria-pressed="true"]{color:#b6dbc6}
+  #actions #favorite[aria-pressed="true"] .bar-star{color:#b6dbc6}
+  #actions #favorite[aria-pressed="true"]:hover:not(:disabled){background:#30483d}
+  #actions #save-more[aria-expanded="true"]{background:#30483d}
+  #actions #favorite-more[aria-expanded="true"]{background:#30483d;color:#b6dbc6}
+  #actions #favorite-more[aria-expanded="true"] .bar-caret{color:#b6dbc6}
   #actions #copy{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
   #actions #copy:hover:not(:disabled){background:#c9e6d6}
   #actions #copy:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
-  #actions .round-check{background:#202f29;border-color:#486959}
-  #actions #copy-rounded[aria-pressed="true"] .round-check{background:#b6dbc6;border-color:#b6dbc6}
-  #actions #copy-rounded[aria-pressed="true"] .round-check::after{border-color:#17231f}
+  #actions #copy .bar-enter{color:#17231f}
+  #actions .bar-menu{background:#202f29;border-color:#405d4e;box-shadow:0 16px 36px -16px rgba(0,0,0,.55),0 3px 8px rgba(0,0,0,.35)}
+  #actions .bar-menu > button{color:#e0eee5}
+  #actions .bar-menu > button:hover:not(:disabled),#actions .bar-menu > button:focus-visible{background:#30483d}
+  #actions .bar-note{color:#acbfb4}
+  #actions .fav-panel{background:#202f29;border-color:#405d4e;box-shadow:0 4px 20px rgba(0,0,0,.42)}
+  #actions .fav-panel .fav-item{color:#e0eee5}
+  #actions .fav-panel .fav-item:hover:not(:disabled){background:#30483d}
+  #actions .fav-panel .fav-empty{color:#acbfb4}
+  #actions .fav-quick-tip{background:#263b30;border-color:#405d4e;color:#c4d7ca}
+  #actions .fav-quick-tip-title{color:#d2e5d7}
+  #actions .fav-quick-tip-label{background:#30483d;color:#b6dbc6}
+  #actions .fav-quick-tip-action{color:#c4d7ca}
+  #actions .fav-quick-tip-note{border-color:#405d4e;color:#9fb4a7}
+  #actions .fav-quick-tip-close{color:#acbfb4}
+  #actions .fav-quick-tip-close:hover:not(:disabled){background:#30483d;color:#e0eee5}
+  #actions .fav-panel .fav-add{color:#b6dbc6}
+  #actions .fav-new-input{background:#1e2d26;border-color:#405d4e;color:#e0eee5}
+  #actions .fav-new-input:focus{border-color:#7cc3a1}
+  #actions .fav-new-tip{color:#f4a8b9}
+  #actions .fav-item .fav-check{background:#202f29;border-color:#7cc3a1}
+  #actions .fav-item[aria-checked="true"] .fav-check{background:#7cc3a1;border-color:#7cc3a1}
+  #actions .fav-item[aria-checked="true"] .fav-check::after{border-color:#17231f}
   #long-preview{background:#202f29}
   #image-viewer{color:#e0eee5}
   .viewer-header strong{background:#202f29;color:#e0eee5}
@@ -145,7 +164,10 @@
   .exit-confirm-panel{background:#202f29;border-color:#486959;box-shadow:0 12px 36px rgba(0,0,0,.45)}
   .exit-confirm-tip{color:#acbfb4}
   .exit-confirm-actions button{background:#202f29;border-color:#486959;color:#e0eee5}
-  .exit-confirm-actions .exit-confirm-keep{background:#355747}
+  .exit-confirm-actions button:hover:not(:disabled){background:#30483d}
+  .exit-confirm-actions .exit-confirm-keep{background:#b6dbc6;border-color:#b6dbc6;color:#17231f}
+  .exit-confirm-actions .exit-confirm-keep:hover:not(:disabled){background:#c9e6d6;border-color:#c9e6d6}
+  .exit-confirm-actions .exit-confirm-keep:active:not(:disabled){background:#a9d5bd;border-color:#a9d5bd}
   .exit-confirm-actions button:focus-visible{outline-color:#e89bb0}
 
   /* —— GIF 编辑时间轴与片段条（与视频剪辑同款纸面 tokens） —— */

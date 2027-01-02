@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const LIMIT = Object.freeze({ pixels: 36000000, edge: 30000, operations: 1000, points: 200000, strokePoints: 20000 });
-  window.createImageEditor = function createImageEditor({ root, onCommit = () => {}, onClose = () => {}, recognizeText = null, copyText = null, animation = false, fitOnOpen = 'width', onStateChange = () => {}, onMinimize = null,
+  window.createImageEditor = function createImageEditor({ root, onCommit = () => {}, onClose = () => {}, recognizeText = null, copyText = null, animation = false, fitOnOpen = 'width', onStateChange = () => {}, onMinimize = null, onCloseRequest = null,
     onPreviewRequest = null, onExitRequest = null, onSegmentRequest = null }) {
     if (!(root instanceof HTMLElement)) throw new TypeError('需要编辑器 root');
     // 可选 OCR 桥：宿主真的传了函数才可用；没传就只让用户手填目标文字，不做任何兜底抓图。
@@ -4234,6 +4234,12 @@
       return { lines, height: Math.ceil(y + panel.margin) };
     }
     function requestClose() {
+      // 宿主可以接住“请求关闭”（例如先弹确认），接了就不直接收起编辑器。
+      if (typeof onCloseRequest === 'function') {
+        try { Promise.resolve(onCloseRequest()).catch(error => status(error?.message || error)); }
+        catch (error) { status(error?.message || error); }
+        return;
+      }
       // 宿主提供了“回同窗预览”的入口就先回预览（长截图结果页）；否则保持原收起/关窗语义。
       if (previewHostRequest) {
         try { Promise.resolve(previewHostRequest()).catch(error => status(error?.message || error)); }
@@ -4473,7 +4479,9 @@
           else oldFocus=document.activeElement;
           opened=true; root.hidden=false; layout(); scroller.scrollLeft=savedScroll[0]; scroller.scrollTop=savedScroll[1]; scroller.focus(); syncBubble(); sync(); return;
         }
-        if (typeof source.dataUrl !== 'string' || !source.dataUrl.startsWith('data:image/')) throw new TypeError('新图片需要有效 dataUrl');
+        const imageUrl = typeof source.dataUrl === 'string' && source.dataUrl.startsWith('data:image/') ? source.dataUrl
+          : (typeof source.sourceUrl === 'string' && source.sourceUrl.startsWith('/_capture/editor/') ? source.sourceUrl : '');
+        if (!imageUrl) throw new TypeError('新图片需要有效 dataUrl');
         const w=source.width,h=source.height, docToken=source.token, docWarning=String(source.warning ?? '');
         // 新文档的圆角初始值跟设置走；同一份文档重开时保留用户当前勾选。
         const docRounded=source.roundedDefault === true;
@@ -4481,8 +4489,9 @@
         const request=++epoch; loading=true; cancel(); sync();
         const loaded=new Image(); let bitmap=null;
         try {
-          // img-src data: works with the selection page's restrictive CSP; fetch(data:) would not.
-          loaded.src=source.dataUrl; source=null; await loaded.decode();
+          // img-src data:/'self' works with the editor page's restrictive CSP; fetch(data:) would not.
+          // 受限原图路由直接以 URL 交给 img 解码（原图打开路径），不经 JS 整图字符串/立体副本/中间画布。
+          loaded.src=imageUrl; source=null; await loaded.decode();
           if (request!==epoch) throw new Error('图片加载已取消');
           if (loaded.naturalWidth!==w || loaded.naturalHeight!==h) throw new Error('图片尺寸与来源声明不符');
           bitmap=await createImageBitmap(loaded);

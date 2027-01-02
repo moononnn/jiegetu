@@ -314,6 +314,9 @@ func TestOpenIssuesAndUpdatePage(t *testing.T) {
 	if err := svc.OpenIssues(); err != nil {
 		t.Fatal(err)
 	}
+	if err := svc.OpenRepo(); err != nil {
+		t.Fatal(err)
+	}
 	shell.updateMu.Lock()
 	shell.ensureUpdateLoadedLocked()
 	record := shell.updateRecord
@@ -323,7 +326,7 @@ func TestOpenIssuesAndUpdatePage(t *testing.T) {
 	if err := svc.OpenUpdatePage(); err != nil {
 		t.Fatal(err)
 	}
-	if len(opened) != 2 || opened[0] != feedbackPage || opened[1] != "https://github.com/moononnn/jiegetu/releases/tag/v0.98.0" {
+	if len(opened) != 3 || opened[0] != feedbackPage || opened[1] != repoPage || opened[2] != "https://github.com/moononnn/jiegetu/releases/tag/v0.98.0" {
 		t.Fatalf("打开的地址 = %v", opened)
 	}
 }

@@ -89,7 +89,7 @@ function buildCard(item) {
     edit.type = 'button';
     edit.className = 'edit';
     edit.textContent = '编辑';
-    edit.title = '在编辑窗里改这张；改完点「存回一摞」';
+    edit.title = '编辑这张图片';
     edit.addEventListener('click', event => {
       event.stopPropagation();
       editItem(item.id);

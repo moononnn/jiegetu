@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const css = fs.readFileSync(path.join(__dirname, '../renderer/selection.css'), 'utf8');
+const css = fs.readFileSync(path.join(__dirname, '../renderer/selection.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const editorCss = fs.readFileSync(path.join(__dirname, '../renderer/image-editor.css'), 'utf8');
 const block = selector => {
   const match = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, head]) => head.trim() === selector);
@@ -116,19 +116,21 @@ test('预览与 GIF 预览把动作、输出、退出分组，输出统一为保
   assert.match(block('#actions .action-group + .action-group'), /border-left:1px solid/);
   assert.doesNotMatch(css, /(?:^|[;{\s])order:/, '选择条不靠 order 重排');
   assert.doesNotMatch(recorderCss, /(?:^|[;{\s])order:/, 'GIF 预览不靠 order 重排');
-  // 输出顺序两个页统一：另存 → 保存 → 复制；退出（重新框选 / 关闭）在其后。
-  for (const [name, html] of [['selection', selectionHtml], ['gif-recorder', recorderHtml]]) {
-    const [save, saveAs, copy] = ['save', 'save-as', 'copy'].map(id => html.indexOf(`id="${id}"`));
-    assert.ok(saveAs > 0 && saveAs < save && save < copy, `${name} 输出顺序必须是另存 → 保存 → 复制`);
-  }
+  // GIF 预览输出顺序仍是另存 → 保存 → 复制；退出（重新框选 / 关闭）在其后。
+  const [gifSave, gifSaveAs, gifCopy] = ['save', 'save-as', 'copy'].map(id => recorderHtml.indexOf(`id="${id}"`));
+  assert.ok(gifSaveAs > 0 && gifSaveAs < gifSave && gifSave < gifCopy, 'gif-recorder 输出顺序必须是另存 → 保存 → 复制');
+  // 选区按定稿样板：保存主按钮在前，另存并复制收进保存旁箭头菜单，复制仍是最后一颗主按钮。
+  const [selSave, selSaveAs, selCopy] = ['save', 'save-as', 'copy'].map(id => selectionHtml.indexOf(`id="${id}"`));
+  assert.ok(selSave > 0 && selSave < selSaveAs && selSaveAs < selCopy, '选区：保存主按钮 → 箭头菜单里的另存 → 复制');
+  assert.match(selectionHtml, /id="save-more"[^>]*aria-controls="save-menu"[^>]*>[\s\S]*id="save-menu"[^>]*role="menu"[^>]*><button id="save-as"/, '另存并复制在保存旁箭头菜单里');
   assert.ok(selectionHtml.indexOf('id="retake"') > selectionHtml.indexOf('id="copy"'), '重新框选放在输出之后');
   assert.ok(recorderHtml.indexOf('id="close"') > recorderHtml.indexOf('id="copy"'), '关闭放在输出之后');
-  // 复制是主按钮：选择条墨绿实心，GIF 预览同层；保存/另存是细边次级。
+  // 复制是唯一主按钮：选区墨绿实心胶囊（定稿渐变），GIF 预览同层；退出是细边次级。
   const flatCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const ruleOf = selector => [...flatCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .find(([, head]) => head.trim() === selector)?.[2] || '';
-  assert.match(block('#actions #copy'), /background:#4f8f77/);
-  assert.match(ruleOf('#actions #save,#actions #retake'), /border:1px solid/, '保存与退出用同一层细边');
+  assert.match(block('#actions #copy'), /background:linear-gradient\(180deg,#5b9f87 0%,#4b8d74 100%\)/, '复制仍是墨绿实心主按钮');
+  assert.match(ruleOf('#actions #retake'), /border:1px solid/, '退出用细边次级');
   assert.match(recorderCss, /#copy[^{}]*#stop\{[^}]*background:var\(--primary\)/, '录制条主按钮与预览同层：薄荷实心（含两段式的 #start）');
   assert.match(recorderCss, /#cancel,#record-retry\{[^}]*background:var\(--mint\)/, '退出组要看得见');
   assert.match(recorderHtml, /id="close" class="preview-close"/, 'GIF 预览关闭与标题栏同款叉图标');
@@ -164,6 +166,37 @@ test('分组只在整组按钮都隐藏时收起，单个隐藏不牵连同组�
   }
 });
 
+test('收藏是图标按钮不带可见文字，亮灭不撑宽工具条，窄屏仍可换行', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../renderer/selection.html'), 'utf8');
+  const favorite = html.match(/<button id="favorite"[^>]*>([\s\S]*?)<\/button>/)[1];
+  assert.match(favorite, /<svg class="bar-ic bar-star"[^>]*><use href="#i-star"\/><\/svg>/, '收藏只留星形图标');
+  assert.doesNotMatch(favorite, /bar-lbl/, '收藏没有可见文字');
+  assert.match(favorite, /<span id="favorite-label" class="bar-sr">收藏<\/span>/, '状态文字只留给读屏');
+  const sr = block('#actions .bar-sr');
+  assert.match(sr, /position:absolute/);
+  assert.match(sr, /width:1px;height:1px/);
+  assert.match(sr, /clip-path:inset\(50%\)/);
+  const star = block('#actions #favorite');
+  assert.match(star, /padding:0 6px/, '星标按钮不因文案宽度变化');
+  assert.match(star, /border-radius:8px/, '星标用 8px 圆角，不用药丸');
+  assert.match(block('#actions #save-more,#actions #favorite-more'), /border-radius:8px/, '保存/收藏箭头同样 8px 圆角，悬停与展开不画小圆环');
+  assert.match(block('#actions #favorite[aria-pressed="true"]'), /background:transparent/, '收藏亮起只填星，不铺选中底');
+  assert.match(block('#actions #favorite[aria-pressed="true"]'), /box-shadow:none/, '亮起不再套内环');
+  assert.doesNotMatch(block('#actions #favorite[aria-pressed="true"]'), /linear-gradient/, '不跟圆角开关抢同一套薄荷底');
+  assert.match(block('#actions #favorite[aria-pressed="true"]:hover:not(:disabled)'), /background:rgba\(79,143,119,\.1\)/, '已收藏悬停只有很淡的圆底');
+  assert.match(block('#actions #favorite[aria-pressed="true"] .bar-star'), /fill:currentColor/, '亮起时星形填实');
+  assert.match(block('#actions #favorite-more[aria-expanded="true"]'), /background:rgba\(79,143,119,\.085\)/, '箭头展开跟普通悬停同一种淡底');
+  assert.match(block('#actions #favorite-more[aria-expanded="true"] .bar-caret'), /color:#3f7561/, '箭头展开转深绿');
+  const actions = block('#actions');
+  assert.match(actions, /display:flex/);
+  assert.match(actions, /flex-wrap:wrap/, '真正窄屏仍保留换行');
+  assert.match(actions, /max-width:calc\(100vw - 12px\)/);
+  assert.match(actions, /border-radius:14px/, '外圆角 14');
+  assert.match(block('#actions button'), /border-radius:8px/, '工具条按钮统一 8px 方圆，不再做全药丸');
+  assert.match(block('#actions .bar-menu > button'), /border-radius:8px/, '另存菜单项也跟工具条同一 8px 方圆');
+  assert.match(block('#actions #copy'), /border-radius:8px/, '复制主按钮跟工具条统一 8px');
+  assert.match(block('#actions .bar-menu'), /border-radius:16px/, '另存菜单沿用纸面弹层圆角');
+});
 test('各页灰色禁用按钮使用普通箭头，不把不可用状态显示成等待指针', () => {
   for (const name of ['style', 'selection', 'scroll-bar', 'gif-recorder', 'image-editor']) {
     const code = fs.readFileSync(path.join(__dirname, `../renderer/${name}.css`), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -192,14 +225,22 @@ test('编辑器用可见的原生双轴滚动条，控件与标记层避开滚�
 });
 
 test('图片编辑器主按钮平时就是绿色，悬停与按下逐级加深', () => {
-  assert.match(editorCss, /\.image-editor button\.ie-primary\{background:#4f8f77;border-color:#4f8f77;color:#fffdf8\}/);
-  assert.match(editorCss, /\.image-editor button\.ie-primary:hover:not\(:disabled\)\{background:#3f7561;border-color:#3f7561\}/);
-  assert.match(editorCss, /\.image-editor button\.ie-primary:active:not\(:disabled\)\{background:#35654f;border-color:#35654f/);
+  assert.match(editorCss, /\.image-editor button\.ie-primary\{background:var\(--ui-primary\);border-color:transparent;color:var\(--ui-on-primary\)\}/, '主按钮走共享薄荷梯度令牌');
+  assert.match(editorCss, /\.image-editor button\.ie-primary:hover:not\(:disabled\)\{background:var\(--ui-primary-hover\);border-color:transparent\}/);
+  assert.match(editorCss, /\.image-editor button\.ie-primary:active:not\(:disabled\)\{background:var\(--ui-primary-active\);border-color:transparent/);
   assert.doesNotMatch(editorCss, /\.image-editor button\.ie-primary[^{]*\{[^}]*background:var\(--ie-ink\)/, '主按钮不能平时墨黑、悬停才变绿');
   const theme = fs.readFileSync(path.join(__dirname, '../renderer/theme.css'), 'utf8');
   assert.match(theme, /\.image-editor button\.ie-primary:active:not\(:disabled\)\{background:#a9d5bd/, '深色按下也要比悬停深一档');
-  for (const [file, selector] of [['selection.css', '#actions #copy:active:not\\(:disabled\\)'], ['gif-recorder.css', '#copy:not\\(:disabled\\):active'], ['stash-bar.css', '#paste:active:not\\(:disabled\\)'], ['stash-text-edit.css', '#save:active:not\\(:disabled\\)'], ['clipboard-history.css', 'button\\.primary:active:not\\(:disabled\\)'], ['video-indicator.css', '#start:active:not\\(:disabled\\)']]) {
+  // 已接入共享基础的页面（一摞三窗、剪贴板）主按钮按下态统一由 ui.css 的 .primary 配方给（令牌 --ui-primary-active）。
+  const uiCss = fs.readFileSync(path.join(__dirname, '../renderer/ui.css'), 'utf8');
+  assert.match(uiCss, /\[data-ui\] \.primary:active:not\(:disabled\) \{ background: var\(--ui-primary-active\); \}/, '共享主按钮要有按下态');
+  assert.match(uiCss, /--ui-primary-active: linear-gradient\(180deg, #529179 0%, #43806c 100%\)/);
+  for (const [file, selector] of [['selection.css', '#actions #copy:active:not\\(:disabled\\)'], ['gif-recorder.css', '#copy:not\\(:disabled\\):active'], ['video-indicator.css', '#start:active:not\\(:disabled\\)']]) {
     const code = fs.readFileSync(path.join(__dirname, '../renderer', file), 'utf8');
     assert.match(code, new RegExp(selector), `${file} 主按钮要按下态`);
+  }
+  for (const file of ['stash-bar.css', 'stash-text-edit.css', 'clipboard-history.css']) {
+    const html = fs.readFileSync(path.join(__dirname, '../renderer', file.replace('.css', '.html')), 'utf8');
+    assert.match(html, /href="ui\.css"/, `${file} 接入共享主按钮`);
   }
 });

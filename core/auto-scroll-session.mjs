@@ -32,6 +32,27 @@ function samePixels(a,b){
 const crop=(image,top,bottom)=>({width:image.width,height:bottom-top,data:image.data.slice(top*image.width*4,bottom*image.width*4)});
 // 匹配专用 body 视图：只读的 subarray，不复制像素；它只给指纹/运动估计读，永不传修补写入。
 const bodyView=(image,top,bottom)=>({width:image.width,height:bottom-top,data:image.data.subarray(top*image.width*4,bottom*image.width*4)});
+// 把 parts 里指定行段单独复制成一块精确大小的新数组（不先拼整份，不共用底层缓冲）。
+function copyPartRows(parts,width,fromRow,toRow){
+ const rows=toRow-fromRow;
+ if(rows<=0)return new Uint8ClampedArray(0);
+ const data=new Uint8ClampedArray(rows*width*4);
+ let row=0;
+ for(const p of parts){
+  const end=row+p.height;
+  const top=Math.max(fromRow,row),bottom=Math.min(toRow,end);
+  if(bottom>top)data.set(p.data.subarray((top-row)*width*4,(bottom-row)*width*4),(top-fromRow)*width*4);
+  row=end;
+  if(row>=toRow)break;
+ }
+ if(row<toRow)throw new RangeError('checkpoint range out of parts');
+ return data;
+}
+// 历史定位的轻量正文搜索：只抽样少量行与列做候选签名，最终仍用整帧正文逐字节严格复核。
+const BODY_SEARCH_COLUMNS=32,BODY_SEARCH_ROWS=9,BODY_SEARCH_CANDIDATES=16;
+function bodyProbeColumns(width){const xs=[];for(let i=0;i<BODY_SEARCH_COLUMNS;i++)xs.push(Math.min(width-1,Math.floor(width*(.04+.92*(i+.5)/BODY_SEARCH_COLUMNS))));return xs;}
+function bodyRowProbe(data,offset,xs){let h=2166136261,min=256,max=-1;for(let k=0;k<xs.length;k++){const i=offset+xs[k]*4;const g=(data[i]*77+data[i+1]*150+data[i+2]*29)>>8;if(g<min)min=g;if(g>max)max=g;h=Math.imul(h^(data[i]|(data[i+1]<<8)|(data[i+2]<<16)),16777619);}return {hash:h>>>0,spread:max-min};}
+function sameRowBytes(a,ao,b,bo,len){for(let i=0;i<len;i++)if(a[ao+i]!==b[bo+i])return false;return true;}
 function reference(image,layout){
  const end=layout?.bottom??image.height,start=Math.max(layout?.top??0,end-Math.max(320,Math.ceil(image.width/3))),scale=Math.min(1,960/image.width,320/(end-start)),width=Math.max(1,Math.floor(image.width*scale)),height=Math.max(1,Math.floor((end-start)*scale)),data=new Uint8ClampedArray(width*height*4);
  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const p=((start+Math.floor(y*(end-start)/height))*image.width+Math.floor(x*image.width/width))*4;data.set(image.data.subarray(p,p+4),(y*width+x)*4);}
@@ -328,6 +349,9 @@ export function createAutoScrollSession(seed,options={}){
  // 证据版本：只要新增遮挡掩码或未知区，先前“可信”像素就可能被重判，旧检查点随之失效。
  // 用回调即时上报，不靠回包：预算在 learn 中途抛出时调用方也能先收到失效通知。
  let evidenceRevision=0,checkpointBlocked=false,blockedWarning='';
+ // 检查点增量快路径的纯度标记：任何可能改动已确认旧行/布局的写入（布局建立、新掩码/未知区、
+ // 实际修补写像素、向上接长换前缀）都 +1，使旧基底只能走完整快照回退。
+ let checkpointMutation=0;
  const noteEvidence=reason=>{
   evidenceRevision++;
   try{options.onEvidence?.(evidenceRevision,reason);}catch{/* 上报失败不影响分析本身 */}
@@ -400,7 +424,7 @@ export function createAutoScrollSession(seed,options={}){
     return f.id!==p.recordId&&y>=layout.top&&y+rect.bottom-rect.top<=layout.bottom&&
       !masks.some(n=>present(n,f,guard)&&rect.left<n.right&&rect.right>n.left&&y<n.bottom&&y+rect.bottom-rect.top>n.top)&&ringMatches(target,f,rect,y,layout,masks,originals(),p,guard);
    });
-   if(clean){for(let y=top;y<bottom;y++){if(((y-top)&31)===0)guard('repair-copy');const from=((y+p.offset-clean.offset)*w+m.left)*4,to=((y-p.sourceTop)*w+m.left)*4;p.data.set(clean.image.data.subarray(from,from+(m.right-m.left)*4),to);}p.resolved.add(k);}
+   if(clean){for(let y=top;y<bottom;y++){if(((y-top)&31)===0)guard('repair-copy');const from=((y+p.offset-clean.offset)*w+m.left)*4,to=((y-p.sourceTop)*w+m.left)*4;p.data.set(clean.image.data.subarray(from,from+(m.right-m.left)*4),to);}p.resolved.add(k);checkpointMutation++;}
    else{
     // 旧规则无源时才试双整框证据；只有两张现有原帧在同一文档坐标逐字节一致才写，写前只查一次预算。
     const source=target&&repairRing?findDocumentRepairSource({target,retained:originals(),rect,
@@ -413,7 +437,7 @@ export function createAutoScrollSession(seed,options={}){
       const from=((y+p.offset-source.offset)*w+rect.left)*4,to=((y-p.sourceTop)*w+rect.left)*4;
       p.data.set(source.image.data.subarray(from,from+cols*4),to);
      }
-     p.resolved.add(k);documentRepairCopies++;
+     p.resolved.add(k);documentRepairCopies++;checkpointMutation++;
      // 来源只能算支持性证据：一旦实际写过像素，本场永久封死检查点，不再重新认证。
      if(!repairBlocked){repairBlocked=true;checkpointBlocked=true;blockedWarning=REPAIR_WARNING;noteEvidence('document-repair');}
     }else{
@@ -439,7 +463,7 @@ export function createAutoScrollSession(seed,options={}){
    const found=components(unique,layout,masks,guard,workspace);
    fixedSummary={fixedCandidates:found.boxes.length,fixedUnknown:found.unknown.length,fixedEdgeLeft:found.edges.left,fixedEdgeRight:found.edges.right};
    if(found.unknown.length||found.wallpaper&&found.boxes.length)fixedSummary.fixedStopReason=found.unknown.length?'large-region':'dense-regions';
-   if(found.unknown.length||found.wallpaper&&found.boxes.length){unknown.push(...found.unknown,...found.boxes);noteEvidence('unknown');lastWarning='已保留原像素继续接长；有区域未确认，可能重复或缺失';return;}
+   if(found.unknown.length||found.wallpaper&&found.boxes.length){unknown.push(...found.unknown,...found.boxes);checkpointMutation++;noteEvidence('unknown');lastWarning='已保留原像素继续接长；有区域未确认，可能重复或缺失';return;}
    const box=found.boxes.sort((a,b)=>(b.right-b.left)*(b.bottom-b.top)-(a.right-a.left)*(a.bottom-a.top))[0];
    if(!box)return;
    const room=262144-masks.reduce((n,m)=>n+m.points.length,0),m=room>0&&masks.length<32?template(box,unique,room,guard):null;
@@ -447,7 +471,7 @@ export function createAutoScrollSession(seed,options={}){
    if(!m||!m.points.length){fixedSummary.fixedStopReason='mask-budget';lastWarning='固定遮挡过多，超出的部分按原样拼接';
     // 无法建立模板就无法证明旧片段已修复；本场后续也不再导出“无缺口”检查点。
     if(!checkpointBlocked){checkpointBlocked=true;blockedWarning=lastWarning;noteEvidence('mask-budget');}return;}
-   masks.push(m);noteEvidence('mask');
+   masks.push(m);checkpointMutation++;noteEvidence('mask');
   }
  }
  // 只附加几何坐标供实验定位误判来源；不含像素、文本或特征，诊断白名单仍自行过滤。
@@ -472,7 +496,7 @@ export function createAutoScrollSession(seed,options={}){
   // observeBackground 只读 previous/current（只写模型自己的缓冲）：传只读 body 视图，不每帧复制两份正文 RGBA。
   piece.mask=timed('backgroundObserve',()=>observeBackground(background,bodyView(frontier.image,layout.top,layout.bottom),bodyView(f.image,layout.top,layout.bottom),{start:rising?bodyHeight-advance:0,rows:advance},checkBudget));piece.sourceStart=rising?bodyHeight-advance:0;
   if(rising){chunks.push(piece);geometry=f.offset;frontier=f;}
-  else{prefix=part(f,0,layout.top);chunks.unshift(piece);ceiling=f.offset;}
+  else{prefix=part(f,0,layout.top);chunks.unshift(piece);ceiling=f.offset;checkpointMutation++;}
   pending='';
  }
  // 历史重定位：正常核验失败或失定位后回到已截范围才跑。参考只取仍保留、且落在已截
@@ -509,11 +533,69 @@ export function createAutoScrollSession(seed,options={}){
   // 一致性检查与提交之前再查一次预算：尾候选可能刚好用尽，不能带着未检查完的集合提交。
   if(spent())return null;
   // 绝对位置必须一致：不同参考给出不同落点就整体拒绝，不是 first-hit。
-  if(!found.length)return null;
+  // 只有完整查毕且没有任何历史原帧候选时，才按需走 chunks 已拼正文定位；
+  // 原帧多落点冲突、预算超时等其余失败一律保留旧路径拒绝，不能绕过。
+  if(!found.length)return locateInChunks(image);
   const offset=found[0].offset;
   if(found.some(r=>r.offset!==offset))return null;
   // 不写回任何诊断阶段：失败保留原 candidate/pixel-proof 与 proofSummary，成功走原有 fixed-analysis/ready。
   return found[0];
+ }
+ // 原帧缓存外的已截中段：常规与历史原帧都失败后才按需扫描 chunks 已拼正文。
+ // 只读 chunks，不新增原帧/缓存、不写像素；抽样行先提候选，整帧正文逐字节复核，
+ // 候选数有界并查共享预算；多个严格落点或超预算一律放弃，只返回 [ceiling,geometry] 内唯一落点。
+ function locateInChunks(image){
+  // 已有掩码/未知区/缺口或修补时，chunks 像素不代表干净原内容，不能拿来做历史定位。
+  if(paused||!layout||!chunks.length||masks.length||unknown.length||lastMissing.length||checkpointBlocked||documentRepairCopies>0)return null;
+  const spent=()=>Number.isFinite(budgetEnd)&&nowMs()>budgetEnd;
+  if(spent()){relocationBudgetGiveUps++;return null;}
+  const bodyHeight=layout.bottom-layout.top,maxStart=geometry-ceiling;
+  if(bodyHeight<=0||maxStart<0)return null;
+  const starts=new Array(chunks.length+1);let totalRows=0;
+  for(let i=0;i<chunks.length;i++){starts[i]=totalRows;totalRows+=chunks[i].height;}
+  starts[chunks.length]=totalRows;
+  if(totalRows!==bodyHeight+maxStart)return null;
+  const xs=bodyProbeColumns(w),len=stride;
+  let probeRow=-1,anchorHash=0,bestSpread=-1;
+  for(let k=0;k<BODY_SEARCH_ROWS;k++){
+   const row=Math.min(bodyHeight-1,Math.floor((k+.5)*bodyHeight/BODY_SEARCH_ROWS));
+   const probe=bodyRowProbe(image.data,(layout.top+row)*len,xs);
+   if(probe.spread>bestSpread){bestSpread=probe.spread;probeRow=row;anchorHash=probe.hash;}
+  }
+  if(probeRow<0)return null;
+  const candidates=[];
+  for(let ci=0;ci<chunks.length;ci++){
+   const chunk=chunks[ci],data=chunk.data,base=starts[ci];
+   for(let r=0;r<chunk.height;r++){
+    if(((base+r)&127)===0&&spent()){relocationBudgetGiveUps++;return null;}
+    if(bodyRowProbe(data,r*len,xs).hash!==anchorHash)continue;
+    if(!sameRowBytes(image.data,(layout.top+probeRow)*len,data,r*len,len))continue;
+    const start=base+r-probeRow;
+    if(start<0||start>maxStart)continue;
+    candidates.push(start);
+    if(candidates.length>BODY_SEARCH_CANDIDATES)return null;
+   }
+  }
+  if(!candidates.length)return null;
+  let matched=-1;
+  for(const start of candidates){
+   if(spent()){relocationBudgetGiveUps++;return null;}
+   let ci=0;while(ci+1<chunks.length&&starts[ci+1]<=start)ci++;
+   let rowInChunk=start-starts[ci],ok=true;
+   for(let k=0;k<bodyHeight;k++){
+    if((k&63)===0&&spent()){relocationBudgetGiveUps++;return null;}
+    while(ci<chunks.length&&rowInChunk>=chunks[ci].height){ci++;rowInChunk=0;}
+    if(ci>=chunks.length||!sameRowBytes(image.data,(layout.top+k)*len,chunks[ci].data,rowInChunk*len,len)){ok=false;break;}
+    rowInChunk++;
+   }
+   if(!ok)continue;
+   if(matched>=0)return null;
+   matched=start;
+  }
+  if(matched<0)return null;
+  if(spent()){relocationBudgetGiveUps++;return null;}
+  const offset=ceiling+matched;
+  return {offset,shift:offset-anchor.offset,method:'chunks',error:0,foreground:false};
  }
  return {
   accept(image,atMs){
@@ -616,7 +698,7 @@ export function createAutoScrollSession(seed,options={}){
     if(narrowUsed&&!closureProof?.ok){lastMotion={analysisStage:'initial-proof',...proofSummary(closureProof??{})};lastKind='ambiguous';trim();return view('ambiguous');}
     const top=Math.max(learningRange?.top??0,...checks.map(c=>c.top)),bottom=Math.min(learningRange?.bottom??h,...checks.map(c=>c.bottom));
     if(bottom-top<48){lastKind='learning';trim();return view('learning');}
-    layout={top,bottom};
+    layout={top,bottom};checkpointMutation++;
     // 只有 layout 真的建立时才落域：开场全 strict 也缓存（已验证的共同域），失败尝试不留陈旧域。
     // Build 只表示“窄例外参与了建窗”，单纯保存严格路径验过的域不算。
     proofDomain=shared&&closureProof?.ok?{left:shared.left,right:shared.right}:null;
@@ -656,7 +738,48 @@ export function createAutoScrollSession(seed,options={}){
    const footer=frontier?.footer??part(frontier,layout.bottom,h),parts=[prefix,...chunks,footer].filter(Boolean);
    if(!parts.length)return null;
    // 检查点只是保底数据，尺寸护栏或片段异常时宁可不给，不把异常报成匹配失败。
-   try{return {...compose(parts,w),evidenceRevision};}catch{return null;}
+   try{return {...compose(parts,w),evidenceRevision,trusted,trustedCeiling,mutation:checkpointMutation,footerHeight:h-layout.bottom};}catch{return null;}
+  },
+  // 完整检查点的分段形式：正文与页尾各自独立分配精确大小数组（不先拼整份，也不共用底层大 buffer）；
+  // 供 worker 分别 transfer 给主端直接持有；语义与 checkpoint() 相同，只是持有粒度分开。
+  checkpointParts(){
+   active();
+   if(!layout||paused||pending||unknown.length||lastMissing.length||checkpointBlocked||backgroundExtensionAbandoned)return null;
+   if(geometry!==trusted||ceiling!==trustedCeiling||trusted-trustedCeiling<=0)return null;
+   const footerHeight=h-layout.bottom,footer=frontier?.footer??part(frontier,layout.bottom,h);
+   const bodyParts=[prefix,...chunks].filter(Boolean);
+   if(!bodyParts.length)return null;
+   const bodyRows=bodyParts.reduce((n,p)=>n+p.height,0),height=bodyRows+footerHeight;
+   if(height!==h+trusted-trustedCeiling)return null;
+   try{
+    const body=copyPartRows(bodyParts,w,0,bodyRows);
+    const footerData=footerHeight>0?copyPartRows([footer],w,0,footerHeight):null;
+    if(footerHeight>0&&(footer===bodyParts.find(Boolean)))return null;
+    return {width:w,height,bodyRows,footerRows:footerHeight,body,footer:footerData,evidenceRevision,trusted,trustedCeiling,mutation:checkpointMutation,footerHeight};
+   }catch{return null;}
+  },
+  // 增量检查点（保守纯向下增长快路径）：只有自基底以来没有任何旧行/布局/证据改变、可信跨度单调向下增长时，
+  // 新正文行段与新页尾分别独立分配精确大小数组（不先拼整份，旧数组不共用/不滞留旧页尾）；其它情况返回 null，由调用方走完整 checkpointParts()。
+  // 不读也不转移会话内部数组：新数组独立拷贝；不校验序号（序号由上层单调管理）。
+  checkpointDelta(base){
+   active();
+   if(!layout||paused||pending||unknown.length||lastMissing.length||checkpointBlocked||backgroundExtensionAbandoned)return null;
+   if(geometry!==trusted||ceiling!==trustedCeiling||trusted-trustedCeiling<=0)return null;
+   if(!base||base.evidenceRevision!==evidenceRevision||base.trustedCeiling!==trustedCeiling||base.mutation!==checkpointMutation)return null;
+   const footerHeight=h-layout.bottom;
+   if(base.footerHeight!==footerHeight)return null;
+   if(!Number.isInteger(base.trusted)||!Number.isInteger(base.height)||base.trusted>=trusted)return null;
+   const newHeight=h+trusted-trustedCeiling,oldBodyRows=base.height-footerHeight,bodyDeltaRows=newHeight-base.height;
+   if(oldBodyRows<0||bodyDeltaRows<=0)return null;
+   const footer=frontier?.footer??part(frontier,layout.bottom,h);
+   const bodyParts=[prefix,...chunks].filter(Boolean);
+   const fromRow=oldBodyRows;
+   try{
+    const body=copyPartRows(bodyParts,w,fromRow,fromRow+bodyDeltaRows);
+    const footerData=footerHeight>0?copyPartRows([footer],w,0,footerHeight):null;
+    if(footerHeight>0&&footer===bodyParts.find(Boolean))return null;
+    return {width:w,height:newHeight,fromRow,footerRows:footerHeight,rows:bodyDeltaRows+footerHeight,bodyRows:bodyDeltaRows,body,footer:footerData,evidenceRevision,trusted,trustedCeiling,mutation:checkpointMutation,footerHeight};
+   }catch{return null;}
   },
   finish(){
    active();startBudget();

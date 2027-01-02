@@ -339,6 +339,13 @@ func (record *workspaceRecord) state() (map[string]any, error) {
 	if err := json.Unmarshal(row.Document, &doc); err != nil {
 		return nil, errors.New("组文档坏了，打不开")
 	}
+	record.mu.Lock()
+	defer record.mu.Unlock()
+	return record.stateViewLocked(doc), nil
+}
+
+// stateViewLocked 用已解码的组文档拼出页面状态；调用方持 record.mu。
+func (record *workspaceRecord) stateViewLocked(doc map[string]any) map[string]any {
 	images := make([]map[string]any, 0)
 	if list, ok := doc["images"].([]any); ok {
 		for _, entry := range list {
@@ -355,8 +362,6 @@ func (record *workspaceRecord) state() (map[string]any, error) {
 			})
 		}
 	}
-	record.mu.Lock()
-	defer record.mu.Unlock()
 	return map[string]any{
 		"groupId":     record.groupID,
 		"title":       doc["title"],
@@ -366,7 +371,7 @@ func (record *workspaceRecord) state() (map[string]any, error) {
 		"saveFailed":  record.saveFailed,
 		"lastSavedAt": record.lastSavedAt,
 		"images":      images,
-	}, nil
+	}
 }
 
 func (record *workspaceRecord) page() *mygo.Page {
@@ -524,9 +529,25 @@ func (svc *workspaceService) Save(payload map[string]any) (map[string]any, error
 	record.dirty = false
 	record.lastSavedAt = time.Now().UnixMilli()
 	savedAt := record.lastSavedAt
+	// SaveGroup 的 CAS 成功且返回了本次落库版本：本次刚编码的 doc 就是库里该版本的内容，
+	// 只在这一步用它拼一次推送状态，不存字段、不留引用；之后任何 state() 仍读库解码。
+	view := record.stateViewLocked(doc)
 	record.mu.Unlock()
-	record.pushState()
+	record.emitStateView(view)
 	return map[string]any{"revision": revision, "savedAt": savedAt}, nil
+}
+
+// emitStateView 把已拼好的状态推给本窗口页面；不持有文档引用。
+func (record *workspaceRecord) emitStateView(view map[string]any) {
+	record.mu.Lock()
+	win := record.win
+	record.mu.Unlock()
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	if page := win.Page(); page != nil {
+		_ = wsStateEvent.EmitPage(page, view)
+	}
 }
 
 func (svc *workspaceService) Dirty(payload map[string]any) (map[string]any, error) {

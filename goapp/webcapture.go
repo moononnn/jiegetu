@@ -113,8 +113,10 @@ func (s *webShell) captureWithControlHidden(hideControl bool) {
 	}
 	// 普通热键没有可叠加的父层、也不隐藏设置窗：后台整帧采集和主线程隐藏建窗并行。
 	// 叠截、托盘/设置页入口以及枚举失败仍走原顺序流程。
+	// 屏矩形优先读显示器矩形快照：命中免掉这次同步枚举，首次/显示器变化后
+	// 仍同步枚举一次；取帧任务自己照常真实枚举并校验拓扑。
 	if live == nil && !hideControl {
-		if rects, err := physicalDisplayRects(); err == nil {
+		if rects, err := plainCaptureDisplayRects.snapshot(); err == nil {
 			if plan, err := buildDesktopPlan(rects); err == nil {
 				s.capturePlainHotkeyParallel(helper, rects, plan.union, foreground, captureStart)
 				return
@@ -566,6 +568,9 @@ func (s *webShell) completePendingSelection(live *webSelectionSession, job *sele
 		return
 	}
 	if err := pendingFrameError(job, initialScreens); err != nil {
+		// 快照与真实取帧枚举对不上（或取帧失败）：丢掉屏快照，下一次热键重新
+		// 同步枚举，免得一直拿过期快照被拒。
+		plainCaptureDisplayRects.invalidate()
 		live.mu.Lock()
 		stillOpen := !live.closed
 		if stillOpen {
